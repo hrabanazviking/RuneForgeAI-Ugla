@@ -209,3 +209,35 @@ and the discipline below. Full operator documentation:
   (byte-identical to the repo file); nix profile now carries
   the KV-14 build; gufo-resident.service (system unit) was
   restarted with sudo systemctl. Ollama :11434 untouched.
+
+## Addendum 2026-11-24 - upstream sync (176 behind -> 0)
+
+- Merged upstream/main (gufo-org/gufo) into yrsa/our-gufo:
+  merge commit 86e9613d. Pre-merge head bd5abead (6 ahead / 176
+  behind); post-merge 7 ahead / 0 behind.
+- Exactly one conflict, as the daily round's simulation found:
+  docs/CLI.md modify/delete - upstream's docs rework (#1090)
+  renamed it to docs/cli.md. Resolution: the fork's Phase 1
+  "Model selection" section (the GUFO_MODELS_DIR /
+  GUFO_DEFAULT_MODEL --model resolution documentation, 18 diff
+  lines) was transplanted word-for-word into docs/cli.md as a
+  new "## Model selection" section between "## Commands" and
+  "## Serving" (heading promoted ### -> ## to match the new
+  document's section level; body verified byte-identical to the
+  fork's original). docs/CLI.md deleted with the rename.
+- Checks (real mode): tools/ci/check-docs.py PASSED (238
+  markdown files, 854 links/anchors, zero broken). nix flake
+  check: every check passed except checks.x86_64-linux.tests,
+  where exactly 1 of 211 ctest cases failed -
+  qwen_chat_template_test, assertion "Qwen3.8 look-alike
+  template is rejected by hash". BASELINE VERIFIED: the same
+  single test fails identically at the pre-merge head bd5abead
+  (1 of 174 there) - it is the expected consequence of the
+  fork's own deliberate allowlist removal in bd5abead, not a
+  merge regression. The merge adds no new failures.
+- Banked to fork (hrabanazviking/gufo-RuneForgeAI-Hacks-and-
+  Experiments) yrsa/our-gufo with explicit refspec;
+  ls-remote verified. NOT deployed: gufo-resident.service was
+  not restarted and still runs the previously installed build;
+  the merged tree is deploy-ready when a deploy is ordered
+  through the gemma4-gufo-extension flake road as usual.

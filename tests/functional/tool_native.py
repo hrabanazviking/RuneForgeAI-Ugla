@@ -13,7 +13,7 @@ from copy import deepcopy
 import json
 import sys
 
-from tier import rotate
+from transports import rotate
 from tool_reasoning import response_result
 
 SCHEMA = "https://json-schema.org/draft/2020-12/schema"
@@ -179,10 +179,11 @@ def check_native_tool_schemas(client, model, checks, chat_result, sampling_prese
         assert_native(result, label)
 
     for index, name in enumerate(NEIGHBORS):
-        # The pr tier keeps the choice each neighbor's control runs with.
+        # Neighbors rotate tool choice and, every two neighbors, the stream,
+        # so the four (choice, stream) pairs each run.
         for choice in rotate(("auto", "required"), index):
             label = f"native_{name}_{choice}"
-            stream = bool(index % 2)
+            stream = bool(index // 2 % 2)
             request = {**common, "tool_choice": choice,
                        "tools": [*opencode_tools(), neighbor(name)],
                        "messages": [{"role": "system", "content": "You are a coding agent."},
@@ -213,16 +214,20 @@ def check_native_tool_schemas(client, model, checks, chat_result, sampling_prese
             # tool choice, so neighbors alternate which choice is controlled.
             if choice != ("auto", "required")[index % 2]:
                 continue
-            control = {**request, "tools": [*opencode_tools(), neighbor(name, True)],
-                       "max_completion_tokens": 1}
-            baseline = record(label + "_control", chat_result(client, control))
-            delta = first["usage"]["prompt_tokens"] - baseline["usage"]["prompt_tokens"]
+            # The control only needs its prompt size: count it instead of
+            # prefilling it (openai-count-tokens pins count == prompt_tokens).
+            control = {key: request[key] for key in (
+                "model", "messages", "tool_choice", "parallel_tool_calls", "reasoning_effort")}
+            control["tools"] = [*opencode_tools(), neighbor(name, True)]
+            baseline = record(label + "_control", client.post(
+                "/chat/completions/input_tokens", body=control, cast_to=object))
+            delta = first["usage"]["prompt_tokens"] - baseline["input_tokens"]
             # Each renamed keyword may add a token; the instruction alone was
             # about 40 tokens on main.
             tolerance = 2 + 2 * triggers(NEIGHBORS[name])
             assert tolerance < 30 and abs(delta) <= tolerance, (
                 label, "prompt changed beyond the schema text", delta, tolerance,
-                first["usage"], baseline["usage"])
+                first["usage"], baseline)
 
     # Calls to the neighbor itself keep their declared JSON types.
     typed = (
@@ -304,7 +309,7 @@ def check_native_tool_schemas(client, model, checks, chat_result, sampling_prese
     print(f"CHECK native_schemas_complete deepseek={deepseek}", file=sys.stderr, flush=True)
 
 
-# (responses, stream) pairs; the pr tier rotates one per finite type.
+# (responses, stream) pairs; each finite type takes one, rotating.
 TRANSPORTS = ((False, False), (False, True), (True, False), (True, True))
 
 
@@ -350,6 +355,7 @@ def check_finite_argument_types(client, model, checks, chat_result, image=None):
             print(f"CHECK {label}", file=sys.stderr, flush=True)
     check_literal_history(client, model, checks, chat_result, image)
     check_integer_history(client, model, checks, chat_result)
+    check_number_spelling_history(client, model, checks, chat_result)
 
 
 def check_integer_history(client, model, checks, chat_result):
@@ -387,6 +393,45 @@ def check_integer_history(client, model, checks, chat_result):
             assert details.get("cached_tokens", 0) >= first["usage"]["total_tokens"], (
                 label, "replayed integer arguments invalidated the generated call", first, done)
             print(f"CHECK {label}", file=sys.stderr, flush=True)
+
+
+def check_number_spelling_history(client, model, checks, chat_result):
+    """Numbers keep the model's spelling, as in llama.cpp (#1141).
+
+    A double changes integers above 2^53 and writes 1.0 as 1, so the client
+    receives other arguments and the replayed call misses its checkpoint.
+    """
+    function = {"name": "tag", "description": "Tag a record.",
+                "parameters": {"type": "object", "properties": {
+                    "id": {"type": "integer"}, "weight": {"type": "number"}},
+                    "required": ["id", "weight"], "additionalProperties": False}}
+    record = 9007199254740993  # 2^53 + 1 has no double
+    for stream in (False, True):
+        label = f"number_spelling_history_{stream}"
+        messages = [{"role": "user", "content":
+                     f"Call tag once with id {record} and weight 1.0. "
+                     "Write the weight exactly as 1.0."}]
+        request = dict(model=model, messages=messages, temperature=0,
+                       reasoning_effort="none", max_completion_tokens=96,
+                       tools=[{"type": "function", "function": function}],
+                       tool_choice="required", parallel_tool_calls=False)
+        first = chat_result(client, request, stream)
+        checks[label + "_call"] = first
+        assert len(first["tools"]) == 1, (label, first)
+        call = first["tools"][0]
+        arguments = call["function"]["arguments"]
+        assert f'"id":{record}' in arguments, (label, arguments)
+        assert json.loads(arguments)["id"] == record, (label, arguments)
+        request["messages"] = [*messages, {
+            "role": "assistant", "content": first["text"] or None,
+            "reasoning_content": first["reasoning"], "tool_calls": [call]}, {
+            "role": "tool", "tool_call_id": call["id"], "content": "tagged"}]
+        done = chat_result(client, request, True)
+        checks[label + "_continued"] = done
+        details = done["usage"].get("prompt_tokens_details") or {}
+        assert details.get("cached_tokens", 0) >= first["usage"]["total_tokens"], (
+            label, "replayed numbers invalidated the generated call", first, done)
+        print(f"CHECK {label}", file=sys.stderr, flush=True)
 
 
 def check_read_arguments(client, model, checks, chat_result):

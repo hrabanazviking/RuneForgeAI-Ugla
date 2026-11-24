@@ -1,11 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -27,13 +29,23 @@
 #include "gufo/ext/options.hpp"
 #include "gufo/ext/reasoning.hpp"
 #include "gufo/ext/sampling.hpp"
+#include "gufo/ext/scheduling.hpp"
 #include "gufo/ext/text_contracts.hpp"
 #include "src/cache/component_resources.hpp"
 #include "src/core/text_sampling_defaults.hpp"
 
+namespace gufo::mem {
+class StateAccount;
+}  // namespace gufo::mem
+namespace gufo::expert_stream {
+class Store;
+}  // namespace gufo::expert_stream
+
 namespace gufo::ext {
 
 using ComponentCacheResources = cache::ComponentCacheResources;
+using TextSchedulingProfile = sched::TextSchedulingProfile;
+using PrefillYield = sched::PrefillYield;
 using TextRunnerToken = ContinuationToken;
 
 /// Immutable model-owned input which travels with one scheduled request.
@@ -182,6 +194,29 @@ struct TextRunnerDescriptor {
   /// Core preset kept for existing extensions.
   sampling::TextModelPreset sampling_preset{
       sampling::TextModelPreset::kUnspecified};
+  /// Prompt scheduling beside other sessions' decoding. Required: the host
+  /// rejects a runner that leaves `pass_tokens` (or any field) zero.
+  TextSchedulingProfile scheduling{};
+};
+
+/// Experimental: a runner that streams mixture-of-experts weights through
+/// `expert_stream::Store` lets serving size its expert cache together with
+/// the prompt cache. Once the sessions and the prompt cache's backing exist,
+/// serving grants the store what it holds plus the host memory available,
+/// less `headroom_bytes` and the prompt-cache budget still to commit, and
+/// calls `Store::Fit` with it.
+struct TextRunnerExpertCacheClaim {
+  /// The store to size; it must outlive the runner's sessions. Null: the
+  /// runner does not stream experts and the other fields are ignored.
+  expert_stream::Store* store{nullptr};
+  /// Host memory left free after the expert cache: buffers the first prompt
+  /// still allocates, transient prefill peaks and margin against swap.
+  std::size_t headroom_bytes{0};
+  /// The automatic RAM prompt-cache budget per session while experts stream:
+  /// it bounds `retained_snapshot_capacity_bytes` times the sessions. An
+  /// explicit --cache-ram-bytes replaces it. Missing keeps the automatic
+  /// budget as without streaming.
+  std::optional<std::size_t> prompt_cache_share_per_session_bytes;
 };
 
 struct TextRunnerResourceClaim {
@@ -192,7 +227,45 @@ struct TextRunnerResourceClaim {
   std::optional<std::size_t> retained_snapshot_capacity_bytes;
   std::optional<std::size_t> retained_snapshot_ceiling_bytes;
   bool requires_device_runtime_lock{false};
+  /// Host bytes a prompt token writes into model state, currently the KV row.
+  /// Missing means the runner has no prompt-length state to charge.
+  std::optional<std::size_t> prompt_state_bytes_per_token;
+  /// Host bytes prompt state may claim before admission refuses. Missing
+  /// disables prompt-state admission for this runner.
+  std::optional<std::size_t> prompt_admission_budget_bytes;
+  /// Optional live host headroom, sampled before each prompt reservation.
+  /// The server subtracts outstanding reservations conservatively, including
+  /// those released during the sample. Empty keeps the fixed budget.
+  std::function<std::size_t()> prompt_admission_available_bytes;
+  /// The part of `per_request_state_bytes` in demand-mapped state regions
+  /// charged to the session's state account (TextRunnerState::state_account):
+  /// pages a session takes only as it writes rows. When the configured
+  /// sessions do not all fit at full context, the host lets them share this
+  /// memory instead of refusing the configuration (mem::FitSessions), and
+  /// admits each request against its own tokens. Missing or zero keeps the
+  /// full-context check. Declared after the fields above, so their
+  /// positional initializers keep their meaning.
+  std::optional<std::size_t> demand_mapped_state_bytes;
+  /// Experimental: the expert cache serving sizes with the prompt cache.
+  /// Declared last for the same reason.
+  TextRunnerExpertCacheClaim expert_cache{};
 };
+
+/// The automatic RAM prompt-cache budget the claim allows for `sessions`:
+/// `retained_snapshot_capacity_bytes`, bounded by the expert-cache claim's
+/// share per session when it streams experts.
+[[nodiscard]] inline std::size_t AutomaticRetainedBytes(
+    const TextRunnerResourceClaim& claim, std::size_t sessions) {
+  const auto measured = claim.retained_snapshot_capacity_bytes.value_or(0);
+  const auto& experts = claim.expert_cache;
+  if (!experts.store || !experts.prompt_cache_share_per_session_bytes)
+    return measured;
+  const auto share = *experts.prompt_cache_share_per_session_bytes;
+  const auto most = std::numeric_limits<std::size_t>::max();
+  const auto total =
+      sessions && share > most / sessions ? most : share * sessions;
+  return std::min(measured, total);
+}
 
 struct TextRunnerMeasuredResources {
   std::optional<std::size_t> per_request_state_bytes;
@@ -237,6 +310,18 @@ class TextRunnerState : public ContinuationState {
 public:
   using CancellationCheck = std::function<bool()>;
 
+  /// The session's state account, whose regions hold the
+  /// demand-mapped state `TextRunnerResourceClaim::demand_mapped_state_bytes`
+  /// counts; null when the runner has none. The host claims a request's
+  /// tokens on it before the request writes them, sets it to the live
+  /// frontier afterwards, and trims an idle session's pages when another
+  /// request needs them; every write past the claim maps only what the
+  /// shared budget allows.
+  [[nodiscard]] virtual std::shared_ptr<mem::StateAccount> state_account()
+      const {
+    return nullptr;
+  }
+
   void SetStopAtEos(bool value) noexcept { stop_at_eos_ = value; }
   [[nodiscard]] bool stop_at_eos() const noexcept { return stop_at_eos_; }
 
@@ -260,6 +345,28 @@ public:
 
   virtual void SetCancellationCheck(const CancellationCheck&) {}
 
+  /// Set by the host for the next Prefill or PrefillThrough call only, with
+  /// `groups` up to the profile's `max_layer_groups`. The runner splits each
+  /// pass into about `groups` layer groups of similar duration and calls
+  /// YieldPrefill() between them; it may add a boundary where the pass would
+  /// otherwise stall, such as a wait for input rows. Every layer keeps the
+  /// arithmetic of an unsplit pass. A runner may ignore it and run unsplit
+  /// passes.
+  /// While yielding, it must hold no lock or scratch its decode paths take.
+  void SetPrefillYield(std::size_t groups, PrefillYield yield) {
+    prefill_yield_groups_ = yield ? std::max<std::size_t>(groups, 1) : 1;
+    prefill_yield_ = std::move(yield);
+  }
+  /// One when the host asked for unsplit passes.
+  [[nodiscard]] std::size_t prefill_yield_groups() const noexcept {
+    return prefill_yield_groups_;
+  }
+  /// Runs the host's decode round between two layer groups.
+  void YieldPrefill() const {
+    if (prefill_yield_)
+      prefill_yield_();
+  }
+
   [[nodiscard]] virtual TextRunnerMeasuredResources MeasuredResources()
       const noexcept {
     return {};
@@ -269,6 +376,8 @@ private:
   bool stop_at_eos_{true};
   std::span<const TextRunnerToken> prefill_lookahead_;
   std::size_t prefill_prompt_end_{};
+  std::size_t prefill_yield_groups_{1};
+  PrefillYield prefill_yield_;
 };
 
 struct TextRunnerAdvance {
@@ -287,8 +396,13 @@ enum class InitialOutputState : std::uint8_t {
   kAuto,
   kThought,
   kText,
+  /// The prompt closed reasoning (for example, it ends in "<think></think>"):
+  /// output is text, and the host drops the separator before it as after a
+  /// close the model wrote.
+  kTextAfterThought,
   kReasoning = kThought,
   kContent = kText,
+  kContentAfterReasoning = kTextAfterThought,
 };
 
 enum class ChatRole : std::uint8_t {
@@ -433,6 +547,17 @@ public:
   /// `close`. `open` must not begin with whitespace, which parsers skip.
   using ReasoningMarkup = ext::ReasoningMarkup;
   [[nodiscard]] virtual ReasoningMarkup ReasoningDelimiters() const;
+  /// For a runner that publishes ToolDialectId() and ReasoningDelimiters()
+  /// markup but whose model writes another spelling: the spelling grammars
+  /// must constrain. std::nullopt (the default) uses the published one.
+  [[nodiscard]] virtual std::optional<sampling::JsonConstraint::ToolSyntax>
+  ToolGrammarSyntax(const ChatRequest&) const {
+    return std::nullopt;
+  }
+  [[nodiscard]] virtual std::optional<ReasoningMarkup> ReasoningGrammarMarkers(
+      const ChatRequest&) const {
+    return std::nullopt;
+  }
   [[nodiscard]] virtual std::uint32_t VocabularySize() const { return 0; }
   [[nodiscard]] std::shared_ptr<const sampling::ReasoningBudget>
   BuildReasoningBudget(std::size_t tokens,
@@ -515,6 +640,16 @@ public:
   /// after restoring rows into its slot at the given position.
   [[nodiscard]] virtual std::unique_ptr<ComponentCacheResources>
   CreateComponentCacheResources(cache::ResourceLedger&, std::size_t) const = 0;
+  /// Actual serving-slot count, including typed callers. Providers may use it
+  /// to size eager transfer resources before slot construction/cache grants.
+  /// An unchanged provider retains its existing resource policy via fallback.
+  [[nodiscard]] virtual std::unique_ptr<ComponentCacheResources>
+  CreateComponentCacheResourcesForSessions(cache::ResourceLedger& ledger,
+                                           std::size_t ram_bytes,
+                                           std::size_t sessions) const {
+    (void)sessions;
+    return CreateComponentCacheResources(ledger, ram_bytes);
+  }
   [[nodiscard]] virtual std::unique_ptr<TextRunnerState> BindComponentState(
       cache::Adapter&, cache::Slot&) const = 0;
   virtual void ReconcileComponentState(TextRunnerState&, std::size_t) const = 0;
@@ -583,6 +718,11 @@ public:
   [[nodiscard]] virtual std::size_t CheckpointPosition(
       const TextRunnerState& state) const = 0;
   virtual void PrepareCancellation(TextRunnerState&) const {}
+  /// Called on the scheduler thread when it goes idle (no request runs, is
+  /// queued or waits) and about once a second while it stays idle. Release
+  /// memory held only while work runs, such as scratch a prefill kept for
+  /// the next one. It must be cheap when nothing is held.
+  virtual void Idle() const {}
   using DeviceProbeStatus = ext::DeviceProbeStatus;
   [[nodiscard]] virtual DeviceProbeStatus PollDevice() const {
     return DeviceProbeStatus::kUsable;
@@ -654,7 +794,7 @@ struct TextSpeculativeConfig {
   std::uint32_t max_draft_tokens{7};
   std::uint32_t min_draft_tokens{1};
   TextDFlashDraftPolicy dflash_policy{TextDFlashDraftPolicy::kAdaptive};
-  /// The resolved `--draft-policy` (see `TextSpeculativeDefaults`); empty when
+  /// The provider's draft policy (see `TextSpeculativeDefaults`); empty when
   /// the backend has no policy.
   std::string draft_policy{};
 };
@@ -852,20 +992,19 @@ using TextChatDriver =
     int (*)(const TextPromptOptions& options, const core::GgufReader& reader,
             std::chrono::steady_clock::time_point load_start);
 
-/// A provider's draft settings for one speculative backend. The commands
-/// resolve each setting as the explicit flag, else this default, else the
-/// host's (7 draft tokens, minimum 1, no policy; DFlash2 accepts `fixed` and
-/// `adaptive`) when the provider declares nothing for the backend.
+/// A provider's draft settings for one speculative backend. The commands use
+/// them, or the host's (7 draft tokens, minimum 1, no policy) when the provider
+/// declares nothing for the backend. The draft flags are ignored.
 struct TextSpeculativeDefaults {
   /// The `--speculative` value: `mtp`, `dflash2` or `dspark`.
   std::string backend;
-  /// `--draft-tokens` when it is not given.
+  /// Most tokens proposed per step.
   std::uint32_t max_draft_tokens{7};
-  /// `--min-draft-tokens` when it is not given.
+  /// Fewest tokens proposed per step.
   std::uint32_t min_draft_tokens{1};
-  /// `--draft-policy` when it is not given; may be empty.
+  /// The draft policy; may be empty.
   std::string draft_policy;
-  /// The `--draft-policy` values this backend accepts; empty accepts none.
+  /// No longer read.
   std::vector<std::string> draft_policies;
 };
 
@@ -891,6 +1030,10 @@ struct TextProvider {
 void RegisterTextProvider(TextProvider provider);
 const TextProvider* FindTextProvider(std::string_view id);
 const TextProvider* ProbeTextProvider(std::string_view model_root);
+/// For a directory path: sets `*provider` to the provider with a runner whose
+/// `probe` accepts it (or null) and returns true. False for any other path.
+bool ProbeModelDirectory(const std::string& path,
+                         const TextProvider** provider);
 /// The first provider whose `probe_gguf` accepts `reader`, skipping providers
 /// without `accepts_unsized_tensors` when the file has unsized tensors.
 const TextProvider* ProbeTextProvider(const core::GgufReader& reader);

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <ctime>
 #include <iomanip>
 #include <limits>
@@ -264,29 +265,50 @@ const char* StatusReason(int status) noexcept {
       return "Service Unavailable";
     case 502:
       return "Bad Gateway";
+    case 507:
+      return "Insufficient Storage";
     default:
       return "Internal Server Error";
   }
 }
 
-HttpResponse GenerationError(const TextGenerationError& exception) {
-  json::Value response = json::Value::object();
-  json::Value error = json::Value::object();
-  error["message"] = exception.what();
-  error["type"] = "server_error";
-  error["code"] = exception.stable_code();
-  response["error"] = std::move(error);
-  HttpResponse output{
-      .status = exception.http_status(),
-      .reason = StatusReason(exception.http_status()),
-      .body = response.dump(),
-      .headers = {},
-      .streaming_body = {},
-  };
-  if (exception.retryable()) {
-    output.headers.emplace_back("Retry-After", "1");
+/// Append `text` as the body of a JSON string (without the quotes). The stream
+/// writer builds one frame buffer per token instead of a JSON DOM, so it needs
+/// the same escaping `json::Value::dump` applies, without its allocation.
+void AppendEscapedJson(std::string& out, std::string_view text) {
+  for (const unsigned char c : text) {
+    switch (c) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\b':
+        out += "\\b";
+        break;
+      case '\f':
+        out += "\\f";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default:
+        if (c < 0x20) {
+          char escape[8];
+          (void)std::snprintf(escape, sizeof(escape), "\\u%04x", c);
+          out += escape;
+        } else {
+          out += static_cast<char>(c);
+        }
+    }
   }
-  return output;
 }
 
 bool IsKnownRole(std::string_view role) {
@@ -418,13 +440,17 @@ bool ParseArguments(std::string_view arguments,
     *error = "tool arguments must encode a JSON object";
     return false;
   }
-  // Render typed values as the reference chat templates' tojson does (and as
-  // llama.cpp's Jinja runtime does), so a replayed call matches the tokens
-  // the model generated and its continuation checkpoint is reused.
+  // Render typed values as the reference chat templates' tojson does, so a
+  // replayed call matches the tokens the model generated and its continuation
+  // checkpoint is reused. Numbers keep the client's spelling: the one this
+  // server returned, as the model generated it. llama.cpp's Jinja runtime
+  // writes floats from their double (1.0 as 1) and misses those turns.
   for (const auto& [name, value] : parsed.members()) {
     out->push_back({
         .name = name,
-        .value = value.is_string() ? value.get_str() : value.tojson(),
+        .value = value.is_string()
+                     ? value.get_str()
+                     : value.tojson(json::Value::Numbers::kAsParsed),
         .is_string = value.is_string(),
     });
   }
@@ -1378,8 +1404,13 @@ std::size_t FramingHold(std::string_view full, std::size_t end,
   return hold;
 }
 
+// Numbers keep the spelling the model generated, as llama.cpp returns them:
+// above 2^53, and 1.0 or 1e5, a double would change the client's arguments
+// and the replayed turn. Schema checks pass kCanonical, which the native
+// number grammar reads.
 std::string ArgumentsJson(
-    std::span<const tokenization::ChatMessage::ToolArgument> arguments) {
+    std::span<const tokenization::ChatMessage::ToolArgument> arguments,
+    json::Value::Numbers numbers = json::Value::Numbers::kAsParsed) {
   json::Value object = json::Value::object();
   for (const auto& argument : arguments) {
     if (argument.is_string) {
@@ -1392,7 +1423,7 @@ std::string ArgumentsJson(
       object[argument.name] = argument.value;
     }
   }
-  return object.dump();
+  return object.dump(numbers);
 }
 
 // Qwen's XML-like arguments carry no type marker. The advertised schema is
@@ -1675,7 +1706,9 @@ void ParseQwenCalls(
           for (const auto& [name, value] : arguments->members())
             call.arguments.push_back(
                 {.name = name,
-                 .value = value.is_string() ? value.get_str() : value.dump(),
+                 .value = value.is_string()
+                              ? value.get_str()
+                              : value.dump(json::Value::Numbers::kAsParsed),
                  .is_string = value.is_string()});
           complete = true;
         }
@@ -1697,7 +1730,8 @@ void ParseQwenCalls(
           const auto grammar = sampling::JsonConstraint::Compile(
               json::parse(tool->parameters_json), false);
           auto state = grammar->Start();
-          for (const unsigned char byte : ArgumentsJson(call.arguments))
+          for (const unsigned char byte :
+               ArgumentsJson(call.arguments, json::Value::Numbers::kCanonical))
             state = grammar->Advance(state, byte);
           complete = grammar->Complete(state);
         } catch (const std::exception&) {
@@ -1925,7 +1959,14 @@ ParsedGeneration ParseGeneration(
       SetParsedText(parsed, content, raw, track_text);
     }
   } else {
-    SetParsedText(parsed, content, raw, track_text);
+    // After reasoning the prompt closed, the model writes the separator.
+    SetParsedText(parsed,
+                  initial_output_state ==
+                          TextGenerationBackend::InitialOutputState::
+                              kContentAfterReasoning
+                      ? AfterReasoningSeparator(content, markup)
+                      : content,
+                  raw, track_text);
   }
 
   quotes.Reset(parsed.text);
@@ -2072,6 +2113,9 @@ ParsedGeneration ParseStructuredGeneration(
       raw.remove_prefix(end + reasoning.close.size());
       raw = AfterReasoningSeparator(raw, markup);
     }
+  } else if (initial == TextGenerationBackend::InitialOutputState::
+                            kContentAfterReasoning) {
+    raw = AfterReasoningSeparator(raw, markup);
   }
   const auto trimmed = Trim(raw);
   const bool held_opener = choice == ChatRequest::ToolChoice::kRequired &&
@@ -2224,7 +2268,9 @@ json::Value Usage(const TextGenerationBackend::Result& result) {
   metrics["cache_restore_bytes"] = result.cache_restore_bytes;
   metrics["cache_snapshot_bytes"] = result.cache_snapshot_bytes;
   metrics["cache_disk_queued_bytes"] = result.cache_disk_queued_bytes;
-  metrics["cache_shared_bytes"] = result.cache_shared_bytes;
+  // Deprecated compatibility key; remove at the next breaking release.
+  // See src/deprecated-items-to-remove-at-breaking-release.md.
+  metrics["cache_shared_bytes"] = std::size_t{0};
   metrics["cache_restore_ms"] = result.cache_restore_ms;
   metrics["cache_snapshot_ms"] = result.cache_snapshot_ms;
   metrics["cache_disk_enqueue_ms"] = result.cache_disk_enqueue_ms;
@@ -2234,6 +2280,8 @@ json::Value Usage(const TextGenerationBackend::Result& result) {
   metrics["prefill_chunks"] = result.prefill_chunks;
   metrics["active_decode_prefill_chunks"] = result.active_decode_prefill_chunks;
   metrics["max_prefill_chunk_tokens"] = result.max_prefill_chunk_tokens;
+  metrics["max_prefill_layer_groups"] = result.max_prefill_layer_groups;
+  metrics["prefill_yield_rounds"] = result.prefill_yield_rounds;
   metrics["queue_depth_at_submit"] = result.queue_depth_at_submit;
   metrics["client_queue_depth_at_submit"] = result.client_queue_depth_at_submit;
   metrics["resident_requests_at_admission"] =
@@ -2327,9 +2375,12 @@ public:
         TextGenerationBackend::InitialOutputState::kReasoning) {
       state_ = State::kThinking;
       reasoning_start_ = true;
-    } else if (initial_output_state ==
-               TextGenerationBackend::InitialOutputState::kContent) {
+    } else if (TextGenerationBackend::IsContent(initial_output_state)) {
       state_ = State::kContent;
+      // The prompt closed reasoning: the model writes the separator.
+      trim_reasoning_separator_ =
+          initial_output_state ==
+          TextGenerationBackend::InitialOutputState::kContentAfterReasoning;
     }
   }
 
@@ -3114,13 +3165,48 @@ HttpResponse StreamingResponse(
            stream_log](const HttpResponse::BodyWriter& writer) {
             bool connected = true;
             bool started = false;
+            // The id/object/created/model/choices envelope is identical for
+            // every token. Keeping it serialized avoids building and dumping
+            // a JSON DOM per token; only the delta body changes.
+            std::string chunk_prefix = "data: {\"id\":\"";
+            AppendEscapedJson(chunk_prefix, id);
+            chunk_prefix +=
+                "\",\"object\":\"chat.completion.chunk\",\"created\":";
+            chunk_prefix += std::to_string(created);
+            chunk_prefix += ",\"model\":\"";
+            AppendEscapedJson(chunk_prefix, model);
+            chunk_prefix += "\",\"choices\":[{\"index\":0,\"delta\":";
+            const std::string chunk_suffix = ",\"finish_reason\":null}]}\n\n";
+            std::optional<std::string> pending_logprobs;
+            const auto write_delta = [&](std::string_view delta,
+                                         bool attach_logprobs = true) {
+              std::string frame;
+              frame.reserve(chunk_prefix.size() + delta.size() + 64);
+              frame += chunk_prefix;
+              frame += delta;
+              if (attach_logprobs && pending_logprobs) {
+                frame += ",\"logprobs\":";
+                frame += *pending_logprobs;
+                pending_logprobs.reset();
+              }
+              frame += chunk_suffix;
+              return writer(frame);
+            };
+            const auto write_text = [&](std::string_view field,
+                                        std::string_view text) {
+              std::string delta;
+              delta.reserve(field.size() + text.size() + 8);
+              delta += "{\"";
+              delta += field;
+              delta += "\":\"";
+              AppendEscapedJson(delta, text);
+              delta += "\"}";
+              return write_delta(delta);
+            };
             const auto begin = [&] {
               if (!started) {
                 started = true;
-                json::Value role_delta = json::Value::object();
-                role_delta["role"] = "assistant";
-                connected = writer(Sse(
-                    ChoiceChunk(id, created, model, std::move(role_delta))));
+                connected = write_delta("{\"role\":\"assistant\"}", false);
               }
               return connected;
             };
@@ -3128,13 +3214,8 @@ HttpResponse StreamingResponse(
               generation->Cancel();
               return;
             }
-            std::optional<json::Value> pending_logprobs;
             const auto write_choice = [&](json::Value delta) {
-              auto chunk =
-                  ChoiceChunk(id, created, model, std::move(delta), nullptr,
-                              pending_logprobs ? &*pending_logprobs : nullptr);
-              pending_logprobs.reset();
-              return writer(Sse(chunk));
+              return write_delta(delta.dump());
             };
             QuoteTracker quotes;
             StreamingTextFilter filter(
@@ -3144,13 +3225,9 @@ HttpResponse StreamingResponse(
                   if (text.empty()) {
                     return true;
                   }
-                  json::Value delta = json::Value::object();
-                  if (is_reasoning) {
-                    delta["reasoning_content"] = std::string(text);
-                  } else {
-                    delta["content"] = std::string(text);
-                  }
-                  connected = write_choice(std::move(delta));
+                  connected = is_reasoning
+                                  ? write_text("reasoning_content", text)
+                                  : write_text("content", text);
                   return connected;
                 },
                 request.chat.response_format != nullptr,
@@ -3195,7 +3272,8 @@ HttpResponse StreamingResponse(
                     if (piece.logprobs && request.sampling.logprobs)
                       pending_logprobs =
                           ChatLogprobs(std::span(piece.logprobs, 1),
-                                       *request.sampling.logprobs);
+                                       *request.sampling.logprobs)
+                              .dump();
                     if (!begin() || !filter.Push(piece.text))
                       return false;
                     if (filter.in_tools() && markup.native &&
@@ -4085,6 +4163,42 @@ HttpResponse CreateCompatibilityResponse(
 
 }  // namespace
 
+HttpResponse TextGenerationErrorResponse(const TextGenerationError& exception) {
+  json::Value response = json::Value::object();
+  json::Value error = json::Value::object();
+  error["message"] = exception.what();
+  error["type"] = "server_error";
+  error["code"] = exception.stable_code();
+  if (exception.required_bytes().has_value())
+    error["required_bytes"] = *exception.required_bytes();
+  if (exception.remaining_bytes().has_value())
+    error["remaining_bytes"] = *exception.remaining_bytes();
+  response["error"] = std::move(error);
+  if (exception.required_bytes().has_value() ||
+      exception.remaining_bytes().has_value()) {
+    json::Value gufo = json::Value::object();
+    gufo["code"] = exception.stable_code();
+    if (exception.required_bytes().has_value())
+      gufo["required_bytes"] = *exception.required_bytes();
+    if (exception.remaining_bytes().has_value())
+      gufo["remaining_bytes"] = *exception.remaining_bytes();
+    json::Value usage = json::Value::object();
+    usage["gufo"] = std::move(gufo);
+    response["usage"] = std::move(usage);
+  }
+  HttpResponse output{
+      .status = exception.http_status(),
+      .reason = StatusReason(exception.http_status()),
+      .body = response.dump(),
+      .headers = {},
+      .streaming_body = {},
+  };
+  if (exception.retryable()) {
+    output.headers.emplace_back("Retry-After", "1");
+  }
+  return output;
+}
+
 HttpResponse CreateOpenAiResponse(const HttpRequest& request,
                                   TextGenerationBackend& backend,
                                   const ChatRequest& chat,
@@ -4126,7 +4240,7 @@ HttpResponse HandleOpenAiChat(const HttpRequest& request,
     return NonStreamingResponse(parsed, backend, generation,
                                 initial_output_state);
   } catch (const TextGenerationError& exception) {
-    return GenerationError(exception);
+    return TextGenerationErrorResponse(exception);
   } catch (const std::invalid_argument& exception) {
     return Error(400, "Bad Request", exception.what(), "invalid_prompt");
   } catch (const std::length_error& exception) {
@@ -4156,7 +4270,7 @@ HttpResponse CountOpenAiInputTokens(const ChatRequest& chat,
     counted.body = response.dump();
     return counted;
   } catch (const TextGenerationError& exception) {
-    return GenerationError(exception);
+    return TextGenerationErrorResponse(exception);
   } catch (const std::invalid_argument& exception) {
     return Error(400, "Bad Request", exception.what(), "invalid_prompt");
   } catch (const std::length_error& exception) {

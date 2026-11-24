@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -16,6 +17,7 @@
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/model_env.hpp"
 #include "src/cli/provider_options.hpp"
+#include "src/cli/runner_cli.hpp"
 #include "src/cli/sampling_options.hpp"
 #include "src/cli/speculative_settings.hpp"
 #include "src/core/gguf_reader.hpp"
@@ -170,8 +172,7 @@ void RegisterBenchOptions(ArgParser& parser, BenchOptions& opt,
                    "Speculative", &opt.dflash_model_path);
 
   parser.AddOption("", "--draft-policy", "POLICY",
-                   "DFlash2 draft length policy: fixed or adaptive "
-                   "(default: adaptive)",
+                   "Deprecated and ignored: each model sets its draft length",
                    "Speculative", &opt.draft_policy);
 
   parser.AddOption("", "--dspark-model", "PATH",
@@ -179,11 +180,11 @@ void RegisterBenchOptions(ArgParser& parser, BenchOptions& opt,
                    "Speculative", &opt.dspark_model_path);
 
   parser.AddOption("", "--draft-tokens", "N",
-                   "Maximum draft tokens per speculative step (default: 7)",
+                   "Deprecated and ignored: each model sets its draft length",
                    "Speculative", &opt.draft_tokens);
 
   parser.AddOption("", "--min-draft-tokens", "N",
-                   "Minimum draft tokens per speculative step (default: 1)",
+                   "Deprecated and ignored: each model sets its draft length",
                    "Speculative", &opt.min_draft_tokens);
 
   RegisterSamplingOptions(parser, &opt.sampling, "Sampling", false);
@@ -221,9 +222,7 @@ namespace {
 
 std::optional<BenchOptions> ParseBenchOptions(std::span<const char* const> args,
                                               std::string* error_msg,
-                                              const ext::Registry& registry,
-                                              ProviderOptions& provider,
-                                              SpeculativeFlags& speculative) {
+                                              ProviderOptions& provider) {
   BenchOptions opt;
   bool explicit_p = false;
   bool explicit_n = false;
@@ -256,13 +255,6 @@ std::optional<BenchOptions> ParseBenchOptions(std::span<const char* const> args,
     return std::nullopt;
   }
 
-  if (opt.draft_tokens == 0 || opt.min_draft_tokens == 0) {
-    if (error_msg != nullptr) {
-      *error_msg = "draft-tokens and min-draft-tokens must be positive";
-    }
-    return std::nullopt;
-  }
-
   try {
     provider.Parse();
     opt.sampling.Validate();
@@ -278,23 +270,20 @@ std::optional<BenchOptions> ParseBenchOptions(std::span<const char* const> args,
   if (!speculative_explicit && !opt.dspark_model_path.empty()) {
     opt.speculative_backend = "dspark";
   }
-
-  // Unset draft settings take the selected provider's defaults later.
-  speculative = SpeculativeFlags::Given(parser, opt.draft_tokens,
-                                        opt.min_draft_tokens, opt.draft_policy);
   try {
-    CheckSpeculativeFlags(registry, opt.speculative_backend, speculative);
+    (void)SpeculativeConfigFor(opt.speculative_backend, opt.mtp_model_path,
+                               opt.dflash_model_path, opt.dspark_model_path);
   } catch (const std::invalid_argument& exception) {
-    if (error_msg != nullptr)
+    if (error_msg)
       *error_msg = exception.what();
     return std::nullopt;
   }
-  if (opt.min_draft_tokens != 1 && opt.speculative_backend == "dflash2") {
-    if (error_msg != nullptr)
-      *error_msg =
-          "DFlash2 requires --min-draft-tokens 1; bound blocks with "
-          "--draft-tokens";
-    return std::nullopt;
+
+  // Each model sets its draft settings (TextSpeculativeDefaults).
+  for (const char* option :
+       {"--draft-tokens", "--min-draft-tokens", "--draft-policy"}) {
+    if (parser.WasSupplied(option))
+      std::cerr << "Warning: " << option << " is deprecated and ignored\n";
   }
 
   std::string model_error;
@@ -315,8 +304,7 @@ std::optional<BenchOptions> ParseBenchOptions(std::span<const char* const> args,
   ext::Registry registry;
   ext::RegisterBuiltExtensions(registry);
   ProviderOptions provider(registry, "bench");
-  SpeculativeFlags speculative;
-  return ParseBenchOptions(args, error_msg, registry, provider, speculative);
+  return ParseBenchOptions(args, error_msg, provider);
 }
 
 int RunBench(std::span<const char* const> args) {
@@ -324,9 +312,7 @@ int RunBench(std::span<const char* const> args) {
   ext::Registry registry;
   ext::RegisterBuiltExtensions(registry);
   ProviderOptions provider_options(registry, "bench");
-  SpeculativeFlags speculative;
-  auto opt_res = ParseBenchOptions(args, &parse_err, registry, provider_options,
-                                   speculative);
+  auto opt_res = ParseBenchOptions(args, &parse_err, provider_options);
   if (!opt_res.has_value()) {
     if (!parse_err.empty()) {
       std::cerr << "Error: " << parse_err << "\n";
@@ -344,6 +330,17 @@ int RunBench(std::span<const char* const> args) {
   }
 
   const auto model_load_start = std::chrono::steady_clock::now();
+  // A model directory belongs to the provider whose probe claims it.
+  if (const ext::TextProvider* provider = nullptr;
+      ext::ProbeModelDirectory(opt.model_path, &provider)) {
+    if (provider == nullptr) {
+      std::cerr << "Error: no text provider claims model directory '"
+                << opt.model_path << "'\n";
+      return 1;
+    }
+    opt.provider_options = provider_options.Select(provider->id);
+    return RunRunnerBench(opt, model_load_start);
+  }
   std::string err;
   auto reader_owner = gufo::core::GgufReader::OpenFile(
       opt.model_path, &err, {.allow_unsized_tensors = true});
@@ -363,6 +360,11 @@ int RunBench(std::span<const char* const> args) {
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }
+  if (provider != nullptr && provider->bench_driver == nullptr &&
+      provider->create != nullptr) {
+    opt.provider_options = provider_options.Select(provider->id);
+    return RunRunnerBench(opt, model_load_start);
+  }
   if (provider == nullptr || provider->bench_driver == nullptr) {
     std::cerr << "Error: unsupported model architecture for benchmark\n";
     PrintModelLoadTime(model_load_start, false);
@@ -370,8 +372,11 @@ int RunBench(std::span<const char* const> args) {
   }
   try {
     opt.provider_options = provider_options.Select(provider->id);
-    const auto settings = ResolveSpeculativeSettings(
-        *provider, opt.speculative_backend, speculative);
+    // The driver reads the draft model from the command line.
+    RequireDraftModel(opt.speculative_backend, opt.mtp_model_path,
+                      opt.dflash_model_path, opt.dspark_model_path);
+    const auto settings =
+        ResolveSpeculativeSettings(*provider, opt.speculative_backend, {});
     opt.draft_tokens = settings.max_draft_tokens;
     opt.min_draft_tokens = settings.min_draft_tokens;
     opt.draft_policy = settings.draft_policy;

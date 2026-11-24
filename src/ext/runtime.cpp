@@ -52,9 +52,13 @@ void Registry::AddProvider(ProviderInfo provider) {
     for (const auto& existing : providers_) {
       for (const auto& other : existing.options) {
         for (const auto& command : option.commands) {
+          // Compare through OptionApplies so bare `serve` overlaps every
+          // `serve <modality>` declaration in either direction.
           if (option.name == other.name && option.type != other.type &&
-              std::ranges::find(other.commands, command) !=
-                  other.commands.end()) {
+              (OptionApplies(other, command) ||
+               std::ranges::any_of(other.commands, [&](const auto& theirs) {
+                 return OptionApplies(option, theirs);
+               }))) {
             throw std::invalid_argument("conflicting option types: " +
                                         option.name);
           }
@@ -301,5 +305,30 @@ const DecisionProvider* ProbeDecisionProvider(std::string_view model_root) {
 
 void Registry::AddDecisionProvider(DecisionProvider provider) {
   RegisterDecisionProvider(std::move(provider));
+}
+
+static std::vector<ModelSource> g_model_sources;
+
+void Registry::AddModelSource(ModelSource source) {
+  for (auto& existing : g_model_sources) {
+    if (existing.owner == source.owner) {
+      existing = std::move(source);
+      return;
+    }
+  }
+  g_model_sources.push_back(std::move(source));
+}
+
+const std::vector<ModelSource>& ModelSources() {
+  return g_model_sources;
+}
+
+const ModelSource* FindModelSource(std::string_view owner) {
+  for (const auto& source : g_model_sources) {
+    if (source.owner == owner) {
+      return &source;
+    }
+  }
+  return nullptr;
 }
 }  // namespace gufo::ext

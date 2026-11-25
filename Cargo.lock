@@ -166,8 +166,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-chat-request"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-json",
+]
+
+[[package]]
 name = "gufo-ffi"
 version = "0.0.0"
+
+[[package]]
+name = "gufo-generation-parse"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-json",
+]
 
 [[package]]
 name = "gufo-gguf"
@@ -223,7 +239,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gufo-png-decode"
+name = "gufo-png"
 version = "0.0.0"
 dependencies = [
  "gufo-ffi",
@@ -241,13 +257,15 @@ dependencies = [
  "gufo-audio-decode",
  "gufo-base64",
  "gufo-cache-manifest",
+ "gufo-chat-request",
+ "gufo-generation-parse",
  "gufo-gguf",
  "gufo-http",
  "gufo-http-server",
  "gufo-jpeg-decode",
  "gufo-json",
  "gufo-json-schema",
- "gufo-png-decode",
+ "gufo-png",
  "gufo-websocket",
 ]
 

@@ -34,6 +34,7 @@ public:
   DiagnosticReport();
 
   void AddCheck(DiagnosticCheck check);
+  void AddWarning(std::string_view warning);
   void AddError(std::string_view error);
   void SetInventory(SystemInventory inventory);
   void SetCompatibility(CompatibilityReport compatibility);

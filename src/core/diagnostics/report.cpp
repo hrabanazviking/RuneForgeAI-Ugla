@@ -81,6 +81,13 @@ void DiagnosticReport::AddCheck(DiagnosticCheck check) {
   RecomputeStatus();
 }
 
+void DiagnosticReport::AddWarning(std::string_view warning) {
+  warnings_.emplace_back(warning);
+  if (overall_status_ == DiagnosticStatus::kPass) {
+    overall_status_ = DiagnosticStatus::kWarn;
+  }
+}
+
 void DiagnosticReport::AddError(std::string_view error) {
   errors_.emplace_back(error);
   overall_status_ = DiagnosticStatus::kFail;

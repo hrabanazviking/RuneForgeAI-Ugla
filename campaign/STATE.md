@@ -241,3 +241,26 @@ and the discipline below. Full operator documentation:
   not restarted and still runs the previously installed build;
   the merged tree is deploy-ready when a deploy is ordered
   through the gemma4-gufo-extension flake road as usual.
+
+## Addendum 2026-11-26 - upstream sync (prepared 2026-11-25 merge + 17 more commits)
+
+- Banked together: the 2026-11-25 prepared merge 6564865e (16 commits
+  ahead of the fork remote, checks deferred by that round) and the
+  2026-11-26 merge 783109fc of upstream/main (17 further commits,
+  incl. upstream v0.37.0-era work and the dead-code refactor #1406).
+- HAND-MERGE (auto-go, fork behavior preserved): upstream #1406
+  removed DiagnosticReport::AddWarning as dead code, but the fork's
+  Model Environment diagnose check (GUFO_MODELS_DIR /
+  GUFO_DEFAULT_MODEL) is a live caller - the merged tree failed to
+  compile (diagnose.cpp:292). Resolution c38643b7: AddWarning
+  restored verbatim (declaration + implementation) in
+  src/core/diagnostics/report.{h,cpp}; the fork check's behavior is
+  unchanged byte-for-byte.
+- Checks (real mode): tools/ci/check-docs.py PASSED (249 markdown
+  files, 882 links/anchors). nix flake check: every check passed
+  except checks.x86_64-linux.tests, where exactly 1 of 222 ctest
+  cases failed - qwen_chat_template_test, the documented baseline
+  failure (fork's deliberate allowlist removal), identical at the
+  pre-merge heads. No new failures.
+- Banked to fork yrsa/our-gufo with explicit refspec, ls-remote
+  verified. NOT deployed: gufo-resident.service not restarted.

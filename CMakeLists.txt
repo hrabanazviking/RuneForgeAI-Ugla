@@ -314,7 +314,6 @@ if (ENGINE_ENABLE_HIP)
     "$<$<NOT:$<PLATFORM_ID:Windows>>:${PROJECT_SOURCE_DIR}/src/core/hip/copy_engine.cpp>"
     "$<$<PLATFORM_ID:Windows>:${PROJECT_SOURCE_DIR}/src/core/hip/copy_engine_windows.cpp>"
     src/core/hip/snapshot_copy.hip
-    src/core/hip/staging.cpp
     src/core/hip/transfer_pool.cpp)
   target_link_libraries(gufo_cache_hip PUBLIC gufo_cache gufo_hip_host hip::host)
   # The copy engine resolves ROCr's functions from the runtime HIP loaded, so
@@ -398,6 +397,7 @@ add_subdirectory(src/core/npu)
 
 add_library(gufo_core STATIC
   src/core/base64.cpp
+  src/core/metrics.cpp
   src/core/image.cpp
   src/core/png.cpp
   src/core/crypto/sha256.cpp
@@ -808,6 +808,9 @@ function(gufo_qwen3_asr_register_tests)
   add_executable(qwen3_asr_audio_api_test
     ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/audio_api_test.cpp)
   target_link_libraries(qwen3_asr_audio_api_test PRIVATE gufo_qwen3_asr gufo_test_support)
+  target_compile_definitions(qwen3_asr_audio_api_test PRIVATE
+    GUFO_QWEN3_ASR_SPEECH_FIXTURES="${PROJECT_SOURCE_DIR}/tests/functional/fixtures/audio"
+    GUFO_AUDIO_DECODE_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures/audio")
   add_test(NAME qwen3_asr_audio_api_test COMMAND qwen3_asr_audio_api_test)
   set_tests_properties(qwen3_asr_audio_api_test PROPERTIES
     LABELS "cpu;models;qwen3-asr;server;api;audio;quality")
@@ -976,10 +979,8 @@ endfunction()
   add_test(NAME json_constraint_test COMMAND json_constraint_test)
   set_tests_properties(json_constraint_test PROPERTIES LABELS "cpu;json;sampling")
 
-  # Compares the Rust JSON Schema compiler with the frozen C++ one in
-  # tests/core/json_schema_reference.hpp; the Rust headers come from gufo_rust.
   add_executable(json_schema_test tests/core/json_schema_test.cpp)
-  target_link_libraries(json_schema_test PRIVATE gufo_core gufo_rust ICU::uc)
+  target_link_libraries(json_schema_test PRIVATE gufo_core)
   add_test(NAME json_schema_test COMMAND json_schema_test)
   set_tests_properties(json_schema_test PROPERTIES LABELS "cpu;json;sampling;correctness")
 
@@ -1006,13 +1007,10 @@ endfunction()
   add_test(NAME png_test COMMAND png_test)
   set_tests_properties(png_test PROPERTIES LABELS "cpu;image;correctness")
 
-  # libjpeg-turbo writes the cases and is the frozen reference decoder; the
-  # shipped binary decodes JPEG in Rust.
-  find_package(JPEG REQUIRED)
-  add_executable(jpeg_decode_test
-    tests/core/jpeg_decode_test.cpp
-    tests/core/jpeg_reference.cpp)
-  target_link_libraries(jpeg_decode_test PRIVATE gufo_core JPEG::JPEG)
+  add_executable(jpeg_decode_test tests/core/jpeg_decode_test.cpp)
+  target_link_libraries(jpeg_decode_test PRIVATE gufo_core)
+  target_compile_definitions(jpeg_decode_test PRIVATE
+    GUFO_JPEG_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures/jpeg")
   add_test(NAME jpeg_decode_test COMMAND jpeg_decode_test)
   set_tests_properties(jpeg_decode_test PROPERTIES LABELS "cpu;image;correctness")
 
@@ -1061,13 +1059,10 @@ endfunction()
   set_tests_properties(openai_chat_test PROPERTIES
     LABELS "cpu;server;api;openai;streaming;tools")
 
-  # The Rust generation parser against a frozen copy of the C++ one it
-  # replaced, over the corpus in tests/fixtures/generation_parse, with the
-  # real Qwen and DeepSeek scanners and tool grammar.
-  add_executable(generation_parse_test
-    tests/cli/generation_parse_test.cpp
-    tests/cli/generation_parse_frozen.cpp
-  )
+  # Expected results of the generation parser over the corpus in
+  # tests/fixtures/generation_parse, with the real Qwen and DeepSeek scanners
+  # and tool grammar.
+  add_executable(generation_parse_test tests/cli/generation_parse_test.cpp)
   target_link_libraries(generation_parse_test PRIVATE gufo_core gufo_http
     gufo_deepseek_v4_flash_text ${GUFO_QWEN_LIBRARIES})
   # One test per corpus file, so a parallel ctest spreads them.
@@ -1109,6 +1104,11 @@ endfunction()
   add_test(NAME base64_test COMMAND base64_test)
   set_tests_properties(base64_test PROPERTIES LABELS "cpu;server;correctness")
 
+  add_executable(metrics_test tests/core/metrics_test.cpp)
+  target_link_libraries(metrics_test PRIVATE gufo_http)
+  add_test(NAME metrics_test COMMAND metrics_test)
+  set_tests_properties(metrics_test PROPERTIES LABELS "cpu;server;correctness")
+
   add_executable(websocket_frame_test
     tests/cli/websocket_frame_test.cpp)
   target_link_libraries(websocket_frame_test PRIVATE gufo_core)
@@ -1123,18 +1123,16 @@ endfunction()
   set_tests_properties(http_request_test PROPERTIES
     LABELS "cpu;server;http;correctness")
 
-  # The Rust chat request decoder against frozen C++ decoders; no sockets.
+  # The Rust chat request decoder through its C++ caller; no sockets.
   add_executable(chat_request_test
-    tests/cli/chat_request_test.cpp
-    tests/cli/chat_request_reference.cpp)
+    tests/cli/chat_request_test.cpp)
   target_link_libraries(chat_request_test PRIVATE gufo_http)
   add_test(NAME chat_request_test COMMAND chat_request_test)
   set_tests_properties(chat_request_test PROPERTIES
     LABELS "cpu;server;api;openai;correctness")
 
   add_executable(multipart_test
-    tests/cli/multipart_test.cpp
-    tests/cli/multipart_reference.cpp)
+    tests/cli/multipart_test.cpp)
   target_link_libraries(multipart_test PRIVATE gufo_http)
   target_compile_definitions(multipart_test PRIVATE
     GUFO_MULTIPART_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures/multipart")
@@ -1148,6 +1146,14 @@ endfunction()
   target_link_libraries(http_server_test PRIVATE gufo_http)
   add_test(NAME http_server_test COMMAND http_server_test)
   set_tests_properties(http_server_test PROPERTIES LABELS "cpu;server;http" TIMEOUT 30)
+
+  add_executable(metrics_golden_test tests/cli/metrics_golden_test.cpp)
+  target_link_libraries(metrics_golden_test PRIVATE gufo_http)
+  target_compile_definitions(metrics_golden_test PRIVATE
+    GUFO_METRICS_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures/metrics")
+  add_test(NAME metrics_golden_test COMMAND metrics_golden_test)
+  set_tests_properties(metrics_golden_test PROPERTIES
+    LABELS "cpu;server;http;correctness" TIMEOUT 30)
 
   add_executable(http_server_signals_test tests/cli/http_server_signals_test.cpp)
   target_link_libraries(http_server_signals_test PRIVATE gufo_http)
@@ -1527,9 +1533,7 @@ endfunction()
   set_tests_properties(allocation_benchmark_test PROPERTIES
     LABELS "gpu;hip;gfx1151;diagnostics;allocation;opt-c091")
 
-  add_executable(gguf_header_test
-    tests/core/gguf_header_test.cpp
-    tests/core/gguf_header_reference.cpp)
+  add_executable(gguf_header_test tests/core/gguf_header_test.cpp)
   target_link_libraries(gguf_header_test PRIVATE gufo_core)
   add_test(NAME gguf_header_test COMMAND gguf_header_test)
   set_tests_properties(gguf_header_test PROPERTIES
@@ -1682,11 +1686,6 @@ endfunction()
   target_link_libraries(exact_token_test PRIVATE gufo_core ${GUFO_QWEN_LIBRARIES})
   add_test(NAME exact_token_test COMMAND exact_token_test)
   set_tests_properties(exact_token_test PROPERTIES LABELS "cpu;quality;tokens")
-
-  add_executable(eval_regrade_test tests/quality/eval_regrade_test.cpp)
-  target_link_libraries(eval_regrade_test PRIVATE gufo_core gufo_eval)
-  add_test(NAME eval_regrade_test COMMAND eval_regrade_test)
-  set_tests_properties(eval_regrade_test PROPERTIES LABELS "cpu;quality;eval")
 
   add_test(NAME eval_http_test
     COMMAND ${Python3_EXECUTABLE}

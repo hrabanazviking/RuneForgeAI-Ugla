@@ -264,3 +264,25 @@ and the discipline below. Full operator documentation:
   pre-merge heads. No new failures.
 - Banked to fork yrsa/our-gufo with explicit refspec, ls-remote
   verified. NOT deployed: gufo-resident.service not restarted.
+
+## Addendum 2026-11-27 - upstream sync (10 behind -> 0)
+
+- Merged upstream/main (gufo-org/gufo) into yrsa/our-gufo:
+  merge commit ad74a8af. Pre-merge head fbe6df5e (12 ahead /
+  10 behind); post-merge 13 ahead / 0 behind. Clean merge,
+  no conflicts; README.md untouched. Upstream brought the
+  Rust safetensors header parser (#1393), Prometheus metrics
+  for the embedding server (#1416, #1430), realtime voice /
+  Open WebUI session work (#1422, #1426), Messages
+  tool_reference fixes (#1404), and the Windows TheRock
+  10.1.0 build move (#1410).
+- Checks (real mode): tools/ci/check-docs.py PASSED (252
+  markdown files, 882 links/anchors). nix flake check: every
+  check passed except checks.x86_64-linux.tests, where
+  exactly 1 of 224 ctest cases failed -
+  qwen_chat_template_test, the documented baseline failure
+  (fork's deliberate allowlist removal), identical at the
+  pre-merge heads. No new failures.
+- Banked to fork yrsa/our-gufo with explicit refspec,
+  ls-remote verified. NOT deployed: gufo-resident.service
+  not restarted.

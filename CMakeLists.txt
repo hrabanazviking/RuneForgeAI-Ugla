@@ -279,7 +279,7 @@ if (ENGINE_ENABLE_HIP)
   add_library(gufo_mem_hip STATIC src/core/hip/state_page_pool.cpp
     src/core/hip/state_lendable_range.cpp src/core/hip/state_region.cpp
     src/core/hip/state_shared_page.cpp src/core/hip/scratch_arena.cpp
-    src/core/hip/session_state.cpp)
+    src/core/hip/session_state.cpp src/core/hip/remap_barrier_device.cpp)
   target_link_libraries(gufo_mem_hip PUBLIC gufo_mem hip::host Threads::Threads)
   # SessionState places fixed buffers like other session state
   # (src/core/hip/managed_alloc.hpp, HIP builds only).
@@ -1153,6 +1153,12 @@ endfunction()
   target_link_libraries(http_server_test PRIVATE gufo_http)
   add_test(NAME http_server_test COMMAND http_server_test)
   set_tests_properties(http_server_test PROPERTIES LABELS "cpu;server;http" TIMEOUT 30)
+
+  add_executable(asr_metrics_test tests/cli/asr_metrics_test.cpp)
+  target_link_libraries(asr_metrics_test PRIVATE gufo_http)
+  add_test(NAME asr_metrics_test COMMAND asr_metrics_test)
+  set_tests_properties(asr_metrics_test PROPERTIES
+    LABELS "cpu;server;http;correctness" TIMEOUT 30)
 
   add_executable(embedding_metrics_test tests/cli/embedding_metrics_test.cpp)
   target_link_libraries(embedding_metrics_test PRIVATE gufo_http)

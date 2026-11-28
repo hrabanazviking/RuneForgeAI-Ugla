@@ -52,6 +52,7 @@
 #include "src/cli/serve/websocket.hpp"
 #include "src/core/json.hpp"
 #include "src/core/platform/shutdown_signal.hpp"
+#include "src/core/prompt_too_long.hpp"
 #include "src/core/rust/callback.hpp"
 #include "src/core/utf8.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
@@ -313,9 +314,12 @@ std::optional<HttpResponse> ReadCompatibilityOptions(
     const auto* value = body.find(field);
     if (value == nullptr)
       continue;
+    // As on Chat Completions, an explicit null leaves the flag unset, which
+    // these endpoints serve as false.
+    if (value->is_null())
+      continue;
     if (field == "stream" && allowances.stream) {
-      // As on Chat Completions, null leaves streaming off.
-      if (!value->is_null() && !value->is_bool())
+      if (!value->is_bool())
         return InvalidCompatibilityRequest("'stream' must be a boolean");
       continue;
     }
@@ -867,6 +871,14 @@ HttpResponse AnthropicMessages(const HttpRequest& req,
   return CreateAnthropicMessage(
       req, b, decoded.chat, decoded.max_tokens.value_or(0), decoded.sampling,
       decoded.stream, decoded.model ? *decoded.model : b.model_id());
+} catch (const core::PromptTooLong& error) {
+  // Anthropic's wording, which Claude Code answers by compacting the
+  // conversation instead of failing the turn.
+  const auto message = "prompt is too long: " + std::to_string(error.tokens()) +
+                       " tokens > " + std::to_string(error.maximum()) +
+                       " maximum";
+  return Err(400, "Bad Request", message.c_str(), "invalid_request_error",
+             "context_length_exceeded");
 } catch (const std::length_error& error) {
   return Err(400, "Bad Request", error.what(), "invalid_request_error",
              "context_length_exceeded");
@@ -1163,11 +1175,14 @@ HttpResponse LlamaMetrics(TextGenerationBackend& b) {
 
 std::function<HttpResponse()> MetricsEndpoint(
     const std::shared_ptr<TextGenerationBackend>& text,
-    const std::shared_ptr<EmbeddingService>& embeddings) {
+    const std::shared_ptr<EmbeddingService>& embeddings,
+    const std::shared_ptr<AsrService>& asr) {
   if (text != nullptr)
     return [text] { return LlamaMetrics(*text); };
   if (embeddings != nullptr)
     return [embeddings] { return PrometheusText(embeddings->RenderMetrics()); };
+  if (asr != nullptr)
+    return [asr] { return PrometheusText(asr->RenderMetrics()); };
   return {};
 }
 
@@ -1263,7 +1278,7 @@ HttpServer::HttpServer(std::string host, int port,
       embeddings_(std::move(embeddings)),
       decisions_(std::move(decisions)),
       options_(std::move(options)),
-      metrics_(MetricsEndpoint(backend_, embeddings_)) {
+      metrics_(MetricsEndpoint(backend_, embeddings_, asr_)) {
   if (options_.max_request_body_bytes == 0 || options_.max_connections == 0) {
     throw std::invalid_argument("HTTP server limits must be positive");
   }

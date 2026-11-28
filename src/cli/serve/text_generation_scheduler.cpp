@@ -28,6 +28,7 @@
 #include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/stop_sequences.hpp"
 #include "src/cli/serve/trace.hpp"
+#include "src/core/prompt_too_long.hpp"
 #include "src/mem/ledger.hpp"
 #include "src/sched/policy.hpp"
 
@@ -1067,8 +1068,41 @@ struct TextGenerationScheduler::Impl {
     }
   }
 
+  /// Generation ended before a token showed what the runner's held-back text
+  /// is (TextModelRunner::HeldText): it is the reply's last text, after the
+  /// last token's piece.
+  void PublishHeldText(const std::shared_ptr<ScheduledRequest>& request,
+                       TextGenerationBackend::FinishReason& finish_reason) {
+    auto held = request->runner_request.HeldText();
+    if (held.empty())
+      return;
+    if (held.size() >
+        request->max_output_bytes - request->generated_output_bytes)
+      throw TextGenerationError(TextGenerationErrorCode::kOutputLimit,
+                                "text generation output byte limit exceeded");
+    request->generated_output_bytes += held.size();
+    if (incremental_text_is_exact && !request->result.piece_ends.empty())
+      request->result.piece_ends.back() += held.size();
+    auto piece = request->stop_filter.enabled()
+                     ? request->stop_filter.Push(held)
+                     : std::move(held);
+    if (incremental_text_is_exact)
+      request->result.text += piece;
+    if (!piece.empty() && !PublishPiece(request, std::move(piece)))
+      throw TextGenerationError(
+          TextGenerationErrorCode::kOutputBackpressure,
+          "text generation buffered output limit exceeded");
+    if (request->stop_filter.stopped()) {
+      request->result.stop_sequence = request->stop_filter.matched_sequence();
+      finish_reason = TextGenerationBackend::FinishReason::kStopSequence;
+    }
+  }
+
   void CompleteSuccess(const std::shared_ptr<ScheduledRequest>& request,
                        TextGenerationBackend::FinishReason finish_reason) {
+    if (finish_reason == TextGenerationBackend::FinishReason::kStop ||
+        finish_reason == TextGenerationBackend::FinishReason::kLength)
+      PublishHeldText(request, finish_reason);
     if (request->stop_filter.enabled()) {
       auto tail = request->stop_filter.Finish();
       request->result.text += tail;
@@ -2982,10 +3016,13 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   }
   const auto context = impl_->runner_pool->runner().Descriptor().max_context;
   if (prompt.size() >= context) {
-    throw std::length_error("prompt has " + std::to_string(prompt.size()) +
-                            " tokens but the context is " +
-                            std::to_string(context) +
-                            "; increase --context or shorten the conversation");
+    // Generation needs one free position, so the longest accepted prompt is
+    // one token shorter than the context.
+    throw core::PromptTooLong(
+        prompt.size(), context == 0 ? 0 : context - 1,
+        "prompt has " + std::to_string(prompt.size()) +
+            " tokens but the context is " + std::to_string(context) +
+            "; increase --context or shorten the conversation");
   }
   const std::size_t available = context - prompt.size();
   const std::size_t prompt_tokens = prompt.size();
@@ -3027,8 +3064,13 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   request->cache_prefix_tokens = metadata.cache_prefix_tokens;
   // A client replays the previous answer as text, and the next prompt's
   // tokenization of it need not match the sampled tokens (#1154). Comparing
-  // that text needs exact per-token decoding.
-  if (metadata.cache_prompt && request->prompt_context == nullptr &&
+  // that text needs exact per-token decoding, and a prompt context must
+  // allow the rewrite.
+  const auto* prompt_context = request->prompt_context.get();
+  if (metadata.cache_prompt &&
+      (prompt_context == nullptr ||
+       (prompt_context->TokenizationIndependent() &&
+        prompt_context->cache_identity.empty())) &&
       impl_->incremental_text_is_exact)
     request->align_frontier = metadata.chat_template;
   request->stop_at_eos = metadata.stop_at_eos;

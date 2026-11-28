@@ -286,3 +286,24 @@ and the discipline below. Full operator documentation:
 - Banked to fork yrsa/our-gufo with explicit refspec,
   ls-remote verified. NOT deployed: gufo-resident.service
   not restarted.
+
+## Addendum 2026-11-28 - upstream sync (27 behind -> 0)
+
+- Merged upstream/main (gufo-org/gufo) into yrsa/our-gufo:
+  merge commit 66b11c0b. Pre-merge head 24ed54f6 (14 ahead /
+  27 behind); post-merge 15 ahead / 0 behind. Clean merge,
+  no conflicts; README.md untouched. Upstream brought
+  Inkling2 prefill/replay and DSpark calibration work,
+  Qwen3 pre-tokenizer split support, ASR Prometheus metrics
+  and shared VAD/ASR PCM decode, cache/remap fixes, and
+  serve compatibility fixes (#1427-#1469).
+- Checks (real mode): tools/ci/check-docs.py PASSED (255
+  markdown files, 896 links/anchors). nix flake check: every
+  check passed except checks.x86_64-linux.tests, where
+  exactly 1 of 225 ctest cases failed -
+  qwen_chat_template_test, the documented baseline failure
+  (fork's deliberate allowlist removal), identical at the
+  pre-merge heads. No new failures.
+- Banked to fork yrsa/our-gufo with explicit refspec,
+  ls-remote verified. NOT deployed: gufo-resident.service
+  not restarted.

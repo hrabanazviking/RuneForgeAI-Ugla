@@ -307,3 +307,24 @@ and the discipline below. Full operator documentation:
 - Banked to fork yrsa/our-gufo with explicit refspec,
   ls-remote verified. NOT deployed: gufo-resident.service
   not restarted.
+
+## Addendum 2026-11-29 - upstream sync (7 behind -> 0)
+
+- Merged upstream/main (gufo-org/gufo) into yrsa/our-gufo:
+  merge commit 9600b50a. Pre-merge head b2dcf6c1 (16 ahead /
+  7 behind); post-merge 17 ahead / 0 behind. Clean merge,
+  no conflicts; README.md untouched. Upstream brought the
+  disk-cache cost-bounds series (#1471-#1480: disk checkpoint
+  eviction and capture-refusal reasons, token-trie extraction
+  for disk checkpoints, deeper-write waits) and the base64
+  encode perf fix (#1466).
+- Checks (real mode): tools/ci/check-docs.py PASSED (257
+  markdown files, 899 links/anchors). nix flake check: every
+  check passed except checks.x86_64-linux.tests, where
+  exactly 1 of 227 ctest cases failed -
+  qwen_chat_template_test, the documented baseline failure
+  (fork's deliberate allowlist removal), identical at the
+  pre-merge heads. 10 cases skipped. No new failures.
+- Banked to fork yrsa/our-gufo with explicit refspec,
+  ls-remote verified. NOT deployed: gufo-resident.service
+  not restarted.

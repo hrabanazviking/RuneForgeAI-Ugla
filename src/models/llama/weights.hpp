@@ -60,6 +60,10 @@ struct LlamaBindingReport {
   /// validates and holds these tensors; it does not pretend a decode
   /// path exists. This list is F3's inheritance, stated in the open.
   std::vector<std::string> types_without_llama_decode_route;
+  /// Bound types with no llama-family GPU (HIP) decode route. In F3
+  /// this still lists every bound type: the CPU route table landed,
+  /// the HIP route table did not (see routes.hpp boundary finding).
+  std::vector<std::string> types_without_llama_gpu_route;
 };
 
 /// Full llama model weights bound from GGUF storage (slice F2).
@@ -91,10 +95,14 @@ struct LlamaModelWeights {
 [[nodiscard]] std::string_view LlamaEmbeddingBindingPath(
     core::GgmlType type) noexcept;
 
-/// True when the llama family has a GPU decode route for this type
-/// today. In F2 no type has one (the IQ routes live in qwen's
-/// hip_common); F3 owns closing this gap.
+/// True when the llama family has an admitted decode route for this
+/// type today. F3 admits the CPU dequant route table (routes.hpp);
+/// see LlamaHasGpuDecodeRoute for the GPU half, still unadmitted.
 [[nodiscard]] bool LlamaHasDecodeRoute(core::GgmlType type) noexcept;
+
+/// True when the llama family has a GPU (HIP) decode route for this
+/// type today. False for every type in F3 -- stated, never implied.
+[[nodiscard]] bool LlamaHasGpuDecodeRoute(core::GgmlType type) noexcept;
 
 }  // namespace gufo::models::llama
 

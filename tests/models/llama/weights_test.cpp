@@ -104,7 +104,8 @@ void CheckCensus(const char* label, const Opts& o, const std::map<std::string, s
   Expect(w->output_is_tied && w->output.data == w->token_embd.data, std::string(label) + " tied head = embedding");
   Expect(w->config.embedding_type == "Q5_K", std::string(label) + " embedding_type Q5_K (L-5)");
   Expect(!LlamaEmbeddingBindingPath(GgmlType::kQ5_K).empty(), "Q5_K embedding path named");
-  Expect(!w->report.types_without_llama_decode_route.empty(), std::string(label) + " route gaps named for F3");
+  Expect(w->report.types_without_llama_decode_route.empty(), std::string(label) + " F3: CPU route gap closed");
+  Expect(!w->report.types_without_llama_gpu_route.empty(), std::string(label) + " GPU route gap still named honestly");
   std::cout << label << ": 218/218 reconciled\n";
 }
 

@@ -3,10 +3,12 @@
   "name": "llama",
   "target": "gufo_llama",
   "kind": "static",
-  "purpose": "Llama-architecture model extension over the Llama family libraries. F1 skeleton: GGUF probe + config claim path; F2: weights binding (LlamaModelWeights) with rule L-5 fail-closed embedding dispatch and full census reconciliation; forward (F3) not yet implemented.",
+  "purpose": "Llama-architecture model extension over the Llama family libraries. F1 skeleton: GGUF probe + config claim path; F2: weights binding (LlamaModelWeights) with rule L-5 fail-closed embedding dispatch and full census reconciliation; F3: llama-owned CPU decode route table (routes.cpp) + dense CPU forward (forward.cpp: prefill/decode/continuation, head_dim-64 attention, NeoX RoPE, tied head); GPU (HIP) decode routes not yet admitted.",
   "consumers": [],
   "checks": [
     "llama_probe_test",
-    "llama_weights_test"
+    "llama_weights_test",
+    "llama_routes_test",
+    "llama_forward_test"
   ]
 }

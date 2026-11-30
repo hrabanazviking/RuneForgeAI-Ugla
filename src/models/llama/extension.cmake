@@ -7,6 +7,8 @@ gufo_extension_target(
   SOURCES
     probe.cpp
     weights.cpp
+    routes.cpp
+    forward.cpp
     extension.cpp
     provider.cpp
   LINK_LIBRARIES

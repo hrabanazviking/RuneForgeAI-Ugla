@@ -105,6 +105,18 @@
       "ctest": "llama_weights_test",
       "check_pr": true,
       "windows_build": true
+    },
+    {
+      "target": "llama_routes_test",
+      "ctest": "llama_routes_test",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "llama_forward_test",
+      "ctest": "llama_forward_test",
+      "check_pr": true,
+      "windows_build": true
     }
   ],
   "test_labels": [

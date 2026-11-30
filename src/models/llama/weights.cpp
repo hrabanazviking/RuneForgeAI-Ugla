@@ -1,5 +1,7 @@
 #include "src/models/llama/weights.hpp"
 
+#include "src/models/llama/routes.hpp"
+
 #include <set>
 
 namespace gufo::models::llama {
@@ -136,11 +138,18 @@ std::string_view LlamaEmbeddingBindingPath(core::GgmlType type) noexcept {
   }
 }
 
-bool LlamaHasDecodeRoute(core::GgmlType) noexcept {
-  // F2 honesty: binding is not route admission. The IQ/K decode routes
-  // exist today only inside the qwen family's hip_common; the llama
-  // family has no GPU decode route of its own until F3 builds one.
-  // Returning true for any type here would pretend a path exists.
+bool LlamaHasDecodeRoute(core::GgmlType type) noexcept {
+  // F3: the llama family now owns a CPU decode route table
+  // (routes.cpp) over core's public dequant surface. Admission is
+  // exactly LlamaHasCpuDecodeRoute's proven set.
+  return LlamaHasCpuDecodeRoute(type);
+}
+
+bool LlamaHasGpuDecodeRoute(core::GgmlType) noexcept {
+  // F3 honesty, continued: no llama-family HIP decode route exists
+  // yet. The qwen family's hip_common decoders are behind the
+  // extension-isolation boundary and may not be reached from here
+  // (see routes.hpp). Returning true would pretend a GPU path exists.
   return false;
 }
 
@@ -259,6 +268,19 @@ std::optional<LlamaModelWeights> LlamaModelWeights::LoadFromGguf(
     note_route(l.ffn_gate); note_route(l.ffn_up); note_route(l.ffn_down);
   }
   w.report.types_without_llama_decode_route.assign(unrouted.begin(), unrouted.end());
+  {
+    std::set<std::string> gpu_unrouted;
+    const auto note_gpu = [&](const LlamaTensorRef& r) {
+      if (!LlamaHasGpuDecodeRoute(r.type)) gpu_unrouted.insert(std::string(core::ToString(r.type)));
+    };
+    note_gpu(w.token_embd); note_gpu(w.output_norm); note_gpu(w.output);
+    for (const auto& l : w.layers) {
+      note_gpu(l.attn_norm); note_gpu(l.ffn_norm); note_gpu(l.attn_q);
+      note_gpu(l.attn_k); note_gpu(l.attn_v); note_gpu(l.attn_output);
+      note_gpu(l.ffn_gate); note_gpu(l.ffn_up); note_gpu(l.ffn_down);
+    }
+    w.report.types_without_llama_gpu_route.assign(gpu_unrouted.begin(), gpu_unrouted.end());
+  }
   return w;
 }
 

@@ -1,0 +1,323 @@
+{
+  "gate": "IQ1_S expanded-battery re-grade (T3 measure; re-open criterion of T1 second tranche)",
+  "rung": "IQ1_S",
+  "artifact": "zen-4b.i1-IQ1_S.gguf",
+  "artifact_sha256": "ca06b6096738974d60eb2824727806c2cd86d60faf6be443044c6aebce3ba413",
+  "census": "398 tensors: IQ1_S x176, IQ2_XXS x36, Q4_K x36, Q2_K x4, Q5_K x1, F32 x145 (gguf_hist.py, re-verified this run)",
+  "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+  "candidate_backend": "Gufo serve (HIP, dense Qwen3 path, integrated build 84d6f553), POST /v1/completions, temperature 0, side instance port 18511 torn down after",
+  "tokens_per_prompt": 128,
+  "rows": [
+    {
+      "prompt_id": "P1_factual",
+      "kind": "factual",
+      "prompt": "The capital of France is",
+      "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+      "reference_text": " located in the middle of the\n has been the most important city in the world. The world's most important is the most important. (The same thing. Same definition of the same definition. In the same definition. Same definition. (Same definition. The same. (Same definition. The same. (Same definition. (. . (. Same. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (. (.\n\n",
+      "reference_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "reference_metrics": {
+        "words": 49,
+        "unique_ratio": 0.327,
+        "top_3gram": "same definition same",
+        "top_3gram_count": 3
+      },
+      "reference_rc": 0,
+      "candidate_text": " located in the capital city of Paris. The capital is located in the southwest of France. The capital is located in the capital of the world. Therefore, the capital is located in the capital. Therefore, the capital is located in the capital of the capital. Therefore, the capital is located in the capital. \n\n \n\n \n\nThe capital city of France is located in the capital of the capital. \n\n \n\nOur new question will be: \n\nAssistant$.$ \n\nOur problem is to determine. \n\n Our professorship is located in the capital. \n\n \n\nOur professor, our professor, and our professor. \n\n \n\nOur professor, our professor,",
+      "candidate_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "candidate_metrics": {
+        "words": 95,
+        "unique_ratio": 0.253,
+        "top_3gram": "located in the",
+        "top_3gram_count": 8
+      },
+      "tf_evidence": {
+        "available": true,
+        "positions": 128,
+        "median_top1_margin": 1.0099,
+        "note": "candidate greedy top-1 margin per position (evidence only; >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "new_failure_class": false
+    },
+    {
+      "prompt_id": "P2_prose",
+      "kind": "prose continuation",
+      "prompt": "The old lighthouse stood on the rocky shore, and every night",
+      "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+      "reference_text": ", they'd been seeing the old man's eyes have been. The old man's eyes were still in the old house, but the new, and new again, that's the way of the old. But now, the new, and the new, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and, and\n\n",
+      "reference_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "reference_metrics": {
+        "words": 77,
+        "unique_ratio": 0.26,
+        "top_3gram": "and and and",
+        "top_3gram_count": 37
+      },
+      "reference_rc": 0,
+      "candidate_text": ", their father's heart was filled with the feeling of the old lighthouse. When the old lighthouse was located, the lighthouse was located in the same. But as the father's heart was filled, so the mother's heart was with them. (How to)\u7ffb\u8bd1\n\n\u7ffb\u8bd1\u65e7\u6559, 4, old, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4",
+      "candidate_class": "PASS",
+      "candidate_metrics": {
+        "words": 42,
+        "unique_ratio": 0.524,
+        "top_3gram": "father's heart was",
+        "top_3gram_count": 2
+      },
+      "tf_evidence": {
+        "available": true,
+        "positions": 128,
+        "median_top1_margin": 1.5402,
+        "note": "candidate greedy top-1 margin per position (evidence only; >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "new_failure_class": false
+    },
+    {
+      "prompt_id": "P3_structured",
+      "kind": "structured/JSON",
+      "prompt": "Write a JSON object with the keys \"city\" and \"country\" for the capital of France. JSON:",
+      "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+      "reference_text": " (json) | |.\n\nAssistant|\n\nAssistant\u00f6k\n| | | | | | | | \n | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | \n\nAssistant| | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | \n\n \n\n |\n\n",
+      "reference_class": "FAIL_NON_ALPHA",
+      "reference_metrics": {
+        "words": 5,
+        "unique_ratio": 0.6,
+        "top_3gram": "json assistant assistant",
+        "top_3gram_count": 1
+      },
+      "reference_rc": 0,
+      "candidate_text": " (json) means that the solution asks. \n. \n. with nojs. \n. \n\n. \n\n- \n\n. \n\nAssistant.",
+      "candidate_class": "PASS",
+      "candidate_metrics": {
+        "words": 9,
+        "unique_ratio": 1.0,
+        "top_3gram": "json means that",
+        "top_3gram_count": 1
+      },
+      "tf_evidence": {
+        "available": true,
+        "positions": 29,
+        "median_top1_margin": 0.6707,
+        "note": "candidate greedy top-1 margin per position (evidence only; >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "new_failure_class": false
+    },
+    {
+      "prompt_id": "P4_code",
+      "kind": "code",
+      "prompt": "Write a Python function that adds two numbers and returns the result.\n\ndef add(a, b):\n    return",
+      "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+      "reference_text": "\n\n# class to return a function\n add\ndef add b (return (b, b, b)\ndef b, b, b)\n\ndef b, b, b) + b, b, b) + b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, h, b, b, b, b, b, b, b, b, b, b, b, b, b, b\n\n",
+      "reference_class": "FAIL_NON_ALPHA",
+      "reference_metrics": {
+        "words": 65,
+        "unique_ratio": 0.138,
+        "top_3gram": "b b b",
+        "top_3gram_count": 44
+      },
+      "reference_rc": 0,
+      "candidate_text": " value of the first argument of the function. \n\n \n\ndef add( numbers): \n \n \n    def osl (str) \n \n    def osl ( \n    def osl ( \n    def osl ( \n    def osl ( \n    def osl ( \n    def osl ( \n    \n    osl ( \n    . \n    def osl ( \n    \n    . \n    \n    . \n    \n    . \n    \n    . \n    \n    . \n    \n    . \n    \n    . \n    \n    . \n    \n    . \n    \n   ",
+      "candidate_class": "FAIL_NON_ALPHA",
+      "candidate_metrics": {
+        "words": 29,
+        "unique_ratio": 0.379,
+        "top_3gram": "osl def osl",
+        "top_3gram_count": 6
+      },
+      "tf_evidence": {
+        "available": true,
+        "positions": 128,
+        "median_top1_margin": 1.7606,
+        "note": "candidate greedy top-1 margin per position (evidence only; >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "new_failure_class": false
+    },
+    {
+      "prompt_id": "P5_dialogue",
+      "kind": "dialogue",
+      "prompt": "Alice: Have you been to the market today?\nBob: Yes, I bought bread and cheese.\nAlice: Did you see Marta there?\nBob:",
+      "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+      "reference_text": " Yes, indeed, but it's not enough to be sure. It's not enough to see. It's enough. It's enough to. It's enough to. It's enough to. It's enough. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It's. It\n\n",
+      "reference_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "reference_metrics": {
+        "words": 56,
+        "unique_ratio": 0.196,
+        "top_3gram": "it's it's it's",
+        "top_3gram_count": 26
+      },
+      "reference_rc": 0,
+      "candidate_text": " Here, dear, did you see? is the 2012??\nHere is a 2012? Here, we're not going to have our money. So, we're going to have our money. So, here, we're going to have our money. So, here, we're going to have our money. So, here, we're going to have our money. So, here, we're going to have our money. So, here, we're going to have our money. So, here, we're going. Here, we're going to have our money. So, here",
+      "candidate_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "candidate_metrics": {
+        "words": 78,
+        "unique_ratio": 0.205,
+        "top_3gram": "going to have",
+        "top_3gram_count": 8
+      },
+      "tf_evidence": {
+        "available": true,
+        "positions": 128,
+        "median_top1_margin": 1.8031,
+        "note": "candidate greedy top-1 margin per position (evidence only; >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "new_failure_class": false
+    },
+    {
+      "prompt_id": "P6_instruction",
+      "kind": "instruction",
+      "prompt": "Explain in simple steps how to make a cup of tea. Step 1:",
+      "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+      "reference_text": " How to make a cup of tea? \n\n \n1. \nWhat's in this activity? \na. What's in the activity? \na. \na. What's in the activity? \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \na. \n\n\n",
+      "reference_class": "FAIL_NON_ALPHA",
+      "reference_metrics": {
+        "words": 51,
+        "unique_ratio": 0.235,
+        "top_3gram": "a a a",
+        "top_3gram_count": 27
+      },
+      "reference_rc": 0,
+      "candidate_text": " How to make a cup of tea? \n\n  The process of filling the cup with a cloth. \n\n \n\n \n\n  The process: \n\n \n\n \n\nAssistant: \n\n<< \n \n\n \n\n \n \n\nAssistant \n \n\n \nAssistant \n \n\n \n\nAssistant \n\nAssistant: \n\nAssistant: \n\nAssistant \n\nAssistant. \n\nAssistant. \n\n \n\nAssistant. \n\n \n\nAssistant. \n\n \n\nAssistant. \n\n \n\nAssistant. \n\n \n\nAssistant. \n\n \n\n \n\nAssistant. \n\n \n\n \n\nAssistant. \n\n \n\n \n\nAssistant. \n\n \n\n \n\nAssistant. \n\n \n\n \n\nAssistant. \n\n \n\n \n\nAssistant. \n\n \n\n \n\nAssistant. \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n",
+      "candidate_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "candidate_metrics": {
+        "words": 39,
+        "unique_ratio": 0.333,
+        "top_3gram": "assistant assistant assistant",
+        "top_3gram_count": 19
+      },
+      "tf_evidence": {
+        "available": true,
+        "positions": 128,
+        "median_top1_margin": 1.4743,
+        "note": "candidate greedy top-1 margin per position (evidence only; >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "new_failure_class": true
+    },
+    {
+      "prompt_id": "P7_list",
+      "kind": "list/enumeration",
+      "prompt": "List five common fruits and give one sentence about each:\n1. Apple -",
+      "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+      "reference_text": " The fruit of the apple - a type of - fruit - of the apple - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -\n\n",
+      "reference_class": "FAIL_NON_ALPHA",
+      "reference_metrics": {
+        "words": 12,
+        "unique_ratio": 0.5,
+        "top_3gram": "fruit of the",
+        "top_3gram_count": 2
+      },
+      "reference_rc": 0,
+      "candidate_text": " a fruit!",
+      "candidate_class": "FAIL_TOO_SHORT",
+      "candidate_metrics": {
+        "words": 2,
+        "unique_ratio": 1.0,
+        "top_3gram": null,
+        "top_3gram_count": 0
+      },
+      "tf_evidence": {
+        "available": true,
+        "positions": 4,
+        "median_top1_margin": 1.0494,
+        "note": "candidate greedy top-1 margin per position (evidence only; >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "new_failure_class": true
+    },
+    {
+      "prompt_id": "P8_reasoning",
+      "kind": "reasoning sketch",
+      "prompt": "A train travels 60 miles in 1.5 hours. What is its average speed? Reasoning: distance = 60 miles, time = 1.5 hours, so speed =",
+      "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+      "reference_text": " 60.0. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. t. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance. distance.\n\n",
+      "reference_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "reference_metrics": {
+        "words": 61,
+        "unique_ratio": 0.033,
+        "top_3gram": "distance distance distance",
+        "top_3gram_count": 56
+      },
+      "reference_rc": 0,
+      "candidate_text": " 60 km. What is your question? \n\n  \n\nTo date, your question doesn is not clear. Please, please. \n\n \n\nTo calculate speed, we need to know the distance. \n\n \n\n \n\n (a) \n\n \n\n \n\n \n\n \n\n. \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n",
+      "candidate_class": "FAIL_NON_ALPHA",
+      "candidate_metrics": {
+        "words": 25,
+        "unique_ratio": 0.76,
+        "top_3gram": "km what is",
+        "top_3gram_count": 1
+      },
+      "tf_evidence": {
+        "available": true,
+        "positions": 128,
+        "median_top1_margin": 2.2058,
+        "note": "candidate greedy top-1 margin per position (evidence only; >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "new_failure_class": true
+    },
+    {
+      "prompt_id": "P9_factual_technical",
+      "kind": "factual",
+      "prompt": "Photosynthesis is the process by which green plants",
+      "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+      "reference_text": " and animals are green\n in the context of the fact that plants are green, and animals are green. This is a fact of life, as plants are green, and animals are green. This is a fact of life, as animals are green, and animals are green. Animals: animals are animals. Animals: animals are animals. Animals: animals are animals. Animals: animals are animals. Animals: animals are animals. Animals: animals are animals. Animals: animals are animals. Animals: animals are animals. Animals: animals are animals. Animals: animals are animals. Animals: animals are animals. Animals: animals are animals. Animals\n\n",
+      "reference_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "reference_metrics": {
+        "words": 95,
+        "unique_ratio": 0.168,
+        "top_3gram": "animals animals are",
+        "top_3gram_count": 12
+      },
+      "reference_rc": 0,
+      "candidate_text": " and animals are green, so what is the significance of this? The significance of understanding the significance of understanding the role of understanding the significance of understanding the role of understanding the significance of understanding the role of understanding the significance of the role of understanding the significance of the role of understanding the significance of the role of understanding the significance of the role of understanding the significance of the role of understanding the role of the role of understanding the role of the role of the role of the role of the role of the role of the role of the role of the role of the role of the role of the role of the role of the role of the role of",
+      "candidate_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "candidate_metrics": {
+        "words": 126,
+        "unique_ratio": 0.103,
+        "top_3gram": "the role of",
+        "top_3gram_count": 25
+      },
+      "tf_evidence": {
+        "available": true,
+        "positions": 128,
+        "median_top1_margin": 2.2832,
+        "note": "candidate greedy top-1 margin per position (evidence only; >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "new_failure_class": false
+    },
+    {
+      "prompt_id": "P10_prose2",
+      "kind": "prose continuation",
+      "prompt": "The letter arrived on a Tuesday morning, and when Marta opened it she",
+      "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42, raw prompts",
+      "reference_text": " found that her father had been killed in the war. It was only when she realized that she had been in the war. \n\n Marta had been in the letter. There is no such thing as Marta. When she was reading her. It was only when she saw. She saw Marta. When she saw Marta. She saw Marta. When she saw Marta. There is no such thing as Marta. \n\n \n\n \n\n \n\nQuestions 1. \n\nA. \n\nA. \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n \n\n\n\n",
+      "reference_class": "PASS",
+      "reference_metrics": {
+        "words": 71,
+        "unique_ratio": 0.394,
+        "top_3gram": "she saw marta",
+        "top_3gram_count": 4
+      },
+      "reference_rc": 0,
+      "candidate_text": " found that her father had been killed in a car. It was a strange thing, but she had never seen it before. She was going to her father, she was going to say. And she was going to go to Mart. But she was going to go to Mart. And she was going to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go to go",
+      "candidate_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "candidate_metrics": {
+        "words": 121,
+        "unique_ratio": 0.207,
+        "top_3gram": "to go to",
+        "top_3gram_count": 35
+      },
+      "tf_evidence": {
+        "available": true,
+        "positions": 128,
+        "median_top1_margin": 1.9107,
+        "note": "candidate greedy top-1 margin per position (evidence only; >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "new_failure_class": true
+    }
+  ],
+  "summary": {
+    "prompts": 10,
+    "reference_repetition_share": 0.5,
+    "candidate_repetition_share": 0.5,
+    "rows_with_new_failure_class": [
+      "P6_instruction",
+      "P7_list",
+      "P8_reasoning",
+      "P10_prose2"
+    ]
+  }
+}

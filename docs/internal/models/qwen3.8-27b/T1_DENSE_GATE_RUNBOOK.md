@@ -92,3 +92,16 @@ with the conditions-difference note kept.
   at blk.0: expected Gated DeltaNet` — the harness detects the
   wall rather than papering over it. `docs/internal/models/qwen3.8-27b/t1-dense-gate-prep/dry-run.json`.
   Side port verified clear afterwards; no ghost processes.
+
+## IQ2_S re-grade (2026-11-30, Worker R)
+
+Subcommand `regrade` (added on branch `yrsa/iq2s-regrade`; the
+original subcommands above are unchanged): teacher-forced grading
+of genuine IQ2_S (IQ2_M file) on the multi-prompt non-attractor
+fixture `artifacts/iq2s-regrade/fixture.json` (design, prompts,
+reference provenance and rejected looping candidates recorded in
+the file itself). Run: build gpu-test, then
+`GUFO_GATE_GUFO=$PWD/build/gpu-test/gufo GUFO_GATE_HOST=127.0.0.1 GUFO_GATE_PORT=18399 python3 tools/gufo/t1_dense_gate.py regrade --rung IQ2_S --fixture artifacts/iq2s-regrade/fixture.json --out artifacts/iq2s-regrade`.
+Result: 602 scored positions, 587 in band (97.5%), verdict FAITHFUL
+(revised) — see QUALITY.md's IQ2_S re-grade section; evidence copies
+in `iq2s-regrade/` beside QUALITY.md.

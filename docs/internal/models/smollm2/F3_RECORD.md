@@ -160,11 +160,17 @@ rather than the check being silently skipped (runbook pattern).
 
 ## Battery
 
-cpu-test preset: llama_probe_test, llama_weights_test (updated:
-CPU route gap now asserted closed, GPU gap asserted named),
-llama_routes_test, llama_forward_test -- all green, synthetic +
-real-artifact (both files) legs. Neighbour suites re-run with the
-slice; see the commit message for the full ctest line.
+cpu-test preset, ctest -R 'llama|qwen_probe|qwen_config': 6/6
+passed (llama_probe_test, llama_weights_test -- updated: CPU route
+gap now asserted closed, GPU gap asserted named -- llama_routes_
+test, llama_forward_test, plus neighbours qwen_probe_test and
+qwen_config_test), with the env-gated real-artifact legs active on
+both pinned files. Repository gates: generate-infrastructure PASS,
+check-extension-isolation (model-core-includes, family graph,
+target ownership) PASS, check-docs PASS (285 files, 921 links).
+Note: tree-wide check-format shows pre-existing drift in files
+this slice does not own (clang-format version skew vs the F1/F2
+bank); the slice's own files were formatted, others left alone.
 
 ## What remains for the family (F4+ inheritance)
 

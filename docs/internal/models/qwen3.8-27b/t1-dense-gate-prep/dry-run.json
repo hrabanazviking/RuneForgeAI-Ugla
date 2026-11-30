@@ -1,0 +1,19 @@
+{
+  "gate": "dry-run",
+  "expectation": "probe admits; weight binding refuses dense layout at blk.0",
+  "IQ2_XS": {
+    "rc": 1,
+    "blk0_refusal_seen": true,
+    "tail": "HIP: found 1 ROCm devices (Total VRAM: 102400 MiB):\n  Device 0: AMD Radeon 8060S Graphics, gfx1151, Wave Size: 32, VRAM: 102400 MiB\nError creating Qwen GPU executor: Unexpected Qwen layer kind at blk.0: expected Gated DeltaNet\nModel loaded in 135 ms (failed).\n"
+  },
+  "IQ2_S": {
+    "rc": 1,
+    "blk0_refusal_seen": true,
+    "tail": "HIP: found 1 ROCm devices (Total VRAM: 102400 MiB):\n  Device 0: AMD Radeon 8060S Graphics, gfx1151, Wave Size: 32, VRAM: 102400 MiB\nError creating Qwen GPU executor: Unexpected Qwen layer kind at blk.0: expected Gated DeltaNet\nModel loaded in 25 ms (failed).\n"
+  },
+  "IQ3_XXS": {
+    "rc": 1,
+    "blk0_refusal_seen": true,
+    "tail": "HIP: found 1 ROCm devices (Total VRAM: 102400 MiB):\n  Device 0: AMD Radeon 8060S Graphics, gfx1151, Wave Size: 32, VRAM: 102400 MiB\nError creating Qwen GPU executor: Unexpected Qwen layer kind at blk.0: expected Gated DeltaNet\nModel loaded in 25 ms (failed).\n"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "gate": "reference-ppl",
+  "rung": "IQ3_XXS",
+  "artifact": "zen-4b.i1-IQ3_XXS.gguf",
+  "census": "IQ3_XXS x108 + IQ2_S x72 + IQ3_S x36",
+  "oracle_backend": "llama.cpp CPU (-ngl 0), llama-perplexity -c 512",
+  "fixture": "committed seed sentence x45 (harness-pinned; T1b text was not pinned)",
+  "ppl": 1.0155,
+  "ppl_err": 0.01407,
+  "banked_t1b_ppl_different_text": 1.0244,
+  "raw": {
+    "cmd": [
+      "/home/volmarr/llama.cpp-build/build/bin/llama-perplexity",
+      "-m",
+      "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ3_XXS.gguf",
+      "-f",
+      "artifacts/t1-dense-gate/tf_fixture.txt",
+      "-c",
+      "512",
+      "-ngl",
+      "0"
+    ],
+    "rc": 0,
+    "stdout": "0.03 minutes\n[1]1.0027,[2]1.0228,[3]1.0155,\n\n",
+    "stderr": "warning: no usable GPU found, --gpu-layers option will be ignored\nwarning: one possible reason is that llama.cpp was compiled without GPU support\nwarning: consult docs/build.md for compilation instructions\n0.00.122.957 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden\n0.00.257.086 I cmn          init: llama threadpool init, n_threads = 16\n0.00.308.372 I \n0.00.308.496 I system_info: n_threads = 16 (n_threads_batch = 16) / 32 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX_VNNI = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | AVX512 = 1 | AVX512_VBMI = 1 | AVX512_VNNI = 1 | AVX512_BF16 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | \n0.00.308.514 I perplexity: tokenizing the input ..\n0.00.310.345 I perplexity: tokenization took 1.828 ms\n0.00.310.356 I perplexity: calculating perplexity over 3 chunks, n_ctx=512, batch_size=2048, n_seq=4\n0.03.115.202 I perplexity: 2.80 seconds per pass - ETA 0.03.156.955 I Final estimate: PPL = 1.0155 +/- 0.01407\n",
+    "wall_s": 3.26
+  }
+}

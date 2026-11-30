@@ -1,5 +1,54 @@
 # Qwen3.8 Flash-Next experiments
 
+## U1: vendored MMQ IQ vecdot correctness (November 30, 2026)
+
+Cross-audit unknown U1 (Aesir -> Gufo transplants): the Flash-Next and
+DeepSeek vendored MMQ copies carry IQ1/IQ2/IQ3 `vec_dot` code that no
+runtime binder admits, so it had never been exercised. The test-only
+harness `tests/kernels/mmq_iq_vecdot_audit_test.hip` (DeepSeek copy in
+its own TU, `mmq_iq_vecdot_audit_ds.hip`, because both copies'
+`ggml-common.h` share an include guard) feeds real pinned blocks
+through the vendored `vec_dot_*_q8_1` functions on gfx1151 — summed
+over `iqs = 0,2,..14`, the upstream MMVQ calling convention — and
+compares per-block dots against the CPU oracle (`DequantizeRow` +
+fp64 dot over the same Q8_1-quantized activation). Inputs: SmolLM2-
+1.7B-Instruct-heretic i1 artifacts at HF revision
+`a8f47ee57219692c133d28e1dfccc9d9168c8494`, sha256-verified
+(IQ2_XXS `afcf5e98…`, 497,244,288 B; IQ2_XS `a849e685…`,
+542,857,344 B; IQ3_XXS `6a02d8c9…`, 680,089,728 B). 640 blocks per
+type (8 tensors x 80, evenly spread), two fixed activation rows
+(act0 in [-1,1], act1 wide-range). The pinned i1-IQ2_S artifact
+contains zero IQ2_S tensors (an imatrix mix: 117 IQ2_XS, 51 IQ4_NL,
+49 F32, 1 other), so IQ2_S blocks were sampled from the 48 genuine
+IQ2_S tensors inside the pinned IQ3_XXS artifact. Full output:
+[artifacts/u1-mmq-iq-vecdot-audit.txt](artifacts/u1-mmq-iq-vecdot-audit.txt).
+Run: build the `gpu-test` preset, then pass `--iq2-xxs=… --iq2-xs=…
+--iq2-s=… --iq3-xxs=…` (or the `GUFO_U1_*_GGUF` env vars); under
+ctest the test skips (77) without inputs.
+
+| Check | Outcome |
+| --- | --- |
+| Grid/sign tables, device-dumped vs CPU `ggml_iq_grids.inc` | Identical everywhere: `iq2xs_grid` 0/512 diffs (both copies), `iq3xxs_grid` 0/256, `iq2s_grid` 0/1024, `ksigns_iq2xs` 0/128 (both copies); Flash-Next vs DeepSeek also 0 diffs. |
+| IQ2_XXS vecdot (Flash-Next and DeepSeek) | **Verified**: outputs identical between the two copies; max abs err 1.19e-4 (act0) / 8.46e-4 (act1), mean abs 1.80e-5 / 7.46e-5 over 640 blocks. |
+| IQ2_XS vecdot (Flash-Next and DeepSeek) | **Verified**: outputs identical between the two copies; max abs err 1.20e-4 / 5.96e-4, mean abs 1.97e-5 / 8.06e-5. |
+| IQ2_S vecdot (Flash-Next) | **Verified**: max abs err 1.77e-4 / 8.46e-4, mean abs 1.84e-5 / 7.97e-5. |
+| IQ3_XXS vecdot (Flash-Next) | **Verified**: max abs err 2.30e-5 / 1.32e-4, mean abs 4.12e-6 / 1.64e-5. |
+
+The residual error is the upstream integer scale composition's
+designed rounding (the `(sumi*ls + sumi/2)/4`-style truncations)
+plus fp32 accumulation: it scales with activation range, and no
+block shows a value-, sign- or grid-shaped deviation (a wrong grid
+or sign would err at dot magnitude, not at 1e-4 against dots of
+order 1-30). Verdict for transplant T1: the vendored vecdot IQ
+arithmetic is a trustworthy candidate base for an MMVQ-style path —
+it does not need to be written fresh. Two bounds on the claim: the
+MMQ tile path (`load_tiles_*` + Q8_0-style dot) was not executed
+end-to-end here — its IQ2_XS loader composes exact fp32 scales
+`d*(ls+0.5)/4`, the same form as the CPU oracle, and shares the
+grid/sign unpack measured above, but tile-layout permutation risk
+remains T1's to close with an end-to-end MMQ run; and no binder
+admits these types yet (unchanged).
+
 ## Decode prefetch and depth tuning (November 27, 2026)
 
 Main `f0733481`, ROCm 10.1, UD-Q4_K_XL, autoregressive, `gufo bench -p 2048 -n 64 -d 0,16384`.

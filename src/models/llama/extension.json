@@ -99,6 +99,12 @@
       "ctest": "llama_probe_test",
       "check_pr": true,
       "windows_build": true
+    },
+    {
+      "target": "llama_weights_test",
+      "ctest": "llama_weights_test",
+      "check_pr": true,
+      "windows_build": true
     }
   ],
   "test_labels": [

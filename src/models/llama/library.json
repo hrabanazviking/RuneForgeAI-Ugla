@@ -3,9 +3,10 @@
   "name": "llama",
   "target": "gufo_llama",
   "kind": "static",
-  "purpose": "Llama-architecture model extension over the Llama family libraries. F1 skeleton: GGUF probe + config claim path; weights binding (F2) and forward (F3) not yet implemented.",
+  "purpose": "Llama-architecture model extension over the Llama family libraries. F1 skeleton: GGUF probe + config claim path; F2: weights binding (LlamaModelWeights) with rule L-5 fail-closed embedding dispatch and full census reconciliation; forward (F3) not yet implemented.",
   "consumers": [],
   "checks": [
-    "llama_probe_test"
+    "llama_probe_test",
+    "llama_weights_test"
   ]
 }

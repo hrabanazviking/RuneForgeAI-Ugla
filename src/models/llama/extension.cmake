@@ -6,6 +6,7 @@ gufo_extension_target(
   NAME gufo_llama
   SOURCES
     probe.cpp
+    weights.cpp
     extension.cpp
     provider.cpp
   LINK_LIBRARIES

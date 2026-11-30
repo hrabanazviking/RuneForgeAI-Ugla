@@ -42,6 +42,7 @@ void TestFormatCapabilities() {
       GgmlType::kQ3_K,   GgmlType::kQ4_K,  GgmlType::kQ5_K,
       GgmlType::kQ6_K,   GgmlType::kQ8_K,  GgmlType::kIQ2_XXS,
       GgmlType::kIQ4_NL, GgmlType::kIQ3_S, GgmlType::kIQ4_XS,
+      GgmlType::kIQ2_XS, GgmlType::kIQ2_S, GgmlType::kIQ3_XXS,
       GgmlType::kBF16,
   };
   for (const auto type : all_types) {
@@ -102,6 +103,26 @@ void TestFormatCapabilities() {
   // Still unsupported everywhere, so the switch stays honest about its gaps.
   Check(!DescribeQwenGemmFormat(GgmlType::kQ2_K).cpu_direct,
         "HIP Q2_K rejection");
+  // t1-iq (transplant T1a): IQ2_XS / IQ2_S / IQ3_XXS are decode-direct
+  // only. Their DecodeQuantSub16 decoders serve the HIP decode GEMV (and
+  // MTP through the same flag); quant::Dot has no CPU dispatch for them
+  // and the prefill WMMA GEMM does not instantiate them, so both of those
+  // modes must keep rejecting rather than half-admit.
+  for (const auto type : {GgmlType::kIQ2_XS, GgmlType::kIQ2_S,
+                          GgmlType::kIQ3_XXS}) {
+    Check(DescribeQwenGemmFormat(type).quantized,
+          "t1-iq format is quantized");
+    Check(DescribeQwenGemmFormat(type).block_elements == 256,
+          "t1-iq block geometry");
+    Check(DescribeQwenGemmFormat(type).hip_decode_direct,
+          "t1-iq HIP decode support");
+    Check(!DescribeQwenGemmFormat(type).cpu_direct,
+          "t1-iq CPU stays non-direct (no quant::Dot dispatch)");
+    Check(!DescribeQwenGemmFormat(type).hip_prefill_direct,
+          "t1-iq HIP prefill stays non-direct (no WMMA instantiation)");
+  }
+  Check(!DescribeQwenGemmFormat(GgmlType::kIQ2_XXS).hip_decode_direct,
+        "IQ2_XXS stays unadmitted in T1a");
 }
 
 void TestCpuRoutes() {
@@ -159,6 +180,19 @@ void TestDecodeAndMtpRoutes() {
   Check(Route(GgmlType::kQ6_K, 1, 256, QwenGemmMode::kHipMtp) ==
             QwenGemmRoute::kHipQuantDirect,
         "MTP quantized output route");
+  // t1-iq: the new decoders admit decode and MTP as quant-direct.
+  for (const auto type : {GgmlType::kIQ2_XS, GgmlType::kIQ2_S,
+                          GgmlType::kIQ3_XXS}) {
+    Check(Route(type, 1, 256, QwenGemmMode::kHipDecode) ==
+              QwenGemmRoute::kHipQuantDirect,
+          "t1-iq decode direct route");
+    Check(Route(type, 1, 256, QwenGemmMode::kHipMtp) ==
+              QwenGemmRoute::kHipQuantDirect,
+          "t1-iq MTP direct route");
+    Check(Route(type, 1, 512, QwenGemmMode::kHipDecode) ==
+              QwenGemmRoute::kHipQuantDirect,
+          "t1-iq decode direct route at K=512");
+  }
   Check(Route(GgmlType::kBF16, 256, 4096, QwenGemmMode::kHipMtp) ==
             QwenGemmRoute::kHipBf16Wave32Single,
         "MTP packed BF16 route");
@@ -293,6 +327,22 @@ void TestRejections() {
   Check(Route(GgmlType::kQ2_K, 1, 256, QwenGemmMode::kHipDecode) ==
             QwenGemmRoute::kRejected,
         "unsupported HIP Q2_K rejection");
+  // t1-iq: unserved modes and misaligned shapes keep rejecting.
+  for (const auto type : {GgmlType::kIQ2_XS, GgmlType::kIQ2_S,
+                          GgmlType::kIQ3_XXS}) {
+    Check(Resolution(type, 1, 256, QwenGemmMode::kCpu).rejection ==
+              QwenGemmRejection::kUnsupportedFormat,
+          "t1-iq CPU rejection reason");
+    Check(Resolution(type, 1, 256, QwenGemmMode::kHipPrefill).rejection ==
+              QwenGemmRejection::kUnsupportedFormat,
+          "t1-iq prefill rejection reason");
+    Check(Resolution(type, 1, 255, QwenGemmMode::kHipDecode).rejection ==
+              QwenGemmRejection::kMisalignedQuantK,
+          "t1-iq K=255 rejection");
+    Check(Resolution(type, 1, 128, QwenGemmMode::kHipDecode).rejection ==
+              QwenGemmRejection::kMisalignedQuantK,
+          "t1-iq K=128 rejection");
+  }
   Check(Route(GgmlType::kF16, 1, 256, QwenGemmMode::kHipMtp) ==
             QwenGemmRoute::kRejected,
         "unsupported MTP F16 rejection");

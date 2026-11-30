@@ -87,6 +87,21 @@ struct QwenGemmFormatCapabilities {
               .cpu_direct = true,
               .hip_decode_direct = true,
               .hip_prefill_direct = true};
+    // t1-iq (transplant T1a): IQ2_XS, IQ2_S and IQ3_XXS have in-kernel
+    // DecodeQuantSub16 decoders, proven against the CPU DequantizeRow
+    // oracle on real blocks (qwen_iq_lowbit_quant_ops_test). Admission is
+    // decode-only: the HIP decode GEMV (and MTP, which resolves through
+    // the same hip_decode_direct flag and kernels) serves them directly.
+    // CPU stays non-direct because quant::Dot (ggml_gemm.cpp) has no
+    // dispatch for these types, and prefill stays non-direct because the
+    // prefill WMMA GEMM does not instantiate them (IsNativeWmmaQuant is
+    // unchanged; wave64 gating untouched). Both keep the rejection below.
+    case core::GgmlType::kIQ2_XS:
+    case core::GgmlType::kIQ2_S:
+    case core::GgmlType::kIQ3_XXS:
+      return {.quantized = true,
+              .block_elements = ::gufo::quant::QuantizedBlockElements(type),
+              .hip_decode_direct = true};
     case core::GgmlType::kQ4_0:
     case core::GgmlType::kQ4_1:
     case core::GgmlType::kQ5_0:
@@ -94,9 +109,6 @@ struct QwenGemmFormatCapabilities {
     case core::GgmlType::kQ8_1:
     case core::GgmlType::kQ2_K:
     case core::GgmlType::kIQ2_XXS:
-    case core::GgmlType::kIQ2_XS:
-    case core::GgmlType::kIQ2_S:
-    case core::GgmlType::kIQ3_XXS:
     case core::GgmlType::kIQ1_S:
     case core::GgmlType::kIQ1_M:
       return {.quantized = true};

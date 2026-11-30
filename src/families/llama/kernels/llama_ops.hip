@@ -231,12 +231,29 @@ __global__ void AttentionKernel(const float* __restrict__ q,
     scores[t] = dot * scale;
   }
   __syncthreads();
-  for (std::uint32_t t = 0; t <= pos; ++t) mx = fmaxf(mx, scores[t]);
-  float denom = 0.0F;
-  for (std::uint32_t t = 0; t <= pos; ++t) {
-    scores[t] = expf(scores[t] - mx);
-    denom += scores[t];
+  // M1 length-leg fix: the softmax pass must be single-writer. The
+  // original code let every thread rewrite scores[t] in place while
+  // other threads were still reading raw scores for the max and the
+  // denominator -- a race that stays hidden at short positions (all
+  // warps march in near-lockstep) and corrupts the distribution as
+  // pos grows (found by the Ministral length bisect: exact to pos 63,
+  // ~4e-2 error by pos 127). One thread runs the serial pass (the
+  // cost was already paid redundantly by every thread), publishes
+  // the denominator through shared memory, and a barrier orders the
+  // exponentiated scores before the V pass reads them.
+  if (threadIdx.x == 0) {
+    for (std::uint32_t t = 0; t <= pos; ++t) mx = fmaxf(mx, scores[t]);
+    for (std::uint32_t t = 0; t <= pos; ++t) {
+      scores[t] = expf(scores[t] - mx);
+    }
   }
+  __syncthreads();
+  // No extra shared memory for the denominator (the score row alone
+  // fills the 64 KiB LDS budget at max_context 16384): every thread
+  // re-sums the exponentiated scores read-only, as the original code
+  // already did redundantly.
+  float denom = 0.0F;
+  for (std::uint32_t t = 0; t <= pos; ++t) denom += scores[t];
   const float* vb = v_cache + static_cast<std::size_t>(kvh) * cache_stride;
   float* oh = out + static_cast<std::size_t>(h) * kDim;
   for (std::uint32_t d = threadIdx.x; d < kDim; d += blockDim.x) {
@@ -392,6 +409,21 @@ bool LaunchLlamaAttention(const float* q, const float* k_cache,
                           float* out, hipStream_t stream) {
   const std::uint32_t group = num_heads / num_kv_heads;
   const std::size_t shmem = static_cast<std::size_t>(max_context) * sizeof(float);
+  // M1 length leg: the score row is max_context floats of dynamic
+  // shared memory; beyond the 64 KiB default the launch needs the
+  // per-kernel opt-in (gfx1151 LDS admits far more). Set it on every
+  // instantiation we may launch at this size, once per size.
+  if (shmem > 65536) {
+    static std::size_t raised_for = 0;
+    if (raised_for != shmem) {
+      const int bytes = static_cast<int>(shmem);
+      hipFuncSetAttribute(reinterpret_cast<const void*>(&AttentionKernel<64>), hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
+      hipFuncSetAttribute(reinterpret_cast<const void*>(&AttentionKernel<128>), hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
+      hipFuncSetAttribute(reinterpret_cast<const void*>(&AttentionKernel<256>), hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
+      hipFuncSetAttribute(reinterpret_cast<const void*>(&AttentionKernel<0>), hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
+      raised_for = shmem;
+    }
+  }
   switch (head_dim) {
     case 64:
       AttentionKernel<64><<<num_heads, 64, shmem, stream>>>(

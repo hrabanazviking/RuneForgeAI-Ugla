@@ -627,6 +627,10 @@ enum class TextSpeculativeBackend : std::uint8_t {
   kDFlash,
   kDSpark,
   kMtp,
+  /// Prompt-lookup speculation: no draft model; the target verifies
+  /// tokens copied from earlier context (providers that support it
+  /// declare `lookup` among their speculative backends).
+  kLookup,
 };
 
 enum class TextDFlashDraftPolicy : std::uint8_t {

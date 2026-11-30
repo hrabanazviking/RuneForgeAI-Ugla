@@ -1,0 +1,454 @@
+#include "src/models/llama/gpu_forward.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <map>
+
+#if defined(ENGINE_ENABLE_HIP)
+#include <hip/hip_runtime.h>
+
+#include "src/families/llama/kernels/ops.hpp"
+#include "src/models/llama/routes.hpp"
+#endif
+
+namespace gufo::models::llama {
+
+#if defined(ENGINE_ENABLE_HIP)
+namespace {
+
+struct DevTensor {
+  void* dev = nullptr;
+  std::size_t bytes = 0;
+};
+
+bool Ck(hipError_t e) { return e == hipSuccess; }
+
+}  // namespace
+
+struct LlamaGpuForward::Impl {
+  const LlamaModelWeights& weights;
+  std::uint32_t max_context;
+  std::uint32_t length = 0;
+  bool capture = false;
+  std::map<const void*, DevTensor> uploaded;
+  // Device scratch.
+  float* k_cache = nullptr;
+  float* v_cache = nullptr;
+  float* deq_scratch = nullptr;
+  float* x = nullptr;
+  float* residual = nullptr;
+  float* q = nullptr;
+  float* k = nullptr;
+  float* v = nullptr;
+  float* attn = nullptr;
+  float* gate = nullptr;
+  float* up = nullptr;
+  float* mid = nullptr;
+  float* xb = nullptr;   // prefill batch hidden [max_batch][hidden]
+  float* rb = nullptr;   // prefill batch residual
+  float* qb = nullptr;
+  float* kb = nullptr;
+  float* vb = nullptr;
+  float* ab = nullptr;
+  float* gb = nullptr;
+  float* ub = nullptr;
+  float* mb = nullptr;
+  float* last_hidden_dev = nullptr;
+  float* logits_dev = nullptr;
+  std::size_t max_batch = 0;
+  std::vector<float> last_hidden;
+  std::vector<std::vector<float>> layer_hiddens;
+
+  explicit Impl(const LlamaModelWeights& w, std::uint32_t ctx)
+      : weights(w), max_context(ctx) {}
+
+  ~Impl() {
+    for (auto& [_, t] : uploaded) hipFree(t.dev);
+    for (float* p : {k_cache, v_cache, deq_scratch, x, residual, q, k, v,
+                     attn, gate, up, mid, xb, rb, qb, kb, vb, ab, gb, ub, mb,
+                     last_hidden_dev, logits_dev}) {
+      if (p) hipFree(p);
+    }
+  }
+
+  const DevTensor* Upload(const LlamaTensorRef& ref) {
+    const auto it = uploaded.find(ref.data);
+    if (it != uploaded.end()) return &it->second;
+    DevTensor t;
+    t.bytes = ref.EncodedSizeBytes();
+    if (t.bytes == 0 || hipMalloc(&t.dev, t.bytes) != hipSuccess) {
+      return nullptr;
+    }
+    if (hipMemcpy(t.dev, ref.data, t.bytes, hipMemcpyHostToDevice) !=
+        hipSuccess) {
+      hipFree(t.dev);
+      return nullptr;
+    }
+    const auto [pos, _] = uploaded.emplace(ref.data, t);
+    return &pos->second;
+  }
+
+  bool Gemv(const LlamaTensorRef& ref, const float* xv, std::size_t rows,
+            std::size_t cols, float* y) {
+    const DevTensor* t = Upload(ref);
+    return t && llama_hip::LaunchLlamaGemv(t->dev, ref.type, xv, rows, cols,
+                                           y, nullptr);
+  }
+
+  // Prefill GEMM through the dequant fallback: dequantize the tensor
+  // into the shared fp32 scratch, then dense GEMM.
+  bool GemmDeq(const LlamaTensorRef& ref, const float* xv, std::size_t rows,
+               std::size_t cols, std::size_t tokens, float* y) {
+    const DevTensor* t = Upload(ref);
+    if (!t) return false;
+    if (!llama_hip::LaunchLlamaDequantize(t->dev, ref.type, rows * cols,
+                                          deq_scratch, nullptr)) {
+      return false;
+    }
+    return llama_hip::LaunchLlamaDenseGemm(deq_scratch, xv, rows, cols,
+                                           tokens, y, nullptr);
+  }
+};
+
+LlamaGpuForward::LlamaGpuForward(const LlamaModelWeights& weights,
+                                 std::uint32_t max_context,
+                                 std::string* error_msg) {
+  const auto& cfg = weights.config;
+  const std::uint32_t ctx =
+      max_context == 0 ? cfg.context_length : max_context;
+  auto impl = std::make_unique<Impl>(weights, ctx);
+  const std::size_t hidden = cfg.hidden_size;
+  const std::size_t qw = static_cast<std::size_t>(cfg.num_attention_heads) *
+                         cfg.head_dim;
+  const std::size_t kvw = static_cast<std::size_t>(cfg.num_key_value_heads) *
+                          cfg.head_dim;
+  const std::size_t interm = cfg.intermediate_size;
+  impl->max_batch = 4096;
+  const std::size_t cache_elems = static_cast<std::size_t>(cfg.num_layers) *
+                                  cfg.num_key_value_heads * ctx *
+                                  cfg.head_dim;
+  std::size_t max_tensor_elems = 0;
+  for (const auto& layer : weights.layers) {
+    for (const LlamaTensorRef* r :
+         {&layer.attn_q, &layer.attn_k, &layer.attn_v, &layer.attn_output,
+          &layer.ffn_gate, &layer.ffn_up, &layer.ffn_down}) {
+      max_tensor_elems = std::max(max_tensor_elems, r->num_elements);
+    }
+  }
+  auto alloc = [](float** p, std::size_t n) {
+    return hipMalloc(reinterpret_cast<void**>(p), n * sizeof(float)) ==
+           hipSuccess;
+  };
+  const bool ok =
+      alloc(&impl->k_cache, cache_elems) && alloc(&impl->v_cache, cache_elems) &&
+      alloc(&impl->deq_scratch, max_tensor_elems) && alloc(&impl->x, hidden) &&
+      alloc(&impl->residual, hidden) && alloc(&impl->q, qw) &&
+      alloc(&impl->k, kvw) && alloc(&impl->v, kvw) && alloc(&impl->attn, qw) &&
+      alloc(&impl->gate, interm) && alloc(&impl->up, interm) &&
+      alloc(&impl->mid, interm) &&
+      alloc(&impl->xb, impl->max_batch * hidden) &&
+      alloc(&impl->rb, impl->max_batch * hidden) &&
+      alloc(&impl->qb, impl->max_batch * qw) &&
+      alloc(&impl->kb, impl->max_batch * kvw) &&
+      alloc(&impl->vb, impl->max_batch * kvw) &&
+      alloc(&impl->ab, impl->max_batch * qw) &&
+      alloc(&impl->gb, impl->max_batch * interm) &&
+      alloc(&impl->ub, impl->max_batch * interm) &&
+      alloc(&impl->mb, impl->max_batch * interm) &&
+      alloc(&impl->last_hidden_dev, hidden) &&
+      alloc(&impl->logits_dev, cfg.vocab_size);
+  // Upload every tensor once (packed); failure names the surface.
+  bool uploads_ok = ok;
+  if (uploads_ok) {
+    uploads_ok = impl->Upload(weights.token_embd) &&
+                 impl->Upload(weights.output_norm) &&
+                 impl->Upload(weights.output);
+    for (const auto& layer : weights.layers) {
+      uploads_ok = uploads_ok && impl->Upload(layer.attn_norm) &&
+                   impl->Upload(layer.ffn_norm) &&
+                   impl->Upload(layer.attn_q) && impl->Upload(layer.attn_k) &&
+                   impl->Upload(layer.attn_v) &&
+                   impl->Upload(layer.attn_output) &&
+                   impl->Upload(layer.ffn_gate) && impl->Upload(layer.ffn_up) &&
+                   impl->Upload(layer.ffn_down);
+    }
+  }
+  if (!uploads_ok) {
+    if (error_msg)
+      *error_msg = "llama gpu forward: device allocation/upload failed";
+    return;
+  }
+  impl->last_hidden.assign(hidden, 0.0F);
+  impl->layer_hiddens.assign(cfg.num_layers, std::vector<float>(hidden, 0.0F));
+  impl_ = std::move(impl);
+}
+
+LlamaGpuForward::~LlamaGpuForward() = default;
+std::uint32_t LlamaGpuForward::Length() const noexcept {
+  return impl_ ? impl_->length : 0;
+}
+void LlamaGpuForward::Reset() noexcept {
+  if (impl_) impl_->length = 0;
+}
+void LlamaGpuForward::SetCaptureLayers(bool on) noexcept {
+  if (impl_) impl_->capture = on;
+}
+std::span<const float> LlamaGpuForward::LastHidden() const noexcept {
+  return impl_ ? std::span<const float>(impl_->last_hidden)
+               : std::span<const float>{};
+}
+const std::vector<std::vector<float>>& LlamaGpuForward::LayerHiddens()
+    const noexcept {
+  static const std::vector<std::vector<float>> kEmpty;
+  return impl_ ? impl_->layer_hiddens : kEmpty;
+}
+
+namespace {
+bool Fail(std::string* e, const std::string& m) {
+  if (e) *e = m;
+  return false;
+}
+}  // namespace
+
+bool LlamaGpuForward::DecodeStep(std::uint32_t token,
+                                 std::span<float> logits_out,
+                                 std::string* error_msg) {
+  if (!impl_) return Fail(error_msg, "llama gpu forward: not initialized");
+  Impl& im = *impl_;
+  const auto& cfg = im.weights.config;
+  const std::size_t hidden = cfg.hidden_size;
+  const std::size_t qw = static_cast<std::size_t>(cfg.num_attention_heads) *
+                         cfg.head_dim;
+  const std::size_t kvw = static_cast<std::size_t>(cfg.num_key_value_heads) *
+                          cfg.head_dim;
+  const std::uint32_t pos = im.length;
+  if (pos >= im.max_context)
+    return Fail(error_msg, "llama gpu forward: position beyond context");
+  const DevTensor* embd = im.Upload(im.weights.token_embd);
+  bool ok = embd && llama_hip::LaunchLlamaEmbedRow(
+                        embd->dev, im.weights.token_embd.type, token, hidden,
+                        im.x, nullptr);
+  const std::size_t layer_cache =
+      static_cast<std::size_t>(cfg.num_key_value_heads) * im.max_context *
+      cfg.head_dim;
+  for (std::uint32_t li = 0; ok && li < cfg.num_layers; ++li) {
+    const auto& layer = im.weights.layers[li];
+    const DevTensor* an = im.Upload(layer.attn_norm);
+    const DevTensor* fn = im.Upload(layer.ffn_norm);
+    float* kc = im.k_cache + li * layer_cache;
+    float* vc = im.v_cache + li * layer_cache;
+    ok = an && fn &&
+         Ck(hipMemcpy(im.residual, im.x, hidden * sizeof(float),
+                      hipMemcpyDeviceToDevice)) &&
+         llama_hip::LaunchLlamaRmsNormRows(
+             im.x, static_cast<const float*>(an->dev), cfg.rms_norm_epsilon,
+             hidden, 1, im.x, nullptr) &&
+         im.Gemv(layer.attn_q, im.x, qw, hidden, im.q) &&
+         im.Gemv(layer.attn_k, im.x, kvw, hidden, im.k) &&
+         im.Gemv(layer.attn_v, im.x, kvw, hidden, im.v) &&
+         llama_hip::LaunchLlamaRopeInterleaved(
+             im.q, cfg.num_attention_heads, cfg.head_dim, cfg.rotary_dim, pos,
+             cfg.rope_theta, nullptr) &&
+         llama_hip::LaunchLlamaRopeInterleaved(
+             im.k, cfg.num_key_value_heads, cfg.head_dim, cfg.rotary_dim, pos,
+             cfg.rope_theta, nullptr) &&
+         llama_hip::LaunchLlamaStoreKv(im.k, im.v, kc, vc,
+                                       cfg.num_key_value_heads, cfg.head_dim,
+                                       pos, 1, im.max_context, nullptr) &&
+         llama_hip::LaunchLlamaAttention(im.q, kc, vc,
+                                         cfg.num_attention_heads,
+                                         cfg.num_key_value_heads,
+                                         cfg.head_dim, pos, im.max_context,
+                                         im.attn, nullptr) &&
+         im.Gemv(layer.attn_output, im.attn, hidden, qw, im.x) &&
+         llama_hip::LaunchLlamaAddInPlace(im.x, im.residual, hidden, nullptr) &&
+         Ck(hipMemcpy(im.residual, im.x, hidden * sizeof(float),
+                      hipMemcpyDeviceToDevice)) &&
+         llama_hip::LaunchLlamaRmsNormRows(
+             im.x, static_cast<const float*>(fn->dev), cfg.rms_norm_epsilon,
+             hidden, 1, im.x, nullptr) &&
+         im.Gemv(layer.ffn_gate, im.x, cfg.intermediate_size, hidden, im.gate) &&
+         im.Gemv(layer.ffn_up, im.x, cfg.intermediate_size, hidden, im.up) &&
+         llama_hip::LaunchLlamaSiluMul(im.gate, im.up, cfg.intermediate_size,
+                                       im.mid, nullptr) &&
+         im.Gemv(layer.ffn_down, im.mid, hidden, cfg.intermediate_size, im.x) &&
+         llama_hip::LaunchLlamaAddInPlace(im.x, im.residual, hidden, nullptr);
+    if (ok && im.capture) {
+      ok = Ck(hipMemcpy(im.layer_hiddens[li].data(), im.x,
+                        hidden * sizeof(float), hipMemcpyDeviceToHost));
+    }
+  }
+  if (!ok) return Fail(error_msg, "llama gpu forward: decode kernel failed");
+  const DevTensor* on = im.Upload(im.weights.output_norm);
+  ok = on && llama_hip::LaunchLlamaRmsNormRows(
+                 im.x, static_cast<const float*>(on->dev),
+                 cfg.rms_norm_epsilon, hidden, 1, im.last_hidden_dev, nullptr) &&
+       Ck(hipMemcpy(im.last_hidden.data(), im.last_hidden_dev,
+                    hidden * sizeof(float), hipMemcpyDeviceToHost));
+  if (!ok) return Fail(error_msg, "llama gpu forward: output norm failed");
+  if (!logits_out.empty()) {
+    if (!im.Gemv(im.weights.output, im.last_hidden_dev, cfg.vocab_size,
+                 hidden, im.logits_dev) ||
+        !Ck(hipMemcpy(logits_out.data(), im.logits_dev,
+                      cfg.vocab_size * sizeof(float),
+                      hipMemcpyDeviceToHost))) {
+      return Fail(error_msg, "llama gpu forward: output head failed");
+    }
+  }
+  ++im.length;
+  return true;
+}
+
+bool LlamaGpuForward::Prefill(std::span<const std::uint32_t> tokens,
+                              std::span<float> logits_out,
+                              std::string* error_msg) {
+  if (!impl_) return Fail(error_msg, "llama gpu forward: not initialized");
+  Impl& im = *impl_;
+  const auto& cfg = im.weights.config;
+  const std::size_t hidden = cfg.hidden_size;
+  const std::size_t qw = static_cast<std::size_t>(cfg.num_attention_heads) *
+                         cfg.head_dim;
+  const std::size_t kvw = static_cast<std::size_t>(cfg.num_key_value_heads) *
+                          cfg.head_dim;
+  const std::size_t interm = cfg.intermediate_size;
+  const std::uint32_t start = im.length;
+  const auto total = static_cast<std::uint32_t>(tokens.size());
+  if (tokens.empty()) return Fail(error_msg, "llama gpu forward: empty prefill");
+  if (start + total > im.max_context)
+    return Fail(error_msg, "llama gpu forward: prefill beyond context");
+  // Chunked at max_batch.
+  std::uint32_t last_chunk_count = 0;
+  for (std::uint32_t chunk0 = 0; chunk0 < total;) {
+    const std::uint32_t tcount =
+        std::min<std::uint32_t>(static_cast<std::uint32_t>(im.max_batch),
+                                total - chunk0);
+    const std::uint32_t pos0 = start + chunk0;
+    const DevTensor* embd = im.Upload(im.weights.token_embd);
+    bool ok = embd != nullptr;
+    for (std::uint32_t t = 0; ok && t < tcount; ++t) {
+      ok = llama_hip::LaunchLlamaEmbedRow(
+          embd->dev, im.weights.token_embd.type, tokens[chunk0 + t], hidden,
+          im.xb + t * hidden, nullptr);
+    }
+    const std::size_t layer_cache =
+        static_cast<std::size_t>(cfg.num_key_value_heads) * im.max_context *
+        cfg.head_dim;
+    for (std::uint32_t li = 0; ok && li < cfg.num_layers; ++li) {
+      const auto& layer = im.weights.layers[li];
+      const DevTensor* an = im.Upload(layer.attn_norm);
+      const DevTensor* fn = im.Upload(layer.ffn_norm);
+      float* kc = im.k_cache + li * layer_cache;
+      float* vc = im.v_cache + li * layer_cache;
+      ok = an && fn &&
+           Ck(hipMemcpy(im.rb, im.xb, tcount * hidden * sizeof(float),
+                        hipMemcpyDeviceToDevice)) &&
+           llama_hip::LaunchLlamaRmsNormRows(
+               im.xb, static_cast<const float*>(an->dev),
+               cfg.rms_norm_epsilon, hidden, tcount, im.xb, nullptr) &&
+           im.GemmDeq(layer.attn_q, im.xb, qw, hidden, tcount, im.qb) &&
+           im.GemmDeq(layer.attn_k, im.xb, kvw, hidden, tcount, im.kb) &&
+           im.GemmDeq(layer.attn_v, im.xb, kvw, hidden, tcount, im.vb);
+      for (std::uint32_t t = 0; ok && t < tcount; ++t) {
+        ok = llama_hip::LaunchLlamaRopeInterleaved(
+                 im.qb + t * qw, cfg.num_attention_heads, cfg.head_dim,
+                 cfg.rotary_dim, pos0 + t, cfg.rope_theta, nullptr) &&
+             llama_hip::LaunchLlamaRopeInterleaved(
+                 im.kb + t * kvw, cfg.num_key_value_heads, cfg.head_dim,
+                 cfg.rotary_dim, pos0 + t, cfg.rope_theta, nullptr);
+      }
+      ok = ok &&
+           llama_hip::LaunchLlamaStoreKv(im.kb, im.vb, kc, vc,
+                                         cfg.num_key_value_heads,
+                                         cfg.head_dim, pos0, tcount,
+                                         im.max_context, nullptr);
+      for (std::uint32_t t = 0; ok && t < tcount; ++t) {
+        ok = llama_hip::LaunchLlamaAttention(
+            im.qb + t * qw, kc, vc, cfg.num_attention_heads,
+            cfg.num_key_value_heads, cfg.head_dim, pos0 + t, im.max_context,
+            im.ab + t * qw, nullptr);
+      }
+      ok = ok &&
+           im.GemmDeq(layer.attn_output, im.ab, hidden, qw, tcount, im.xb) &&
+           llama_hip::LaunchLlamaAddInPlace(im.xb, im.rb,
+                                            tcount * hidden, nullptr) &&
+           Ck(hipMemcpy(im.rb, im.xb, tcount * hidden * sizeof(float),
+                        hipMemcpyDeviceToDevice)) &&
+           llama_hip::LaunchLlamaRmsNormRows(
+               im.xb, static_cast<const float*>(fn->dev),
+               cfg.rms_norm_epsilon, hidden, tcount, im.xb, nullptr) &&
+           im.GemmDeq(layer.ffn_gate, im.xb, interm, hidden, tcount, im.gb) &&
+           im.GemmDeq(layer.ffn_up, im.xb, interm, hidden, tcount, im.ub) &&
+           llama_hip::LaunchLlamaSiluMul(im.gb, im.ub, tcount * interm,
+                                         im.mb, nullptr) &&
+           im.GemmDeq(layer.ffn_down, im.mb, hidden, interm, tcount, im.xb) &&
+           llama_hip::LaunchLlamaAddInPlace(im.xb, im.rb, tcount * hidden,
+                                            nullptr);
+      if (ok && im.capture && chunk0 + tcount == total) {
+        ok = Ck(hipMemcpy(im.layer_hiddens[li].data(),
+                          im.xb + (tcount - 1) * hidden,
+                          hidden * sizeof(float), hipMemcpyDeviceToHost));
+      }
+    }
+    if (!ok)
+      return Fail(error_msg, "llama gpu forward: prefill kernel failed");
+    last_chunk_count = tcount;
+    chunk0 += tcount;
+  }
+  const DevTensor* on = im.Upload(im.weights.output_norm);
+  const bool ok =
+      on && llama_hip::LaunchLlamaRmsNormRows(
+                im.xb + (last_chunk_count - 1) * hidden,
+                static_cast<const float*>(on->dev), cfg.rms_norm_epsilon,
+                hidden, 1, im.last_hidden_dev, nullptr) &&
+      Ck(hipMemcpy(im.last_hidden.data(), im.last_hidden_dev,
+                   hidden * sizeof(float), hipMemcpyDeviceToHost));
+  if (!ok) return Fail(error_msg, "llama gpu forward: output norm failed");
+  if (!logits_out.empty()) {
+    if (!im.Gemv(im.weights.output, im.last_hidden_dev, cfg.vocab_size,
+                 hidden, im.logits_dev) ||
+        !Ck(hipMemcpy(logits_out.data(), im.logits_dev,
+                      cfg.vocab_size * sizeof(float),
+                      hipMemcpyDeviceToHost))) {
+      return Fail(error_msg, "llama gpu forward: output head failed");
+    }
+  }
+  im.length += total;
+  return true;
+}
+
+#else  // !ENGINE_ENABLE_HIP
+
+struct LlamaGpuForward::Impl {};
+LlamaGpuForward::LlamaGpuForward(const LlamaModelWeights&, std::uint32_t,
+                                 std::string* error_msg) {
+  if (error_msg)
+    *error_msg = "llama gpu forward: HIP is not compiled into this build";
+}
+LlamaGpuForward::~LlamaGpuForward() = default;
+std::uint32_t LlamaGpuForward::Length() const noexcept { return 0; }
+void LlamaGpuForward::Reset() noexcept {}
+void LlamaGpuForward::SetCaptureLayers(bool) noexcept {}
+std::span<const float> LlamaGpuForward::LastHidden() const noexcept {
+  return {};
+}
+const std::vector<std::vector<float>>& LlamaGpuForward::LayerHiddens()
+    const noexcept {
+  static const std::vector<std::vector<float>> kEmpty;
+  return kEmpty;
+}
+bool LlamaGpuForward::Prefill(std::span<const std::uint32_t>, std::span<float>,
+                              std::string* error_msg) {
+  if (error_msg)
+    *error_msg = "llama gpu forward: HIP is not compiled into this build";
+  return false;
+}
+bool LlamaGpuForward::DecodeStep(std::uint32_t, std::span<float>,
+                                 std::string* error_msg) {
+  if (error_msg)
+    *error_msg = "llama gpu forward: HIP is not compiled into this build";
+  return false;
+}
+
+#endif  // ENGINE_ENABLE_HIP
+
+}  // namespace gufo::models::llama

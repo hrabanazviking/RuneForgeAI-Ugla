@@ -106,8 +106,8 @@ void TestReal(const char* env) {
   Expect(w.has_value(), "bind: " + err);
   Expect(w->report.types_without_llama_decode_route.empty(),
          "F3 closes the CPU route gap for every bound type");
-  Expect(!w->report.types_without_llama_gpu_route.empty(),
-         "GPU route gap still named honestly");
+  Expect(w->report.types_without_llama_gpu_route.empty(),
+         "F4 closes the GPU route gap for every bound type");
   const std::size_t hidden = w->config.hidden_size;
   // One tensor per census type, decoded through the route table.
   CheckTensorRows(w->token_embd, hidden,
@@ -155,8 +155,12 @@ int main() {
          "Q4_0 not admitted (binder set)");
   Expect(LlamaCpuDecodeRouteName(GgmlType::kQ4_0).empty(),
          "Q4_0 route unnamed");
-  Expect(!LlamaHasGpuDecodeRoute(GgmlType::kQ5_K),
-         "no GPU route claimed in F3");
+  Expect(LlamaHasGpuDecodeRoute(GgmlType::kQ5_K),
+         "F4: Q5_K GPU route admitted (bit-exact in llama_hip_quant_ops_test)");
+  Expect(!LlamaHasGpuDecodeRoute(GgmlType::kQ4_0),
+         "Q4_0 GPU route still refused by name");
+  Expect(!LlamaHasGpuDecodeRoute(GgmlType::kIQ4_NL),
+         "IQ4_NL GPU route not admitted for llama (not a pinned-file type)");
   for (GgmlType t :
        {GgmlType::kF32, GgmlType::kQ5_K, GgmlType::kIQ2_S, GgmlType::kIQ3_S,
         GgmlType::kIQ1_S, GgmlType::kIQ2_XXS, GgmlType::kQ2_K}) {

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "text",
+  "target": "gufo_llama_text",
+  "kind": "static",
+  "purpose": "Llama-family text layer (F4): GPT2 byte-level BPE with the smollm pre-tokenizer loaded from GGUF vocab/merges, plus the pinned ChatML chat-template renderer.",
+  "depends": []
+}

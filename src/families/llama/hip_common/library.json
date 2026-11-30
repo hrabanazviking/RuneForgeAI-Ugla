@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "hip_common",
+  "target": "gufo_llama_hip_common",
+  "kind": "interface",
+  "purpose": "Header-only HIP layer owned by the llama family (F4): Sub16 quant decoders for the pinned-file types, proven bit-exact against core's CPU dequant oracle. Boundary law: llama owns this instantiation; no qwen header is included.",
+  "depends": []
+}

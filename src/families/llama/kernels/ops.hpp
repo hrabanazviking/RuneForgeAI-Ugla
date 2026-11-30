@@ -1,0 +1,92 @@
+#ifndef GUFO_FAMILIES_LLAMA_KERNELS_OPS_HPP_
+#define GUFO_FAMILIES_LLAMA_KERNELS_OPS_HPP_
+
+// Host launchers for the llama family's own HIP kernels (slice F4).
+// Compiled only in HIP builds; consumers guard with ENGINE_ENABLE_HIP.
+
+#include <cstddef>
+#include <cstdint>
+
+#include "src/core/gguf_reader.hpp"
+
+#if defined(ENGINE_ENABLE_HIP)
+#include <hip/hip_runtime.h>
+
+namespace gufo::llama_hip {
+
+/// Dequantizes `num_elements` of a row-major tensor (starting at the
+/// tensor base `src`) into fp32 `dst`. Admitted for the F4 GPU route
+/// set (F32 + the Sub16 quant types); false for anything else.
+bool LaunchLlamaDequantize(const void* src, core::GgmlType type,
+                           std::size_t num_elements, float* dst,
+                           hipStream_t stream);
+
+/// y[r] = dot(W_row_r, x) for a quantized or F32 tensor (rows x K).
+/// Quantized rows run packed through QuantWarpBlockDot (decode-direct);
+/// F32 runs a dense warp dot. False when the type has no GPU route.
+bool LaunchLlamaGemv(const void* w, core::GgmlType type, const float* x,
+                     std::size_t rows, std::size_t k, float* y,
+                     hipStream_t stream);
+
+/// Batched dense GEMM over a PRE-DEQUANTIZED fp32 weight matrix:
+/// y[t*rows + r] = dot(W[r], x[t*K]) for t in [0, tokens). This is the
+/// prefill dequant-fallback surface (weights dequantized once via
+/// LaunchLlamaDequantize, then dense math).
+bool LaunchLlamaDenseGemm(const float* w, const float* x, std::size_t rows,
+                          std::size_t k, std::size_t tokens, float* y,
+                          hipStream_t stream);
+
+/// out = rmsnorm(x, w) in place-safe form (out may alias x), one row of
+/// `n` elements. `w` is an F32 norm tensor.
+bool LaunchLlamaRmsNorm(const float* x, const float* w, float eps,
+                        std::size_t n, float* out, hipStream_t stream);
+
+/// Interleaved-pairing RoPE (the family's proven file layout, F3) over
+/// `vectors` head vectors of `head_dim`, at position `pos`.
+bool LaunchLlamaRopeInterleaved(float* vecs, std::size_t vectors,
+                                std::uint32_t head_dim,
+                                std::uint32_t rotary_dim, std::uint32_t pos,
+                                float theta, hipStream_t stream);
+
+/// Single-query causal attention for one token at position `pos`:
+/// q is [num_heads x head_dim]; K/V caches are
+/// [kv_head][max_context][head_dim] for THIS layer; out is
+/// [num_heads x head_dim]. head_dim dispatch set {64, 128, 256} +
+/// generic -- 64 is a real instantiation, never a no-op (F4 audit).
+bool LaunchLlamaAttention(const float* q, const float* k_cache,
+                          const float* v_cache, std::uint32_t num_heads,
+                          std::uint32_t num_kv_heads, std::uint32_t head_dim,
+                          std::uint32_t pos, std::uint32_t max_context,
+                          float* out, hipStream_t stream);
+
+/// Batched RMS norm: `rows` independent rows of `n` elements each.
+bool LaunchLlamaRmsNormRows(const float* x, const float* w, float eps,
+                            std::size_t n, std::size_t rows, float* out,
+                            hipStream_t stream);
+
+/// Stores T tokens of K/V (row-major [T][kv_width]) into this layer's
+/// caches ([kv_head][max_context][head_dim]) at positions pos0.. .
+bool LaunchLlamaStoreKv(const float* k_src, const float* v_src,
+                        float* k_cache, float* v_cache,
+                        std::uint32_t num_kv_heads, std::uint32_t head_dim,
+                        std::uint32_t pos0, std::uint32_t tokens,
+                        std::uint32_t max_context, hipStream_t stream);
+
+/// out[i] = silu(gate[i]) * up[i], elementwise over n.
+bool LaunchLlamaSiluMul(const float* gate, const float* up, std::size_t n,
+                        float* out, hipStream_t stream);
+
+/// a[i] += b[i], elementwise over n.
+bool LaunchLlamaAddInPlace(float* a, const float* b, std::size_t n,
+                           hipStream_t stream);
+
+/// Copies row `token` of a (possibly quantized) embedding tensor into
+/// fp32 `out` (hidden elements) through the GPU decode route.
+bool LaunchLlamaEmbedRow(const void* embd, core::GgmlType type,
+                         std::uint32_t token, std::size_t hidden, float* out,
+                         hipStream_t stream);
+
+}  // namespace gufo::llama_hip
+
+#endif  // defined(ENGINE_ENABLE_HIP)
+#endif  // GUFO_FAMILIES_LLAMA_KERNELS_OPS_HPP_

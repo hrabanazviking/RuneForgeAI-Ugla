@@ -31,3 +31,35 @@ target_link_libraries(llama_forward_test PRIVATE gufo_core
 add_test(NAME llama_forward_test COMMAND llama_forward_test)
 set_tests_properties(llama_forward_test PROPERTIES
   LABELS "cpu;models;llama;forward")
+add_executable(llama_tokenizer_test
+  ${PROJECT_SOURCE_DIR}/tests/models/llama/tokenizer_test.cpp)
+target_link_libraries(llama_tokenizer_test PRIVATE gufo_core
+  gufo_llama gufo_llama_config gufo_llama_text)
+add_test(NAME llama_tokenizer_test COMMAND llama_tokenizer_test)
+set_tests_properties(llama_tokenizer_test PROPERTIES
+  LABELS "cpu;models;llama;tokenizer" SKIP_RETURN_CODE 77)
+add_executable(llama_gpu_forward_test
+  ${PROJECT_SOURCE_DIR}/tests/models/llama/gpu_forward_test.cpp)
+target_link_libraries(llama_gpu_forward_test PRIVATE gufo_core
+  gufo_llama gufo_llama_config gufo_llama_text)
+add_test(NAME llama_gpu_forward_test COMMAND llama_gpu_forward_test)
+set_tests_properties(llama_gpu_forward_test PROPERTIES
+  LABELS "gpu;models;llama;forward" SKIP_RETURN_CODE 77)
+if(ENGINE_ENABLE_HIP)
+  add_executable(llama_hip_quant_ops_test
+    ${PROJECT_SOURCE_DIR}/tests/models/llama/hip_quant_ops_test.hip)
+  set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/tests/models/llama/hip_quant_ops_test.hip
+    PROPERTIES LANGUAGE HIP)
+  set_target_properties(llama_hip_quant_ops_test PROPERTIES
+    HIP_STANDARD 20 HIP_STANDARD_REQUIRED ON)
+  target_compile_definitions(llama_hip_quant_ops_test PRIVATE
+    ENGINE_ENABLE_HIP=1)
+  target_link_libraries(llama_hip_quant_ops_test PRIVATE
+    gufo_core gufo_llama gufo_llama_config gufo_llama_kernels
+    hip::host roc::hipblas roc::rocblas)
+  add_test(NAME llama_hip_quant_ops_test
+    COMMAND llama_hip_quant_ops_test)
+  set_tests_properties(llama_hip_quant_ops_test PROPERTIES
+    LABELS "hip;gpu;models;llama;quant" SKIP_RETURN_CODE 77)
+endif()

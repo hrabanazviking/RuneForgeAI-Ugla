@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "name": "kernels",
+  "target": "gufo_llama_kernels",
+  "kind": "static",
+  "purpose": "Llama-family HIP operators (F4): decode GEMV over the family's own Sub16 decoders, dequantize, dense prefill GEMM, RMS norm, interleaved RoPE, head_dim-64 attention, SwiGLU pieces.",
+  "depends": [
+    "hip_common"
+  ]
+}

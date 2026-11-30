@@ -117,6 +117,24 @@
       "ctest": "llama_forward_test",
       "check_pr": true,
       "windows_build": true
+    },
+    {
+      "target": "llama_tokenizer_test",
+      "ctest": "llama_tokenizer_test",
+      "check_pr": true,
+      "windows_build": false
+    },
+    {
+      "target": "llama_gpu_forward_test",
+      "ctest": "llama_gpu_forward_test",
+      "check_pr": true,
+      "windows_build": false
+    },
+    {
+      "target": "llama_hip_quant_ops_test",
+      "ctest": "llama_hip_quant_ops_test",
+      "check_pr": true,
+      "windows_build": false
     }
   ],
   "test_labels": [

@@ -145,12 +145,25 @@ bool LlamaHasDecodeRoute(core::GgmlType type) noexcept {
   return LlamaHasCpuDecodeRoute(type);
 }
 
-bool LlamaHasGpuDecodeRoute(core::GgmlType) noexcept {
-  // F3 honesty, continued: no llama-family HIP decode route exists
-  // yet. The qwen family's hip_common decoders are behind the
-  // extension-isolation boundary and may not be reached from here
-  // (see routes.hpp). Returning true would pretend a GPU path exists.
-  return false;
+bool LlamaHasGpuDecodeRoute(core::GgmlType type) noexcept {
+  // F4: the llama family owns its HIP route table now
+  // (src/families/llama/hip_common + kernels). Admission is exactly
+  // the pinned-file set proven bit-exact against the CPU oracle in
+  // llama_hip_quant_ops_test (real pinned blocks + PRNG blocks):
+  // F32 (dense) + the six Sub16 quant types the two pinned files use.
+  // Every other type stays unadmitted and refuses by name.
+  switch (type) {
+    case core::GgmlType::kF32:
+    case core::GgmlType::kQ5_K:
+    case core::GgmlType::kQ2_K:
+    case core::GgmlType::kIQ1_S:
+    case core::GgmlType::kIQ2_XXS:
+    case core::GgmlType::kIQ2_S:
+    case core::GgmlType::kIQ3_S:
+      return true;
+    default:
+      return false;
+  }
 }
 
 std::optional<LlamaModelWeights> LlamaModelWeights::LoadFromGguf(

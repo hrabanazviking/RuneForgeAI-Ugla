@@ -390,3 +390,20 @@ The observed gains are below that threshold; this is a small numerical
 improvement rather than a qualified material speedup. Whole-request code
 latency is 6.08 → 6.05 s (default) and 2.65 → 2.62 s (11-draft control).
 The historical llama.cpp tables retain their original measurements.
+
+---
+
+## Gufo speed campaign — Phase 0 baseline (2026-11-30)
+
+Full record: `SPEED-CAMPAIGN-BASELINE.md` in this directory (workspace
+canonical: `~/workspace/your_files/gufo-speedups/BASELINE.md`). Resident
+workload, heretic Q8_0, warm native `gufo bench`: pp2048 2987 ± 9,
+tg128 d0 42.4, d8192 40.25, d32768 37.72 tok/s. Campaign build (core
+4938016 + this extension @ 4638154) reproduces the installed builds
+exactly (pp 3009.72, tg 42.46). Verdicts: prefill-weights modes inert
+for Q8_0; KV q8_0 −17% at d8192 (scalar dequant read path); no
+speculation runs without a draft model (lookup gated behind HasMtp);
+MTP unavailable (no assistant GGUF on the machine). Ranked indictment:
+(1) lookup-only speculative mode, (2) graph capture / launch
+serialization, (3) vectorized q8_0 KV read, (4) prefill gap closed,
+(5) cold-clock prefill penalty (machine policy, not engine).

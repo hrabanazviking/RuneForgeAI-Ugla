@@ -1513,6 +1513,14 @@ int RunServe(std::span<const char* const> args) {
     }
   } else {
     // Default to LLM server
+    // Chat completions accept image inputs up to the core's 20 MiB
+    // encoded-image budget (src/core/image.hpp); as base64 inside a JSON
+    // body that needs ~28 MiB, so the 8 MiB default answered a legitimate
+    // large screenshot with 413 before the image layer could judge it.
+    // Mirror the `serve image` raise; an explicit --max-request-bytes
+    // keeps its value.
+    if (max_request_body_bytes == static_cast<std::size_t>(8) * 1024 * 1024)
+      max_request_body_bytes = 32ULL << 20;
     std::string model;
     std::vector<std::string> served_model_names;
     std::uint32_t max_context = 0;

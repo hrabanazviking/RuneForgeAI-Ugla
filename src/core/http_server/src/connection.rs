@@ -581,6 +581,26 @@ async fn read_body(body: Incoming, limit: usize) -> Result<Bytes, u16> {
     Ok(Bytes::from(out))
 }
 
+/// Discards a refused request's body so the rejection response survives
+/// the close. Bounded in bytes and by a per-frame stall timeout; giving
+/// up early only forfeits the courtesy, never the rejection.
+async fn drain_body(body: Incoming) {
+    const DRAIN_MAX_BYTES: usize = 256 * 1024 * 1024;
+    const DRAIN_STALL: Duration = Duration::from_secs(10);
+    let mut body = body;
+    let mut drained: usize = 0;
+    while drained < DRAIN_MAX_BYTES {
+        match tokio::time::timeout(DRAIN_STALL, body.frame()).await {
+            Ok(Some(Ok(frame))) => {
+                if let Ok(data) = frame.into_data() {
+                    drained += data.len();
+                }
+            }
+            _ => break,
+        }
+    }
+}
+
 async fn handle_hyper_request(
     mut req: Request<Incoming>,
     peer_addr: &str,
@@ -620,7 +640,16 @@ async fn handle_hyper_request(
         .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
         .collect();
 
-    let body_bytes = if rejection.is_some() || is_upgrade {
+    let body_bytes = if is_upgrade {
+        Bytes::new()
+    } else if rejection.is_some() {
+        // The answer is already decided, but the client may still be
+        // writing its body: OpenAI clients send it whole before they read.
+        // Closing with unread body in the receive buffer answers the
+        // rejection with a TCP reset the client cannot tell from a dead
+        // server, so drain a bounded remainder first and the refusal
+        // reaches the client as the 4xx it is.
+        drain_body(req.into_body()).await;
         Bytes::new()
     } else {
         match read_body(req.into_body(), options.max_request_body_bytes).await {

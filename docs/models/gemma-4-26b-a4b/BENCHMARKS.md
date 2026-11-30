@@ -407,3 +407,34 @@ MTP unavailable (no assistant GGUF on the machine). Ranked indictment:
 (1) lookup-only speculative mode, (2) graph capture / launch
 serialization, (3) vectorized q8_0 KV read, (4) prefill gap closed,
 (5) cold-clock prefill penalty (machine policy, not engine).
+
+---
+
+## Speed campaign Slice 1 — lookup-only speculative mode (2026-11-30)
+
+Indictment #1 of `SPEED-CAMPAIGN-BASELINE.md`. New backend
+`--speculative lookup` (bench + prompt drivers; core CLI parsers accept
+the string): BeginCycle now constructs lookup draft cycles without an
+MTP head — copies are the whole proposal set, verified by the existing
+generic verify path. Lookup-only verify width is capped at 3
+(`kLookupVerifyCap`): at width 7, code generation lost 12% to rejected
+wide verifies; at width 3 the loss vanished and repetitive text was
+unchanged. Serve-path wiring awaits a core TextSpeculativeBackend
+value (follow-on, with the API 0.3.x port).
+
+Resident workload (heretic Q8_0, warm, greedy), before → after:
+
+| Test | AR | lookup (cap 3) | Δ |
+| --- | ---: | ---: | ---: |
+| bench tg128 d0 | 42.32 ± 0.08 | 62.28 ± 0.18 | +47% |
+| prompt JSON list, 256 tok | 41.74 | 48.86 | +17% |
+| prompt prose story, 256 tok | 41.71 | 41.61 | ±0% |
+| prompt Python code, 256 tok | 41.59 | 41.70 | ±0% |
+
+Bench counters: 74 cycles / 128 tokens, 53 copies proposed, 53 accepted
+(the bench text is degenerate-repetitive — the flattering case; the
+prompt rows are the honest spread). Fidelity gate: greedy output
+**byte-identical** with the mode on vs off on all three prompts
+(speculative verification is exact; the gate proves the implementation
+honors it). Battery: ctest -R gemma4 22/22 (15 passed, 7 skipped).
+Raw logs: `~/gufo-speed-bench/s1-*.log`, `s1f-*.log` on purpleraider.

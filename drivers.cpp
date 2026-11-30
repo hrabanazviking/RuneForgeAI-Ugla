@@ -94,8 +94,9 @@ std::shared_ptr<Model> LoadModel(const ext::TextPromptOptions& opt,
     return nullptr;
   }
   const bool mtp = opt.speculative_backend == "mtp";
-  if (!opt.speculative_backend.empty() && !mtp) {
-    std::cerr << "Gemma 4 supports only --speculative mtp\n";
+  const bool lookup = opt.speculative_backend == "lookup";
+  if (!opt.speculative_backend.empty() && !mtp && !lookup) {
+    std::cerr << "Gemma 4 supports only --speculative mtp or lookup\n";
     return nullptr;
   }
   if (mtp && opt.mtp_model_path.empty()) {
@@ -104,6 +105,7 @@ std::shared_ptr<Model> LoadModel(const ext::TextPromptOptions& opt,
   }
   ModelOptions options{.max_context = kDefaultContext,
                        .mtp_model_path = mtp ? opt.mtp_model_path : "",
+                       .lookup_speculation = lookup,
                        .draft_tokens = opt.draft_tokens,
                        .min_draft_tokens = opt.min_draft_tokens};
   try {
@@ -404,8 +406,10 @@ int RunGemma4Bench(const ext::TextBenchOptions& options,
                    const std::shared_ptr<const core::GgufReader>& reader,
                    Clock::time_point model_load_start) {
   const bool mtp = options.speculative_backend == "mtp";
-  if (!options.speculative_backend.empty() && !mtp) {
-    std::cerr << "Error: Gemma 4 supports only --speculative mtp or off\n";
+  const bool lookup = options.speculative_backend == "lookup";
+  if (!options.speculative_backend.empty() && !mtp && !lookup) {
+    std::cerr << "Error: Gemma 4 supports only --speculative mtp, lookup "
+                 "or off\n";
     return 1;
   }
   if (mtp && options.mtp_model_path.empty()) {
@@ -432,6 +436,7 @@ int RunGemma4Bench(const ext::TextBenchOptions& options,
   ModelOptions model_options{
       .max_context = static_cast<std::uint32_t>(required_context),
       .mtp_model_path = mtp ? options.mtp_model_path : "",
+      .lookup_speculation = lookup,
       .draft_tokens = options.draft_tokens,
       .min_draft_tokens = options.min_draft_tokens};
   try {

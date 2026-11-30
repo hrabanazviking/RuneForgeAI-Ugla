@@ -257,6 +257,19 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     Fail(error_msg, error);
     return nullptr;
   }
+  if (options.lookup_speculation) {
+    if (options.draft_tokens == 0 ||
+        options.draft_tokens > rocm::kMaxDraftTokens) {
+      Fail(error_msg, "gemma4 draft tokens must be 1.." +
+                          std::to_string(rocm::kMaxDraftTokens));
+      return nullptr;
+    }
+    if (options.min_draft_tokens == 0 ||
+        options.min_draft_tokens > options.draft_tokens) {
+      Fail(error_msg, "gemma4 minimum draft tokens must be 1..draft tokens");
+      return nullptr;
+    }
+  }
   if (!options.mtp_model_path.empty()) {
     if (options.draft_tokens == 0 ||
         options.draft_tokens > rocm::kMaxDraftTokens) {
@@ -1333,7 +1346,8 @@ bool Session::BeginCycle(Cycle& cycle, std::uint32_t draft_limit,
   cycle.rows.assign(1, pending);
   const std::size_t budget = cycle.max_tokens - result->tokens.size();
   std::uint32_t steps = 0;
-  if (model_->HasMtp() && budget > 1) {
+  if ((model_->HasMtp() || model_->options_.lookup_speculation) &&
+      budget > 1) {
     steps = static_cast<std::uint32_t>(std::min<std::size_t>(
         {draft_limit, budget - 1, cache_->max_context - position - 1}));
   }
@@ -1353,6 +1367,13 @@ bool Session::BeginCycle(Cycle& cycle, std::uint32_t draft_limit,
         options.draft_calibration == DraftCalibrationScope::kRequest))) {
     steps = std::min(steps, share->fair);
   }
+  if (!model_->HasMtp() && model_->options_.lookup_speculation) {
+    // Lookup-only verify width cap: on the resident workload, width 7
+    // cost code generation 12% (rejected wide verifies) while width 3
+    // kept the structured-text gain and matched width 7 on repetitive
+    // text (61.9 vs 62.3 tok/s, within noise).
+    steps = std::min(steps, kLookupVerifyCap);
+  }
   const std::uint32_t max_drafts = steps;
   if (cycle.sampled && policy == DraftPolicy::kConfidence) {
     steps = std::min(steps, kSampledDraftCap);
@@ -1364,6 +1385,18 @@ bool Session::BeginCycle(Cycle& cycle, std::uint32_t draft_limit,
   try {
     cycle.draft = std::make_unique<CycleDraft>(*this, cycle, steps, max_drafts,
                                                others, share);
+    if (!model_->HasMtp()) {
+      // Lookup-only speculation: copies are the whole proposal set, and
+      // they are not priced like drafter steps — Copy's own agreement
+      // gates decide whether they are worth verifying. No copies: an
+      // ordinary single-token cycle.
+      if (cycle.draft->Copy(1)) {
+        FinishDraft(cycle);
+        return true;
+      }
+      cycle.draft.reset();
+      return true;
+    }
     if (!cycle.draft->Worthwhile()) {
       // Beside other sessions not even a certain draft would pay: verify
       // the pending token alone without running the drafter.

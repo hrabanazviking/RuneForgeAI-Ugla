@@ -43,6 +43,10 @@ struct KvCache;
 /// Draft tokens per cycle when the caller sets none: the longest chain, which
 /// the calibrated policy shortens by itself (rows cost little up to 16).
 inline constexpr std::uint32_t kDefaultDraftTokens = 15;
+/// Verify width cap for lookup-only speculation (no drafter): wider
+/// verifies waste more on low-agreement text than they win on
+/// repetitive text (measured 2026-11-30; see BeginCycle).
+inline constexpr std::uint32_t kLookupVerifyCap = 3;
 /// Most prompt lookahead rows one prefill forward evaluates past its
 /// frontier (Session::Sync).
 inline constexpr std::size_t kLookaheadRows = 64;
@@ -57,6 +61,10 @@ struct ModelOptions {
   std::uint32_t max_logit_rows = 64;
   /// Optional `gemma4-assistant` MTP drafter; empty leaves speculation off.
   std::string mtp_model_path;
+  /// Prompt-lookup speculation without a drafter: cycles propose the
+  /// tokens that followed an earlier occurrence of the context, and the
+  /// target verifies them (exact; see PromptLookup).
+  bool lookup_speculation = false;
   /// Draft tokens per cycle (at most rocm::kMaxDraftTokens).
   std::uint32_t draft_tokens = kDefaultDraftTokens;
   /// How many of them a cycle verifies.

@@ -92,6 +92,8 @@ proven without heating the machine.
 | `GUFO_MAX_REQUEST_BYTES` | `33554432` | friendly-413 limit |
 | `GUFO_MAX_PROMPT_TOKENS` | `131072` | trim budget (estimated tokens) |
 | `GUFO_CACHE_RAM_BYTES` | *(unset = no cap)* | child continuation-cache RAM cap; a limit exists only when set |
+| `GUFO_SPECULATIVE` | `off` | speculative decoding for the child: `off`, `lookup` (prompt-lookup copies, no draft model) or `mtp`; never silently on — an unknown value is a named startup error |
+| `GUFO_MTP_MODEL` | — | draft GGUF path, required when `GUFO_SPECULATIVE=mtp` (must name an existing file) |
 | `GUFO_MAX_CONCURRENT` | `4` | parallel generations when healthy |
 | `GUFO_SYSTEM_PROMPT` / `GUFO_SYSTEM_PROMPT_FILE` | — | pinned character prompt |
 | `GUFO_LOG_FILE` | — | optional rotating log file (5 MB × 3); default is stderr/journal |

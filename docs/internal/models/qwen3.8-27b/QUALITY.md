@@ -683,6 +683,62 @@ unchanged (128, dense path already audited by the dense slice).
   MTP tensor type for token_embd.weight: Q5_K". Route-table
   evidence: MTP rides the same kHipQuantDirect resolver.
 
+- **Expanded-battery re-grade (2026-11-30, this slice's run):** the
+  re-open criterion above was executed as registered — 10 prompts x
+  128 tokens, harness `tools/gufo/t1_iq1_regrade.py` (the tranche
+  scorer verbatim; P1/P2/P3 verbatim for continuity, plus code,
+  dialogue, instruction, list/enumeration, reasoning sketch, a
+  second factual and a second prose prompt, all ordinary prompts of
+  the original battery's character). Evidence:
+  `iq1s-regrade/regrade-IQ1_S-expanded.json` beside `t1-iq1-gate/`.
+  Census re-verified this run (gguf_hist.py): IQ1_Sx176 +
+  IQ2_XXSx36 + Q4_Kx36 + Q2_Kx4 + Q5_Kx1 + F32x145 = 398 tensors;
+  artifact sha256 ca06b609... exact. Oracle per row: llama.cpp CPU
+  (`llama-completion -no-cnv -ngl 0`, greedy, seed 42, raw prompts);
+  candidate: Gufo serve (HIP, dense Qwen3 path) on a side instance
+  built from the integrated forward-work head 84d6f553 (the
+  pre-existing gufo-integrate build tree predates the tranche merge
+  and refuses this architecture; a fresh build of the worktree at
+  84d6f553 served it), spare port 18511, torn down, port verified
+  clear; resident untouched. Per-prompt classes (reference vs
+  candidate; unique ratio / top 3-gram count where repetition is in
+  question): P1 factual REP vs REP (0.327/x3 vs 0.253/x8 — same
+  class at 128 tokens; the 48-token mismatch was a horizon artifact,
+  the reference's own generation joins the repetition class and
+  ends in "(." debris); P2 prose REP vs PASS (candidate cleaner);
+  P3 structured NON_ALPHA vs PASS (candidate cleaner, as in the
+  original grade); P4 code NON_ALPHA vs NON_ALPHA; P5 dialogue REP
+  vs REP (reference tighter: x26 vs x8); P6 instruction NON_ALPHA
+  vs REP (both degenerate loops — "a." x27 in the reference,
+  "Assistant" x19 in the candidate — split by the scorer on alpha
+  ratio); P7 list NON_ALPHA vs TOO_SHORT (candidate emits
+  " a fruit!" and stops; the reference loops dashes); P8 reasoning
+  REP vs NON_ALPHA (the battery's tightest loop is the
+  reference's: unique 0.033, 3-gram x56; the candidate drifts into
+  whitespace debris); P9 factual REP vs REP (candidate tighter:
+  0.103/x25 vs 0.168/x12); P10 prose PASS vs REP — **the candidate
+  falls into a "to go to" loop (unique 0.207, top 3-gram x35)
+  against the battery's only passing reference (0.394/x4)**.
+  Repetition-class share: candidate 5/10, reference 5/10 — the
+  registered share test is met exactly. Teacher-forcing evidence
+  (median top-1 margin, evidence only): P1 1.01, P2 1.54, P3 0.67,
+  P4 1.76, P5 1.80, P6 1.47, P7 1.05, P8 2.21, P9 2.28, P10 1.91.
+- **Re-grade verdict: NOT CLEAN stands**, on the expanded evidence,
+  with a sharpened statement. The share test alone would revise
+  the grade, but T3's per-prompt law governs: on P10 the candidate
+  departs from a passing reference into the same tighter-attractor
+  loop that made the original grade not clean, and within-class
+  tightness is worse on P1 and P9. The departure is localized and
+  named: **prose/factual continuation attractors at longer
+  horizons** — the candidate matches or beats the reference's own
+  class on 7 of 10 rows, exhibits no garbage or echo failure
+  anywhere, and its non-alpha rows are whitespace-debris tails of
+  the same kind the reference produces. This remains a
+  trajectory-into-a-tighter-attractor divergence at 1.06 bpw, not
+  an engine defect; the route admission is unchanged. The original
+  3-prompt grade above stands in the record unrevised; this
+  section is an addition by the registered re-open criterion.
+
 ### IQ1_M — Zen-4b.i1-IQ1_M.gguf (pin: same repo @ f8075c89, 1,127,018,176 B, sha256 97c4cb24…, recorded before fetch, verified after)
 
 - Census: IQ1_M×176 of 398 tensors ✓ (mix identical in shape to

@@ -438,3 +438,36 @@ prompt rows are the honest spread). Fidelity gate: greedy output
 (speculative verification is exact; the gate proves the implementation
 honors it). Battery: ctest -R gemma4 22/22 (15 passed, 7 skipped).
 Raw logs: `~/gufo-speed-bench/s1-*.log`, `s1f-*.log` on purpleraider.
+
+---
+
+## Speed campaign Slice 2 — VERDICT: graph capture does not pay here (2026-11-30)
+
+Indictment #2. Bounded by measurement before building: one decode
+token's forward takes 23.6 ms at rows=1, against ~23 ms of pure
+weight+KV traffic at the LPDDR5X ceiling — all non-bandwidth slack
+(~400 launch submissions, the per-token readback drain, host cycle
+work) totals ~2–3% of token time. HIP graph capture of the decode
+step could recover at most that on AR tg, at the campaign's highest
+implementation risk (movable per-session KV cache, dual-stream MoE
+capture). NOT BUILT. Re-open when batched/multi-session serving or a
+smaller resident model makes launch overhead dominant, or the API
+0.3.x port brings the fork's HipGraphDecodeExecutor shim into reach.
+
+## Speed campaign Slice 3 — VERDICT: packed q8 KV loads do not pay (2026-11-30)
+
+Indictment #3. Hypothesis: the q8_0 KV read penalty (−17% tg at
+d8192) lives in the scalar per-lane dequant loops. Patch: one packed
+8-byte load (LoadQ8Codes8) replacing the eight scalar byte loads at
+all five dequant sites in hip/kernels.hip.cpp, generic fallbacks
+intact. Measured (warm, heretic Q8_0): tg @ d8192 33.38 → 33.00 ± 0.07
+(no gain); tg @ d32768 31.10 vs f16 37.72 (q8 still −18%). Hypothesis
+falsified; patch reverted, not banked. The penalty is structural:
+per-key scale-plane gathers, fp32→fp16 converts, and dequant repeated
+on every re-read, inside a latency-bound split-K kernel. The credible
+fix is a decode-width version of the prefill KV-12 dequantize-once-
+into-LDS-tile path — a large kernel project; recorded as the re-open
+path. Standing guidance from this campaign: on the resident workload,
+f16 KV is the fast setting at every measured depth; q8_0 KV buys
+memory only, at ~17–18% decode cost. Raw logs:
+`~/gufo-speed-bench/s3-*.log` on purpleraider.

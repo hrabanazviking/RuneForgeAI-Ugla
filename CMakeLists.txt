@@ -1715,6 +1715,33 @@ endfunction()
   add_test(NAME exact_token_test COMMAND exact_token_test)
   set_tests_properties(exact_token_test PROPERTIES LABELS "cpu;quality;tokens")
 
+  # T2 IQ fixture corpus gate (A-046-style): structural + CPU dequant sanity
+  # over the committed IQ fixtures; the parity grade against llama.cpp F32
+  # references runs through tests/fixtures/iq/run_gate.sh (recorded gate).
+  add_executable(iq_fixture_gate_test tests/quality/iq_fixture_gate_test.cpp)
+  target_link_libraries(iq_fixture_gate_test PRIVATE gufo_core)
+  add_test(NAME iq_fixture_gate_test
+    COMMAND iq_fixture_gate_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/stories260K.IQ1_S.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/stories260K.IQ1_M.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/stories260K.IQ2_XXS.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/stories260K.IQ2_XS.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/stories260K.IQ2_S.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/stories260K.IQ3_XXS.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/stories260K.IQ3_S.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/stories260K.IQ4_NL.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/stories260K.IQ4_XS.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/synth512.IQ1_S.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/synth512.IQ1_M.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/synth512.IQ2_XXS.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/synth512.IQ2_XS.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/synth512.IQ2_S.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/synth512.IQ3_XXS.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/synth512.IQ3_S.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/synth512.IQ4_NL.gguf
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/iq/synth512.IQ4_XS.gguf)
+  set_tests_properties(iq_fixture_gate_test PROPERTIES LABELS "cpu;quality;quant;iq-fixtures")
+
   add_test(NAME eval_http_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_eval_http.py

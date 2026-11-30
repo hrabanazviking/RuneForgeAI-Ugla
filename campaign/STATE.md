@@ -328,3 +328,22 @@ and the discipline below. Full operator documentation:
 - Banked to fork yrsa/our-gufo with explicit refspec,
   ls-remote verified. NOT deployed: gufo-resident.service
   not restarted.
+
+## Vision campaign core fix (2026-11-29)
+
+- e5fcda1d (this branch): serve llm request-body default raised
+  8 -> 32 MiB so chat image inputs can reach the core's own 20 MiB
+  encoded-image budget (mirrors the serve image raise), and the
+  Rust http_server drains a bounded remainder before returning a
+  head rejection, so oversized requests get a delivered 413
+  instead of a TCP reset for write-then-read clients. Found by the
+  Gufo vision campaign's 12-case door matrix on purpleraider;
+  graduated-size proof: 15.2 MB image reset -> 200, 21.1 MB image
+  -> the image layer's 400, 33.7 MB body -> 413 delivered.
+  Campaign record: gemma4-gufo-extension
+  docs/models/gemma-4-26b-a4b/VISION-CAMPAIGN.md.
+- FINDING: this core's Extension API is 0.3.56; the gemma4
+  extension declares 0.2.14 and cannot configure against HEAD.
+  The resident build (bd5abea) predates the bump. An extension
+  API port is a named future slice, not part of the vision
+  campaign. NOT deployed: gufo-resident.service not restarted.

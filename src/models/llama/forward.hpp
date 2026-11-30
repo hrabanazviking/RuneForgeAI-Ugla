@@ -22,8 +22,10 @@ namespace gufo::models::llama {
 ///
 /// Stack facts (all from LlamaConfig, i.e. from the file -- rule L-4):
 /// RMS norms (file epsilon), plain-width non-gated attention with GQA
-/// head mapping, NeoX (split-half) RoPE with the file's theta and
-/// rotary_dim, SwiGLU FFN, tied-or-own output head through the same
+/// head mapping, interleaved-pairing RoPE with the file's theta and
+/// rotary_dim (pairing proven against the CPU oracle in the F3 gate
+/// bisect -- see forward.cpp; the split-half form mismatches this
+/// family's GGUF Q/K layout), SwiGLU FFN, tied-or-own output head through the same
 /// route table as every projection (the Q5_K embedding path for both
 /// pinned SmolLM2 files -- rule L-5 end-to-end).
 ///

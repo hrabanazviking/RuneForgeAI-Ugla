@@ -9,14 +9,16 @@
 
 namespace gufo::models::llama {
 
-/// F1 BOUNDARY -- named, visible, never a silent no-op.
+/// DRIVER BOUNDARY -- named, visible, never a silent no-op.
 ///
-/// The llama family skeleton (slice F1) implements the probe and the
-/// config extraction only. Weights binding is slice F2 and the forward
-/// is slice F3; until they land, every driver the claim path can reach
-/// past the probe stops here with this refusal, in the same shape the
-/// qwen provider used before its dense path existed (claim succeeds,
-/// run refuses by name).
+/// F1 landed the probe + config, F2 the weights binding, F3 the CPU
+/// route table and the dense forward (prefill/decode/continuation).
+/// What still stops here is the TEXT driver: it needs the file's
+/// gpt2 BPE tokenizer (pre=smollm), whose parity in Gufo's tokenizer
+/// layer is unproven (F1 record, open risk). Until a tokenizer parity
+/// corpus passes, every driver the claim path can reach stops here
+/// with this refusal, in the same shape the qwen provider used before
+/// its dense path existed (claim succeeds, run refuses by name).
 int RunLlamaNotYetImplemented(const ext::TextPromptOptions&,
                               const core::GgufReader& reader,
                               std::chrono::steady_clock::time_point) {
@@ -34,9 +36,13 @@ int RunLlamaNotYetImplemented(const ext::TextPromptOptions&,
   std::cerr << "llama: weights binding landed (F2: "
             << weights->report.bound_tensors << "/"
             << weights->report.total_tensors
-            << " tensors bound and reconciled); the forward is not "
-               "yet implemented (F3) -- no llama decode route exists "
-               "yet, so nothing was generated.\n";
+            << " tensors bound and reconciled); the CPU forward landed "
+               "in F3 (route table + prefill/decode/continuation, see "
+               "forward.cpp), but the prompt driver still refuses by "
+               "name: the file's gpt2 BPE tokenizer (pre=smollm) has no "
+               "proven parity corpus in Gufo yet, and an unproven "
+               "tokenizer would silently grade the wrong input. "
+               "Nothing was generated.\n";
   return 1;
 }
 

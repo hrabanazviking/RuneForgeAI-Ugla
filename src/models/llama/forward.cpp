@@ -26,22 +26,30 @@ void RmsNorm(std::span<const float> x, const LlamaTensorRef& w, float eps,
 
 // NeoX (split-half) RoPE: pairs (i, i + rotary_dim/2), frequencies from
 // the file's theta. Applied in place to the first rotary_dim lanes.
-void ApplyRopeNeoX(std::span<float> vec, std::uint32_t head_dim,
-                   std::uint32_t rotary_dim, std::uint32_t pos, float theta) {
+void ApplyRope(std::span<float> vec, std::uint32_t rotary_dim, std::uint32_t pos,
+               float theta) {
+  // Pairing: INTERLEAVED (adjacent pairs (2i, 2i+1)), frequencies
+  // theta^(-2i/rotary_dim) per pair i -- proven against the llama.cpp
+  // CPU oracle on the pinned SmolLM2 file in the F3 gate bisect: with
+  // split-half (NeoX) pairing the step-0 top-5 runner-ups were
+  // entirely different tokens; with interleaved pairing they match
+  // the oracle to ~0.01 nats (933 at -2.438 vs oracle -2.449, 637 and
+  // 24770 in place). The GGUF Q/K layout for this family is the
+  // classic interleaved form; the dossier's NeoX note described
+  // Aesir's engine-side convention, not this file's tensor layout.
+  // The gate record (F3_RECORD.md) carries the full bisect table.
   const std::uint32_t half = rotary_dim / 2;
   for (std::uint32_t i = 0; i < half; ++i) {
-    const double freq = std::pow(
-        static_cast<double>(theta),
-        -2.0 * static_cast<double>(i) / static_cast<double>(rotary_dim));
+    const double freq = std::pow(static_cast<double>(theta),
+                                 -2.0 * static_cast<double>(i) / static_cast<double>(rotary_dim));
     const double ang = static_cast<double>(pos) * freq;
     const float c = static_cast<float>(std::cos(ang));
-    const float s = static_cast<float>(std::sin(ang));
-    const float x0 = vec[i];
-    const float x1 = vec[i + half];
-    vec[i] = x0 * c - x1 * s;
-    vec[i + half] = x1 * c + x0 * s;
+    const float sn = static_cast<float>(std::sin(ang));
+    const float x0 = vec[2 * i];
+    const float x1 = vec[2 * i + 1];
+    vec[2 * i] = x0 * c - x1 * sn;
+    vec[2 * i + 1] = x1 * c + x0 * sn;
   }
-  (void)head_dim;
 }
 
 float Silu(float v) {
@@ -147,16 +155,14 @@ bool LlamaForward::RunToken(std::uint32_t token, std::uint32_t pos,
       return false;
     }
     for (std::uint32_t h = 0; h < cfg.num_attention_heads; ++h) {
-      ApplyRopeNeoX(
-          std::span<float>(q_).subspan(
-              static_cast<std::size_t>(h) * cfg.head_dim, cfg.head_dim),
-          cfg.head_dim, cfg.rotary_dim, pos, cfg.rope_theta);
+      ApplyRope(std::span<float>(q_).subspan(
+                    static_cast<std::size_t>(h) * cfg.head_dim, cfg.head_dim),
+                cfg.rotary_dim, pos, cfg.rope_theta);
     }
     for (std::uint32_t h = 0; h < cfg.num_key_value_heads; ++h) {
-      ApplyRopeNeoX(
-          std::span<float>(k_).subspan(
-              static_cast<std::size_t>(h) * cfg.head_dim, cfg.head_dim),
-          cfg.head_dim, cfg.rotary_dim, pos, cfg.rope_theta);
+      ApplyRope(std::span<float>(k_).subspan(
+                    static_cast<std::size_t>(h) * cfg.head_dim, cfg.head_dim),
+                cfg.rotary_dim, pos, cfg.rope_theta);
     }
     // Store K (post-RoPE) / V at [layer][kv_head][pos].
     for (std::uint32_t h = 0; h < cfg.num_key_value_heads; ++h) {

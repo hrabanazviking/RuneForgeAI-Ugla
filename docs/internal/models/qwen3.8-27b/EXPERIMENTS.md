@@ -157,3 +157,37 @@ is limited.
 
 Published workload numbers live only in [benchmarks](BENCHMARKS.md); source and
 model qualification live in [quality](QUALITY.md).
+
+## 2026-11-30 — Qwen probe widening: dense Qwen3 Zen-4B shape admitted (T1 serving-grade follow-up)
+
+By Volmarr's decision (2026-11-30), `ProbeQwenGguf`
+(`src/models/qwen/probe.cpp`) now also admits arch `qwen3` if and only if
+`qwen3.embedding_length == 2560` and `qwen3.block_count == 36` — the exact
+shape of the pinned Zen-4B artifacts (mradermacher zen-4b-i1-GGUF @
+f8075c89; IQ2_XS / IQ2_S / IQ2_M / IQ3_XXS, all four headers verified
+identical in shape: hidden 2560, 36 layers, 32 heads / 8 KV, head_dim 128,
+FFN 9728, context 32768). All pre-existing admissions (qwen/qwen2/qwen35/
+qwen38 at embedding 5120) and rejections (deepseek4, qwen4exp, every other
+qwen3 shape) are unchanged. New synthetic-header test `qwen_probe_test`
+(tests/models/qwen/probe_test.cpp) pins the admission/refusal matrix and
+the ExtractQwenConfig result for the shape (36 layers, hidden 2560); all
+four real pinned artifacts are admitted by the probe (env-gated check).
+
+Claim-path gate audit (every other 5120 check on the qwen claim path):
+`drivers.cpp:214` and `runner.cpp:1386` gate only vision-encoder
+attachment (text-only serving proceeds with no vision encoder) — left;
+`hip/batched_decode.cpp:64,114` and `hip/prefill_chunk.cpp:21` are
+shape specializations with generic fallbacks — left;
+`families/qwen/text/chat_template.cpp:90` identifies the Qwen3.8 artifact
+for template selection, not an admission gate — left.
+
+Structural blocker recorded for the serving grade (not fixed here):
+`QwenModelWeights::LoadFromGguf` (src/models/qwen/weights.cpp) requires
+the hybrid pattern — layer kind from `attn_q` presence must match
+`(i + 1) % full_attention_interval == 0` with interval defaulting to 4,
+and full-attention `attn_q` must hold `2 * attention_size * hidden`
+elements (gated attention). The dense Zen-4B has `attn_q` in all 36
+layers at `attention_size * hidden` (4096 x 2560) and no SSM tensors, so
+weight binding refuses it at blk.0 ("expected Gated DeltaNet"). Serving
+this shape needs a dense-transformer layer path in the loader/forward
+stack; that is a separate slice.

@@ -13,6 +13,17 @@ bool ProbeQwenGguf(const core::GgufReader& reader) {
   if (architecture == "deepseek4" || architecture == "qwen4exp") {
     return false;
   }
+  // Admitted 2026-11-30 by Volmarr's decision to widen this probe: the
+  // dense Qwen3 shape of the pinned Zen-4B artifacts (mradermacher
+  // zen-4b-i1-GGUF) -- arch "qwen3" with embedding_length 2560 and
+  // block_count 36, exactly. Any other qwen3 shape is still refused.
+  if (architecture == "qwen3") {
+    const auto embedding_length =
+        reader.GetMetadataUint64("qwen3.embedding_length").value_or(0);
+    const auto block_count =
+        reader.GetMetadataUint64("qwen3.block_count").value_or(0);
+    return embedding_length == 2560 && block_count == 36;
+  }
   if (architecture != "qwen" && architecture != "qwen2" &&
       architecture != "qwen35" && architecture != "qwen38") {
     return false;

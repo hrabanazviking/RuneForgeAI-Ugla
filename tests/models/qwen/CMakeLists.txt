@@ -138,6 +138,28 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_q4kxl_quant_ops_test
     tests/models/qwen/hip/quant/q4kxl_quant_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;quant;gemv;gemm;k-quant;iquant;opt-q4kxl")
+  # t1-iq (transplant T1a): IQ2_XS / IQ2_S / IQ3_XXS decoder parity on
+  # real blocks from the pinned GGUF artifacts. A .hip TU (it defines its
+  # own dequant kernel), registered like the U1 audit harness. Skips (77)
+  # when the pinned inputs are absent.
+  add_executable(qwen_iq_lowbit_quant_ops_test
+    ${PROJECT_SOURCE_DIR}/tests/models/qwen/hip/quant/iq_lowbit_quant_ops_test.hip)
+  set_source_files_properties(
+    ${PROJECT_SOURCE_DIR}/tests/models/qwen/hip/quant/iq_lowbit_quant_ops_test.hip
+    PROPERTIES LANGUAGE HIP)
+  set_target_properties(qwen_iq_lowbit_quant_ops_test PROPERTIES
+    HIP_STANDARD 20 HIP_STANDARD_REQUIRED ON)
+  target_compile_definitions(qwen_iq_lowbit_quant_ops_test PRIVATE
+    ENGINE_ENABLE_HIP=1)
+  target_link_libraries(qwen_iq_lowbit_quant_ops_test PRIVATE
+    gufo_core ${GUFO_QWEN_LIBRARIES} gufo_qwen_kernels gufo_qwen_vision
+    hip::host roc::hipblas roc::rocblas)
+  add_test(NAME qwen_iq_lowbit_quant_ops_test
+    COMMAND qwen_iq_lowbit_quant_ops_test)
+  set_tests_properties(qwen_iq_lowbit_quant_ops_test PROPERTIES
+    LABELS "hip;gpu;kernels;qwen;quant;gemv;iquant;t1-iq"
+    SKIP_RETURN_CODE 77)
+
   add_qwen_hip_test(qwen_kquant_gemv_ops_test
     tests/models/qwen/hip/quant/kquant_gemv_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;quant;gemv;k-quant")

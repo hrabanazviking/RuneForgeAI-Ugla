@@ -178,3 +178,15 @@ HEAD today (pre-existing; the resident predates the bump). The proof
 build therefore uses the extension's pinned core 4938016 with the same
 two fixes ported; porting the extension to API 0.3.x is an open item
 for its own slice.
+
+**2026-11-29 — Phase 3, optimize (measured, no code needed).** Cold
+first view of the test screen: TTFT 448 ms @280 tokens, 776 ms @560,
+1,859 ms @1120 (prefill 434/755/1,824 ms). Identical repeat:
+**cache hit, TTFT 14–39 ms, prefill 0** at every budget — the
+component cache already delivers the dramatic repeat-view win the
+phase targeted, and decode holds 40.0–40.6 tok/s throughout. A fresh
+question about the same image in a new conversation re-encodes
+(~0.4 s @280): whole-prefix checkpoint identity does not reuse the
+image span across questions — recorded as a named future slice, not
+built here; 0.4 s is well inside audit-loop tolerance. Full numbers:
+`artifacts/vision-measurements.json`.

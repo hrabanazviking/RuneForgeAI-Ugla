@@ -367,8 +367,7 @@ int main() {
       TestElementParity("Q2_K real", q2k);
       TestDecodeGemv("Q2_K real", q2k);
     } else {
-      std::printf("[skip] Q2_K real: only %zu blocks in Zen artifact
-",
+      std::printf("[skip] Q2_K real: only %zu blocks in Zen artifact\n",
                   q2k.blocks());
     }
   }

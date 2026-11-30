@@ -99,6 +99,14 @@ if (ENGINE_ENABLE_HIP)
     tests/models/qwen/hip/text_hidden_states_test.cpp
     "hip;gpu;qwen;external-model")
 
+  add_qwen_hip_test(qwen_dense_layer_bisect_test
+    tests/models/qwen/hip/dense_layer_bisect_test.cpp
+    "hip;gpu;qwen;dense;external-model")
+
+  add_qwen_hip_test(qwen_dense_policy_ab_test
+    tests/models/qwen/hip/dense_policy_ab_test.cpp
+    "hip;gpu;qwen;dense;external-model")
+
   add_qwen_hip_test(qwen_gpu_ops_test
     tests/models/qwen/hip/basic/blas_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;basic;blas")

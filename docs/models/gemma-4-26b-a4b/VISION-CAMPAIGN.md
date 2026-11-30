@@ -156,3 +156,25 @@ description was correct in every particular — title, both fields and
 values, the checked box, both buttons, the partially visible Export
 button, the footer. **The heretic + base sidecar pairing is proven by a
 real run.** Record: `artifacts/vision-first-light.json`.
+
+**2026-11-29 — Phase 2, the door robust (12/12).** A 12-case matrix
+(JPEG/WebP/PNG data URIs, malformed base64, non-image bytes, declared
+type enforcement, pixel and byte budgets, multiple images, image in a
+later turn, remote-URL and empty-URL refusal, text-only health after
+abuse) found one real defect class: requests over the 8 MiB HTTP body
+default were refused *unreachably* — the 413 existed (curl received
+it) but a write-then-read client (urllib/httpx shape) got a connection
+reset, and legitimate screenshots above ~6 MB could never reach the
+image layer's own 20 MiB budget at all. **Fixed and banked on the fork
+core** (`yrsa/our-gufo` e5fcda1d): `serve llm` default body cap raised
+8 → 32 MiB (mirroring `serve image`), and the HTTP layer drains a
+bounded remainder before returning a head rejection so the 4xx is
+delivered. Graduated proof after the fix: 15.2 MB image → 200;
+21.1 MB image → the image layer's own 400; 33.7 MB body → 413 received
+by the Python client. Record: `artifacts/vision-door-matrix.json`.
+*Finding:* the fork core HEAD is Extension API 0.3.56 while this
+extension declares 0.2.14, so the extension cannot build against fork
+HEAD today (pre-existing; the resident predates the bump). The proof
+build therefore uses the extension's pinned core 4938016 with the same
+two fixes ported; porting the extension to API 0.3.x is an open item
+for its own slice.

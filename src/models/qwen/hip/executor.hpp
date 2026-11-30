@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 #include "src/families/qwen/hip_common/continuation_hooks.hpp"
@@ -352,6 +353,33 @@ public:
   void* d_scratch_bf16{nullptr};
   float* d_split_k_attention{nullptr};
   hip_bfloat16* d_weights_bf16{nullptr};
+  // sr2-bf16-prefill-cache: session-lifetime cache of BF16 expansions of
+  // quantized weights, keyed by the source tensor's device pointer. The
+  // prefill dequant-to-BF16 fallback (prefill_chunk.cpp) otherwise
+  // re-expands every such tensor on every prompt chunk. An expansion is a
+  // pure function of the immutable source bytes, so a cached entry is
+  // bit-identical to a fresh dequant and the GEMM result cannot change.
+  // Entries live until the arena is destroyed (the model session ends);
+  // admission stops at bf16_weight_cache_budget_bytes and over-budget
+  // tensors keep using the d_weights_bf16 scratch above.
+  struct Bf16WeightCacheEntry {
+    hip_bfloat16* data{nullptr};
+    std::size_t elements{0};
+    core::GgmlType type{core::GgmlType::kF32};
+  };
+  std::unordered_map<const void*, Bf16WeightCacheEntry> bf16_weight_cache;
+  std::size_t bf16_weight_cache_bytes{0};
+  std::size_t bf16_weight_cache_budget_bytes{0};
+  bool bf16_weight_cache_disabled{false};
+  // Returns the BF16 expansion slot for (source, type, elements): an
+  // already-filled entry (*filled=true), or a fresh allocation the caller
+  // must fill with exactly one dequant launch (*filled=false). Returns
+  // nullptr -- caller falls back to the d_weights_bf16 scratch -- when
+  // caching is disabled, the budget cannot admit the tensor, the same
+  // pointer is bound to a different shape, or allocation fails.
+  hip_bfloat16* Bf16WeightCacheAcquire(const void* source,
+                                       core::GgmlType type,
+                                       std::size_t elements, bool* filled);
   void* d_scratch_q8_act{nullptr};
 
   [[nodiscard]] std::uint32_t GetMaxBatch() const noexcept {

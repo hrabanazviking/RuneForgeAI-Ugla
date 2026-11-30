@@ -471,3 +471,57 @@ path. Standing guidance from this campaign: on the resident workload,
 f16 KV is the fast setting at every measured depth; q8_0 KV buys
 memory only, at ~17–18% decode cost. Raw logs:
 `~/gufo-speed-bench/s3-*.log` on purpleraider.
+
+## Speed campaign Wave 2 — MTP speculative decoding (2026-11-30)
+
+The parked lever, unparked by the Jarl's word (2026-11-30 ~07:16 EST:
+fetch of the Unsloth drafter authorized). No code changed in this
+wave: the engine's MTP path already existed; what was missing was the
+artifact. Drafter pin (recorded before first use): repo
+`unsloth/gemma-4-26B-A4B-it-GGUF` @ `c099eb48e663fd284577b04978a94ffccb261841`,
+file `mtp-gemma-4-26B-A4B-it.gguf` (the Q8_0 `gemma4-assistant`;
+byte-identical to `MTP/mtp-gemma-4-26B-A4B-it-Q8_0.gguf`),
+461,766,816 B, sha256
+`6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b`
+— verified on disk after download. Staged in `~/models/gufo-speed/`
+(deliberately NOT beside the resident model). The resident is a
+heretic fine-tune of this base; per this repo's own model README,
+fine-tunes draft with the base model's drafter at an acceptance that
+depends on how far they moved. Target: resident heretic Q8_0.
+Binary: campaign build (core 4938016 + this extension @ 67260bf),
+side instances only; the resident was never touched. Warm,
+greedy, same-chain before/after throughout; raw logs
+`~/gufo-speed-bench/w2-*.log` on purpleraider.
+
+Bench (pp2048 / tg128 @ d0, r=3): pp unchanged in every mode
+(2960–2974). tg128: AR 42.35 ± 0.02 → lookup 62.16 ± 0.09 →
+**MTP 94.67 ± 0.51 (2.24× AR, 1.52× lookup)**. Draft-cap sweep on
+bench text: cap 3 → 95.55, cap 7 → 94.67, cap 15 → 95.26 — the cap
+is not the controlling knob here; the calibrated draft policy is.
+Verbose counters (d0, r=1): 35 cycles, MTP drafted 108 / accepted
+91 (84%), lookup composed in-cycle 50/50.
+
+Prompt rows (256 tok, t=0, seed 42) — the honest spread:
+
+| Prompt | AR | lookup | MTP | MTP ×AR | MTP acceptance |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JSON crew array | 41.65 | 48.90 | **88.87** | 2.13× | 198/291 = 68.0% |
+| Prose story | 41.82 | 41.85 | **56.77** | 1.36× | 135/257 = 52.5% |
+| Python code | 41.70 | 41.56 | **103.28** | 2.48× | 212/274 = 77.4% |
+
+Depth spot check (tg128 @ d8192): AR 40.26 ± 0.02 → MTP
+184.70 ± 5.87 — a bench-prefix artifact, recorded with its
+counters, NOT a workload claim: the d8192 bench prefix is a
+deterministic repeated sequence the generation continues verbatim
+(verbose r=1: 10 cycles, drafted 117/117, lookup 99/99). Real
+workloads sit in the prompt-row spread above.
+
+Fidelity gate: greedy generation byte-identical across AR /
+lookup / MTP on all three prompts (md5-matched generation
+sections); `ctest -R gemma4` 22/22 (15 passed, 7 skipped),
+257 s. Speculative verification is exact, as designed.
+
+Standing caveat: this wires MTP in bench/prompt side instances.
+The resident still decodes pure AR — serve-path wiring of the
+speculative modes travels with the extension's API 0.3.x port
+(core TextSpeculativeBackend), the campaign's first remaining road.

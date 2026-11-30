@@ -212,3 +212,19 @@ by the window's right edge. The clipped label itself was transcribed
 as its visible fragment ("Export li... [cut off]" at 1120), never
 invented whole. Walls 14.6/16.2/17.1 s for the full audit answers.
 Verbatim record: `artifacts/vision-acceptance-proof.md`.
+
+**2026-11-29 — NPU road (placement study, complete).** Inventory:
+/dev/accel0 + amdxdna live, xrt-smi present; the house road is
+`gufo/ext/experimental/npu.hpp` (IRON designs via XRT; xclbin +
+instruction streams) with `src/core/npu` GEMM designs and per-model
+NPU towers for embedding_gemma2 / qwen3_asr / qwen3_tts —
+embedding_gemma2 already runs a **vision tower** on the NPU
+(BfpGemm matmuls + attention scores; norms/RoPE/softmax/pooling
+host-side). No ONNX/VitisAI on the box; the gemma4 extension has no
+NPU hooks. The Gemma4 port mirrors that VisionTower on BfpGemm and
+is a campaign slice of its own (weight arena, attention scratch,
+parity harness); it was not attempted inside this campaign's timebox,
+per the added order's terms. Decisive context: the GPU encoder is
+434 ms of prefill inside a 14.6 s audit answer — the wall is decode,
+which stays on the GPU by the Jarl's principle. Default placement:
+GPU, proven. Full study: `artifacts/vision-npu-study.json`.

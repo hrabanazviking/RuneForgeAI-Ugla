@@ -285,18 +285,11 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
                                  batch_size * attention_size * sizeof(float),
                                  hipMemcpyDeviceToDevice, arena.stream));
       } else {
-              if (dense) {
-        // No gate half to de-interleave: the projection rows already are
-        // plain [batch, attention_size] queries.
-        HIP_CHECK(hipMemcpyAsync(scratch.attention.q.data(),
-                                 scratch.ssm.qkv.data(),
-                                 batch_size * attention_size * sizeof(float),
-                                 hipMemcpyDeviceToDevice, arena_.stream));
-      } else {
-              LaunchBatchedUnpackQG(scratch.ssm.qkv.data(), scratch.attention.q.data(),
-                                            scratch.ssm.gate.data(), batch_size,
-                                            config.num_attention_heads, config.head_dim,
-                                            arena.stream);
+        LaunchBatchedUnpackQG(scratch.ssm.qkv.data(),
+                              scratch.attention.q.data(),
+                              scratch.ssm.gate.data(), batch_size,
+                              config.num_attention_heads, config.head_dim,
+                              arena.stream);
       }
 
       if (!layer.attn_q_norm.empty()) {
@@ -605,7 +598,6 @@ QwenGpuExecutor::ForwardVerificationBatch(
       weights_.token_embd.data, weights_.token_embd.type,
       scratch.decode.prompt_tokens.data(), scratch.decode.hidden.data(),
       batch_size, hidden_size, arena_.stream);
-      }
   for (std::size_t index = 0; index < items.size(); ++index) {
     items[index].executor->vision_input_.Inject(
         scratch.decode.hidden.data() + offsets[index] * hidden_size,
@@ -639,10 +631,20 @@ QwenGpuExecutor::ForwardVerificationBatch(
       LaunchProjection(layer.attn_v, scratch.decode.normed.data(),
                        scratch.attention.v.data(), batch_size, kv_size,
                        hidden_size, arena_.stream);
-      LaunchBatchedUnpackQG(scratch.ssm.qkv.data(), scratch.attention.q.data(),
-                            scratch.ssm.gate.data(), batch_size,
-                            config.num_attention_heads, config.head_dim,
-                            arena_.stream);
+      if (dense) {
+        // No gate half to de-interleave: the projection rows already are
+        // plain [batch, attention_size] queries.
+        HIP_CHECK(hipMemcpyAsync(scratch.attention.q.data(),
+                                 scratch.ssm.qkv.data(),
+                                 batch_size * attention_size * sizeof(float),
+                                 hipMemcpyDeviceToDevice, arena_.stream));
+      } else {
+        LaunchBatchedUnpackQG(scratch.ssm.qkv.data(),
+                              scratch.attention.q.data(),
+                              scratch.ssm.gate.data(), batch_size,
+                              config.num_attention_heads, config.head_dim,
+                              arena_.stream);
+      }
 
       const std::uint32_t attention_layer =
           layer_index / config.full_attention_interval;

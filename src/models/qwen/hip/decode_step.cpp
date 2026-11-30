@@ -98,18 +98,20 @@ void ExecuteDecodeStep(QwenGpuArena& arena,
       const std::size_t total_k = arena.GetAttentionKvPlaneElements();
       const std::uint32_t attn_layer_idx = l / config.full_attention_interval;
 
-      // Dense layers write the plain query projection straight into the
-      // attention query buffer; hybrid layers stage it in the shared QKV
-      // scratch and de-interleave the gate half below.
-      float* const q_out = dense ? attention_scratch.q.data()
-                                 : ssm_scratch.qkv.data();
       LaunchFusedQKVProjections(
           layer.attn_q.data, layer.attn_q.type, layer.attn_k.data,
           layer.attn_k.type, layer.attn_v.data, layer.attn_v.type,
-          decode_scratch.normed.data(), q_out,
+          decode_scratch.normed.data(), ssm_scratch.qkv.data(),
           attention_scratch.k.data(), attention_scratch.v.data(),
           q_projection_size, kv_size, hidden_size, arena.stream);
-      if (!dense) {
+      if (dense) {
+        // No gate half to de-interleave: the staged rows already are the
+        // plain query projection.
+        HIP_CHECK(hipMemcpyAsync(attention_scratch.q.data(),
+                                 ssm_scratch.qkv.data(),
+                                 attention_size * sizeof(float),
+                                 hipMemcpyDeviceToDevice, arena.stream));
+      } else {
         // De-interleave Q and Gate from attn_q projection
         LaunchUnpackQG(ssm_scratch.qkv.data(), attention_scratch.q.data(),
                        ssm_scratch.gate.data(), config.num_attention_heads,

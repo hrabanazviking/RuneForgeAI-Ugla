@@ -89,25 +89,32 @@ struct QwenGemmFormatCapabilities {
               .hip_prefill_direct = true};
     // t1-iq (transplant T1a): IQ2_XS, IQ2_S and IQ3_XXS have in-kernel
     // DecodeQuantSub16 decoders, proven against the CPU DequantizeRow
-    // oracle on real blocks (qwen_iq_lowbit_quant_ops_test). Admission is
-    // decode-only: the HIP decode GEMV (and MTP, which resolves through
-    // the same hip_decode_direct flag and kernels) serves them directly.
+    // oracle on real blocks (qwen_iq_lowbit_quant_ops_test). The HIP
+    // decode GEMV (and MTP, which resolves through the same
+    // hip_decode_direct flag and kernels) serves them directly.
+    // t1-dense: prefill is admitted through the dequantize-to-BF16
+    // fallback (LaunchDequantizeToBf16's generic Sub16 kernel + the BF16
+    // hipBLAS GEMM in the prefill chunk), NOT through the WMMA GEMM --
+    // IsNativeWmmaQuant is unchanged and does not instantiate them, and
+    // the prefill chunk routes these types to the fallback explicitly.
     // CPU stays non-direct because quant::Dot (ggml_gemm.cpp) has no
-    // dispatch for these types, and prefill stays non-direct because the
-    // prefill WMMA GEMM does not instantiate them (IsNativeWmmaQuant is
-    // unchanged; wave64 gating untouched). Both keep the rejection below.
+    // dispatch for these types.
+    // t1-dense: Q2_K joins this group with its own DecodeQuantSub16
+    // decoder (parity-proven against DequantizeQ2_K in the same test);
+    // it appears on ffn_down tensors of the pinned IQ2_XS artifact.
     case core::GgmlType::kIQ2_XS:
     case core::GgmlType::kIQ2_S:
     case core::GgmlType::kIQ3_XXS:
+    case core::GgmlType::kQ2_K:
       return {.quantized = true,
               .block_elements = ::gufo::quant::QuantizedBlockElements(type),
-              .hip_decode_direct = true};
+              .hip_decode_direct = true,
+              .hip_prefill_direct = true};
     case core::GgmlType::kQ4_0:
     case core::GgmlType::kQ4_1:
     case core::GgmlType::kQ5_0:
     case core::GgmlType::kQ5_1:
     case core::GgmlType::kQ8_1:
-    case core::GgmlType::kQ2_K:
     case core::GgmlType::kIQ2_XXS:
     case core::GgmlType::kIQ1_S:
     case core::GgmlType::kIQ1_M:

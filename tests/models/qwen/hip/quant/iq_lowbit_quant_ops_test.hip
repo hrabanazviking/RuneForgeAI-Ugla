@@ -353,6 +353,28 @@ int main() {
   TestDecodeGemv("IQ2_S real", s_all);
   TestDecodeGemv("IQ3_XXS real", xxs);
 
+  // t1-dense: Q2_K parity for the new DecodeQuantSub16 case. Real blocks
+  // come from the pinned Zen IQ2_XS artifact's ffn_down tensors; that
+  // input is optional here (its absence skips only this section), the
+  // PRNG supplement always runs.
+  const std::string zen_dir =
+      EnvOr("GUFO_T1_DENSE_ZEN_DIR", "/home/volmarr/src/gufo-fixtures-models/zen");
+  if (auto r_zen = open(zen_dir + "/zen-4b.i1-IQ2_XS.gguf")) {
+    PrintCensus("Zen-4B i1-IQ2_XS (dense fixtures)", *r_zen);
+    BlockSample q2k =
+        CollectBlocks(*r_zen, GgmlType::kQ2_K, 256, 4, "zen-iq2_xs");
+    if (q2k.blocks() >= 64) {
+      TestElementParity("Q2_K real", q2k);
+      TestDecodeGemv("Q2_K real", q2k);
+    } else {
+      std::printf("[skip] Q2_K real: only %zu blocks in Zen artifact
+",
+                  q2k.blocks());
+    }
+  }
+  TestElementParity("Q2_K prng",
+                    MakePrngSample(GgmlType::kQ2_K, 256, 0x5EED0004U));
+
   TestElementParity("IQ2_XS prng",
                     MakePrngSample(GgmlType::kIQ2_XS, 256, 0x5EED0001U));
   TestElementParity("IQ2_S prng",

@@ -181,6 +181,21 @@ struct IQ3XXSBlock {
 };
 static_assert(sizeof(IQ3XXSBlock) == 98, "block_iq3_xxs must be 98 bytes");
 
+// t1-dense: block_q2_K layout ({uint8 scales[16]; uint8 qs[64]; half d;
+// half dmin;}, 84 bytes, QK=256). Scales pack a 4-bit scale (low nibble)
+// and a 4-bit minimum (high nibble) per 32-element group; qs packs four
+// 2-bit values per byte. Present on a few ffn_down tensors of the pinned
+// IQ2_XS dense artifact.
+constexpr std::size_t kQ2KBlockSize = 256;
+
+struct Q2KBlock {
+  std::uint8_t scales[16];
+  std::uint8_t qs[64];
+  __half d;
+  __half dmin;
+};
+static_assert(sizeof(Q2KBlock) == 84, "block_q2_K must be 84 bytes");
+
 // Non-linear 4-bit codebook shared by IQ4_NL and IQ4_XS. Mirrors
 // quant::kValuesIq4Nl (kvalues_iq4nl in ggml-common.h).
 __device__ inline constexpr std::int8_t kDeviceValuesIq4Nl[16] = {
@@ -214,6 +229,8 @@ __device__ inline std::size_t QuantBlockBytes(core::GgmlType t) {
       return sizeof(IQ2SBlock);
     case core::GgmlType::kIQ3_XXS:
       return sizeof(IQ3XXSBlock);
+    case core::GgmlType::kQ2_K:
+      return sizeof(Q2KBlock);
     default:
       return 0;
   }
@@ -245,6 +262,8 @@ __device__ inline std::size_t QuantBlockQK(core::GgmlType t) {
       return kIQ2SBlockSize;
     case core::GgmlType::kIQ3_XXS:
       return kIQ3XXSBlockSize;
+    case core::GgmlType::kQ2_K:
+      return kQ2KBlockSize;
     default:
       return 0;
   }
@@ -1268,6 +1287,28 @@ __device__ inline void DecodeQuantSub16(core::GgmlType type,
       }
       return;
     }
+    case core::GgmlType::kQ2_K: {
+      // t1-dense: mirrors CPU DequantizeQ2_K. One sub16 spans half of a
+      // 32-element group; the group's scale byte index runs sequentially
+      // over (128-half, 32-group, 16-half) in the CPU loop, and the 2-bit
+      // shift grows with the 32-group.
+      const auto& blk = static_cast<const Q2KBlock*>(row)[sub16 / 16];
+      const std::size_t sb = sub16 % 16;
+      const std::size_t half128 = sb / 8;
+      const std::size_t group32 = (sb % 8) / 2;
+      const std::size_t half16 = sb % 2;
+      const std::uint8_t sc =
+          blk.scales[(half128 * 8) + (group32 * 2) + half16];
+      out.scale = __half2float(blk.d) * static_cast<float>(sc & 0x0F);
+      out.offset = __half2float(blk.dmin) * static_cast<float>(sc >> 4);
+      const std::uint8_t* qs = blk.qs + (half128 * 32) + (half16 * 16);
+      const unsigned shift = static_cast<unsigned>(2 * group32);
+#pragma unroll
+      for (int j = 0; j < 16; ++j) {
+        out.q[j] = static_cast<std::int8_t>((qs[j] >> shift) & 3);
+      }
+      return;
+    }
     default:
       break;
   }
@@ -1302,7 +1343,8 @@ __device__ inline bool IsSub16DecodedQuant(core::GgmlType t) noexcept {
          t == core::GgmlType::kQ6_K || t == core::GgmlType::kQ3_K ||
          t == core::GgmlType::kIQ4_NL || t == core::GgmlType::kIQ4_XS ||
          t == core::GgmlType::kIQ3_S || t == core::GgmlType::kIQ2_XS ||
-         t == core::GgmlType::kIQ2_S || t == core::GgmlType::kIQ3_XXS;
+         t == core::GgmlType::kIQ2_S || t == core::GgmlType::kIQ3_XXS ||
+         t == core::GgmlType::kQ2_K;
 }
 
 /// Template argument of QuantWarpSub16Dot meaning "decode the runtime type".

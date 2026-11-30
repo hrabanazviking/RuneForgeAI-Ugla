@@ -103,11 +103,12 @@ void TestFormatCapabilities() {
   // Still unsupported everywhere, so the switch stays honest about its gaps.
   Check(!DescribeQwenGemmFormat(GgmlType::kQ2_K).cpu_direct,
         "HIP Q2_K rejection");
-  // t1-iq (transplant T1a): IQ2_XS / IQ2_S / IQ3_XXS are decode-direct
-  // only. Their DecodeQuantSub16 decoders serve the HIP decode GEMV (and
-  // MTP through the same flag); quant::Dot has no CPU dispatch for them
-  // and the prefill WMMA GEMM does not instantiate them, so both of those
-  // modes must keep rejecting rather than half-admit.
+  // t1-iq (transplant T1a): IQ2_XS / IQ2_S / IQ3_XXS are decode-direct.
+  // Their DecodeQuantSub16 decoders serve the HIP decode GEMV (and MTP
+  // through the same flag); quant::Dot has no CPU dispatch for them.
+  // t1-dense: prefill is admitted through the dequantize-to-BF16 fallback
+  // (the prefill WMMA GEMM still does not instantiate them; the prefill
+  // chunk routes these types to LaunchDequantizeToBf16 + BF16 GEMM).
   for (const auto type : {GgmlType::kIQ2_XS, GgmlType::kIQ2_S,
                           GgmlType::kIQ3_XXS}) {
     Check(DescribeQwenGemmFormat(type).quantized,
@@ -118,8 +119,8 @@ void TestFormatCapabilities() {
           "t1-iq HIP decode support");
     Check(!DescribeQwenGemmFormat(type).cpu_direct,
           "t1-iq CPU stays non-direct (no quant::Dot dispatch)");
-    Check(!DescribeQwenGemmFormat(type).hip_prefill_direct,
-          "t1-iq HIP prefill stays non-direct (no WMMA instantiation)");
+    Check(DescribeQwenGemmFormat(type).hip_prefill_direct,
+          "t1-dense HIP prefill admitted via BF16 dequant fallback");
   }
   Check(!DescribeQwenGemmFormat(GgmlType::kIQ2_XXS).hip_decode_direct,
         "IQ2_XXS stays unadmitted in T1a");
@@ -324,18 +325,27 @@ void TestRejections() {
   Check(Route(GgmlType::kIQ4_NL, 1, 31, QwenGemmMode::kHipDecode) ==
             QwenGemmRoute::kRejected,
         "IQ4_NL K=31 rejection");
+  // t1-dense: Q2_K gained a DecodeQuantSub16 decoder for the dense
+  // artifacts' ffn_down tensors, so decode and prefill (BF16 dequant
+  // fallback) admit it; CPU stays rejected (no Qwen CPU GEMV accessor).
   Check(Route(GgmlType::kQ2_K, 1, 256, QwenGemmMode::kHipDecode) ==
-            QwenGemmRoute::kRejected,
-        "unsupported HIP Q2_K rejection");
-  // t1-iq: unserved modes and misaligned shapes keep rejecting.
+            QwenGemmRoute::kHipQuantDirect,
+        "t1-dense HIP Q2_K decode direct route");
+  Check(Route(GgmlType::kQ2_K, 1, 256, QwenGemmMode::kHipPrefill) ==
+            QwenGemmRoute::kHipPrefillQuantDirect,
+        "t1-dense HIP Q2_K prefill fallback route");
+  Check(Resolution(GgmlType::kQ2_K, 1, 256, QwenGemmMode::kCpu).rejection ==
+            QwenGemmRejection::kUnsupportedFormat,
+        "Q2_K CPU rejection reason");
+  // t1-iq/t1-dense: the CPU mode and misaligned shapes keep rejecting.
   for (const auto type : {GgmlType::kIQ2_XS, GgmlType::kIQ2_S,
                           GgmlType::kIQ3_XXS}) {
     Check(Resolution(type, 1, 256, QwenGemmMode::kCpu).rejection ==
               QwenGemmRejection::kUnsupportedFormat,
           "t1-iq CPU rejection reason");
-    Check(Resolution(type, 1, 256, QwenGemmMode::kHipPrefill).rejection ==
-              QwenGemmRejection::kUnsupportedFormat,
-          "t1-iq prefill rejection reason");
+    Check(Route(type, 1, 256, QwenGemmMode::kHipPrefill) ==
+              QwenGemmRoute::kHipPrefillQuantDirect,
+          "t1-dense prefill fallback route");
     Check(Resolution(type, 1, 255, QwenGemmMode::kHipDecode).rejection ==
               QwenGemmRejection::kMisalignedQuantK,
           "t1-iq K=255 rejection");

@@ -445,6 +445,24 @@ __global__ void DequantizeQ6KToBf16Kernel(const void* __restrict__ w,
   }
 }
 
+// t1-dense: one thread per element dequantize-to-BF16 for any
+// DecodeQuantSub16-backed format (QuantBlockElement decodes a single
+// element from its containing block). Used for IQ2_XS / IQ2_S / IQ3_XXS /
+// Q2_K, which have no WMMA prefill instantiation; correctness over speed --
+// the values match the CPU DequantizeRow oracle element for element.
+__global__ void DequantizeSub16ToBf16Kernel(core::GgmlType type,
+                                            const void* __restrict__ w,
+                                            hip_bfloat16* __restrict__ out,
+                                            std::size_t n_elems) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t stride =
+      static_cast<std::size_t>(gridDim.x) * blockDim.x;
+  for (std::size_t i = idx; i < n_elems; i += stride) {
+    out[i] = hip_bfloat16(QuantBlockElement(type, w, i));
+  }
+}
+
 // opt-c162-q8k-prefill-dequant (extended): type-dispatched entry point that
 // converts a quantized weight region (Q8_0/Q5_K/Q6_K/Q8_K) into a BF16 scratch
 // for the prefill hipblas GEMM path.
@@ -485,6 +503,20 @@ void LaunchDequantizeToBf16(core::GgmlType type, const void* w,
     } else {
       LaunchDequantizeQ8KToBf16(w, out, n_elems, stream);
     }
+    return;
+  }
+  if (type == core::GgmlType::kIQ2_XS || type == core::GgmlType::kIQ2_S ||
+      type == core::GgmlType::kIQ3_XXS || type == core::GgmlType::kQ2_K) {
+    // t1-dense: generic path for the DecodeQuantSub16 formats that have no
+    // hand-rolled kernel above. These formats are block-linear, so the flat
+    // element index addresses the whole region through QuantBlockElement.
+    if (n_elems % 256 != 0) {
+      return;
+    }
+    const std::size_t grid = (n_elems + block_threads - 1U) / block_threads;
+    DequantizeSub16ToBf16Kernel<<<static_cast<unsigned int>(grid),
+                                  block_threads, 0, stream>>>(type, w, out,
+                                                              n_elems);
     return;
   }
   // Unsupported quant type: no-op.

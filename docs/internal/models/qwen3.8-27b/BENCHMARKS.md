@@ -381,3 +381,28 @@ plainly. An earlier same-day bench pass measured tg128 62.19 /
 28.62 / 49.70 for the three rungs, so run-to-run variance on the
 bench path is real, IQ2_S most of all; the table carries the
 bench-d-*.json pass of record.
+
+### Dense shape widening — Qwen3 0.6B / 8B size classes (2026-11-30)
+
+Same gate shape as the T1 dense gate; artifacts pinned from the
+official Qwen HF GGUF repos into `~/src/gufo-widen-models/` (pins +
+censuses in QUALITY.md's widening section); raw outputs in
+`dense-widening-gate/`. Gufo in-process numbers are
+`gufo bench -p 2048 -n 128 -r 3` (warm, f16 KV) on this slice's
+gpu-test build. HTTP rows: side instance on spare port 18499
+(resident untouched, port verified clear after teardown), spot =
+first fixture prompt, 32 tokens. The llama.cpp CPU reference column
+is the T1b Zen column (different model/depth — conditions differ,
+stated not hidden); per-model llama.cpp CPU references for grading
+were generated fresh in the gate (see QUALITY.md).
+
+| Workload | Gufo GPU (this gate) | llama.cpp CPU reference (T1b) |
+| --- | ---: | ---: |
+| Qwen3-0.6B Q8_0 pp2048 (gufo bench) | 1767.28 ± 16.93 tok/s | pp ~3300: 403.8 tok/s |
+| Qwen3-0.6B Q8_0 tg128 (gufo bench) | 140.26 ± 8.97 tok/s | tg128 @ ~3300: 27.2 tok/s |
+| Qwen3-8B Q4_K_M pp2048 (gufo bench) | 491.80 ± 5.72 tok/s | (same reference column) |
+| Qwen3-8B Q4_K_M tg128 (gufo bench) | 29.32 ± 0.09 tok/s | (same reference column) |
+| Zen IQ2_XS pp2048 (regression, gufo bench) | 520.21 ± 3.70 tok/s | (same reference column) |
+| Zen IQ2_XS tg128 (regression, gufo bench) | 49.48 ± 0.26 tok/s | (same reference column) |
+| Qwen3-0.6B HTTP streamed spot (32 tok total) | 0.448 s | — |
+| Qwen3-8B HTTP streamed spot (32 tok total) | 1.106 s | — |

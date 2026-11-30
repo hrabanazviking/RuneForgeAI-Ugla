@@ -2073,6 +2073,29 @@ endfunction()
     add_test(NAME hip_weight_upload_test COMMAND hip_weight_upload_test)
     set_tests_properties(hip_weight_upload_test PROPERTIES LABELS "hip;gpu;gfx1151")
 
+    # U1 audit: vendored MMQ IQ vecdot vs the CPU dequant oracle.
+    # Skips (77) unless pinned GGUF inputs are passed or the
+    # GUFO_U1_*_GGUF environment variables are set.
+    add_executable(mmq_iq_vecdot_audit_test
+      tests/kernels/mmq_iq_vecdot_audit_test.hip
+      tests/kernels/mmq_iq_vecdot_audit_ds.hip)
+    set_source_files_properties(tests/kernels/mmq_iq_vecdot_audit_test.hip
+      tests/kernels/mmq_iq_vecdot_audit_ds.hip
+      PROPERTIES LANGUAGE HIP)
+    set_target_properties(mmq_iq_vecdot_audit_test PROPERTIES
+      HIP_STANDARD 20 HIP_STANDARD_REQUIRED ON)
+    target_compile_definitions(mmq_iq_vecdot_audit_test PRIVATE
+      GGML_HIP_NO_VMM ENGINE_ENABLE_HIP=1)
+    target_compile_options(mmq_iq_vecdot_audit_test PRIVATE
+      $<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}-O3;${GUFO_CLANG_OPTION}-ffast-math;${GUFO_CLANG_OPTION}-fno-finite-math-only;-Wno-unused-value;-Wno-unused-command-line-argument>)
+    target_include_directories(mmq_iq_vecdot_audit_test SYSTEM PRIVATE
+      ${PROJECT_SOURCE_DIR}/src/models/qwen38_flash_next/kernels/rocm/mmq
+      ${PROJECT_SOURCE_DIR}/src/models/deepseek_v4_flash/kernels/rocm/mmq)
+    target_link_libraries(mmq_iq_vecdot_audit_test PRIVATE gufo_core hip::host)
+    add_test(NAME mmq_iq_vecdot_audit_test COMMAND mmq_iq_vecdot_audit_test)
+    set_tests_properties(mmq_iq_vecdot_audit_test PROPERTIES
+      LABELS "gpu;hip;gfx1151;quant;audit" SKIP_RETURN_CODE 77)
+
     add_executable(expert_stream_test tests/core/expert_stream_test.cpp)
     target_link_libraries(expert_stream_test PRIVATE gufo_expert_stream_hip)
     add_test(NAME expert_stream_test COMMAND expert_stream_test)

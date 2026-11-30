@@ -1,0 +1,41 @@
+table iq2xs_grid  FN-vs-core diffs: 0/512
+table iq2xs_grid  DS-vs-core diffs: 0/512
+table iq2xs_grid  FN-vs-DS   diffs: 0/512
+table iq3xxs_grid FN-vs-core diffs: 0/256
+table iq2s_grid   FN-vs-core diffs: 0/1024
+table ksigns      FN-vs-core diffs: 0/128
+table ksigns      DS-vs-core diffs: 0/128
+table ksigns      FN-vs-DS   diffs: 0/128
+== IQ2_XXS: 640 blocks sampled from /home/volmarr/u1-audit-models/iq2_xxs.gguf
+   first sample: tensor=blk.0.attn_k.weight block=0
+FN IQ2_XXS act0              n= 640  max_abs=0.000118856  mean_abs=1.80226e-05  rms=2.41335e-05  max_rel=0.00365  rel>1e-3:4  rel>1e-2:0
+    worst: blk.0.attn_k.weight blk 6144 ref=3.2205335 got=3.2204146
+DS IQ2_XXS act0              n= 640  max_abs=0.000118856  mean_abs=1.80226e-05  rms=2.41335e-05  max_rel=0.00365  rel>1e-3:4  rel>1e-2:0
+    worst: blk.0.attn_k.weight blk 6144 ref=3.2205335 got=3.2204146
+FN IQ2_XXS act1              n= 640  max_abs=0.000845717  mean_abs=7.45677e-05  rms=0.000108487  max_rel=0.01322  rel>1e-3:4  rel>1e-2:1
+    worst: blk.0.attn_k.weight blk 9216 ref=8.8013437 got=8.800498
+DS IQ2_XXS act1              n= 640  max_abs=0.000845717  mean_abs=7.45677e-05  rms=0.000108487  max_rel=0.01322  rel>1e-3:4  rel>1e-2:1
+    worst: blk.0.attn_k.weight blk 9216 ref=8.8013437 got=8.800498
+== IQ2_XS: 640 blocks sampled from /home/volmarr/u1-audit-models/iq2_xs.gguf
+   first sample: tensor=blk.0.attn_k.weight block=0
+FN IQ2_XS act0               n= 640  max_abs=0.000119531  mean_abs=1.97007e-05  rms=2.56485e-05  max_rel=0.008175  rel>1e-3:6  rel>1e-2:0
+    worst: blk.6.attn_q.weight blk 1024 ref=-0.48148071 got=-0.48136118
+DS IQ2_XS act0               n= 640  max_abs=0.000119531  mean_abs=1.97007e-05  rms=2.56485e-05  max_rel=0.008175  rel>1e-3:6  rel>1e-2:0
+    worst: blk.6.attn_q.weight blk 1024 ref=-0.48148071 got=-0.48136118
+FN IQ2_XS act1               n= 640  max_abs=0.000596273  mean_abs=8.06314e-05  rms=0.000108233  max_rel=0.0212  rel>1e-3:10  rel>1e-2:2
+    worst: blk.0.attn_k.weight blk 13721 ref=-14.94988 got=-14.949284
+DS IQ2_XS act1               n= 640  max_abs=0.000596273  mean_abs=8.06314e-05  rms=0.000108233  max_rel=0.0212  rel>1e-3:10  rel>1e-2:2
+    worst: blk.0.attn_k.weight blk 13721 ref=-14.94988 got=-14.949284
+== IQ2_S: 640 blocks sampled from /home/volmarr/u1-audit-models/iq3_xxs.gguf
+   first sample: tensor=blk.0.attn_k.weight block=0
+FN IQ2_S act0                n= 640  max_abs=0.000177325  mean_abs=1.84023e-05  rms=2.56399e-05  max_rel=0.002104  rel>1e-3:2  rel>1e-2:0
+    worst: blk.0.attn_k.weight blk 4505 ref=4.9272694 got=4.9270921
+FN IQ2_S act1                n= 640  max_abs=0.000845764  mean_abs=7.96823e-05  rms=0.00011188  max_rel=0.008544  rel>1e-3:5  rel>1e-2:0
+    worst: blk.0.attn_k.weight blk 15155 ref=30.124297 got=30.123451
+== IQ3_XXS: 640 blocks sampled from /home/volmarr/u1-audit-models/iq3_xxs.gguf
+   first sample: tensor=blk.0.attn_v.weight block=0
+FN IQ3_XXS act0              n= 640  max_abs=2.30427e-05  mean_abs=4.12396e-06  rms=5.62806e-06  max_rel=0.006962  rel>1e-3:3  rel>1e-2:0
+    worst: blk.21.attn_v.weight blk 12902 ref=-2.2426716 got=-2.2426486
+FN IQ3_XXS act1              n= 640  max_abs=0.000131683  mean_abs=1.63801e-05  rms=2.26792e-05  max_rel=0.0009752  rel>1e-3:0  rel>1e-2:0
+    worst: blk.12.attn_v.weight blk 1433 ref=-0.2277047 got=-0.22783639
+U1 audit measurement complete

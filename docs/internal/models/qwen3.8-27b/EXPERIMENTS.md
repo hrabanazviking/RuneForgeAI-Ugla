@@ -191,3 +191,13 @@ layers at `attention_size * hidden` (4096 x 2560) and no SSM tensors, so
 weight binding refuses it at blk.0 ("expected Gated DeltaNet"). Serving
 this shape needs a dense-transformer layer path in the loader/forward
 stack; that is a separate slice.
+
+**Integration addendum (coordinator, 2026-11-30):** the probe branch
+above fast-forwarded into `yrsa/our-gufo` and the refusal was observed
+in the real binary: gpu-test `gufo bench` on all four pinned Zen files
+passes the widened probe and fails at model creation with
+`Unexpected Qwen layer kind at blk.0: expected Gated DeltaNet`
+(identical on IQ2_XS, IQ2_S-named, IQ2_M and IQ3_XXS files). cpu-test
+ctest on the integrated tree: 237/239, both failures pre-existing at
+base 092494b6 (verified by re-running at base). QUALITY.md and
+BENCHMARKS.md T1b entries updated to the observed classification.

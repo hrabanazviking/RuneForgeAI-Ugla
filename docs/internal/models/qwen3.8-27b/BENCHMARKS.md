@@ -299,18 +299,21 @@ the `cost_estimate` event beside actual request timings before using the estimat
 
 ## T1b pp2048/tg128 for T1a IQ rungs — 2026-11-30
 
-Gufo column is not measurable: the Qwen provider probe rejects every
-qwen3-arch artifact (see QUALITY.md, T1b section), so
-`gufo bench -p 2048 -n 128` fails at load with `unsupported model
-architecture for benchmark` on all four pinned zen-4b files. The llama.cpp
+Gufo column is not measurable. As banked by T1b, the Qwen provider
+probe rejected every qwen3-arch artifact. The probe was widened on
+2026-11-30 to admit the pinned shape (see QUALITY.md, T1b follow-up);
+`gufo bench` now passes the probe on all four pinned zen-4b files and
+fails at model creation with `Unexpected Qwen layer kind at blk.0:
+expected Gated DeltaNet` — the weights loader is hybrid-only
+(qwen35/qwen38) and refuses the dense qwen3 layout. The llama.cpp
 CPU reference column below was measured on this machine with
 `llama-cli -ngl 0 --temp 0` (this build has no `llama-bench` binary).
 
 | Workload | Gufo (GPU, IQ route) | llama.cpp CPU (zen-4b IQ2_XS file) |
 | --- | ---: | ---: |
-| pp ~3300 tokens | not measurable — probe rejection | 403.8 tok/s |
-| tg128 at ~3300 depth | not measurable — probe rejection | 27.2 tok/s |
-| tg32 short context | not measurable — probe rejection | 49.4-50.5 tok/s across the four-prompt battery |
+| pp ~3300 tokens | not measurable — weight-binding refusal (dense layout) | 403.8 tok/s |
+| tg128 at ~3300 depth | not measurable — weight-binding refusal (dense layout) | 27.2 tok/s |
+| tg32 short context | not measurable — weight-binding refusal (dense layout) | 49.4-50.5 tok/s across the four-prompt battery |
 
 Exact reference commands: `llama-cli -m zen-4b.i1-IQ2_XS.gguf -p <3300-token
 repeated-sentence prompt> -n 128 --temp 0 -ngl 0 --no-display-prompt

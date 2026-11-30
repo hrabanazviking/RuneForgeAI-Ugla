@@ -403,9 +403,9 @@ for benchmark`. Per-rung entries:
 
 | Rung | Artifact (census truth) | Serving classification |
 | --- | --- | --- |
-| IQ2_XS | `zen-4b.i1-IQ2_XS.gguf`: IQ2_XS x212 genuine | Not graded — provider probe rejects arch `qwen3` before any IQ code runs. Decoder-level parity stands from T1a (bit-exact vs CPU `DequantizeRow`). |
-| IQ2_S | `zen-4b.i1-IQ2_M.gguf`: IQ2_S x176 genuine. The file named `zen-4b.i1-IQ2_S.gguf` holds IQ2_XS x176 and ZERO IQ2_S (filename trap, census by gguf-py; the fork `GgufReader` opened every file and reached the probe, agreeing they are valid GGUF) | Not graded — same probe rejection on both files. |
-| IQ3_XXS | `zen-4b.i1-IQ3_XXS.gguf`: IQ3_XXS x108 + IQ2_S x72 + IQ3_S x36 | Not graded — same probe rejection. |
+| IQ2_XS | `zen-4b.i1-IQ2_XS.gguf`: IQ2_XS x212 genuine | Not graded — probe admitted 2026-11-30 (follow-up below); weight binding refuses the dense layout at blk.0 (`Unexpected Qwen layer kind at blk.0: expected Gated DeltaNet`, observed on the gpu-test build). Decoder-level parity stands from T1a (bit-exact vs CPU `DequantizeRow`). |
+| IQ2_S | `zen-4b.i1-IQ2_M.gguf`: IQ2_S x176 genuine. The file named `zen-4b.i1-IQ2_S.gguf` holds IQ2_XS x176 and ZERO IQ2_S (filename trap, census by gguf-py; the fork `GgufReader` opened every file and reached the probe, agreeing they are valid GGUF) | Not graded — probe admitted 2026-11-30 on both files; weight binding refuses both at blk.0 with the same error (observed). |
+| IQ3_XXS | `zen-4b.i1-IQ3_XXS.gguf`: IQ3_XXS x108 + IQ2_S x72 + IQ3_S x36 | Not graded — probe admitted 2026-11-30; weight binding refuses at blk.0 with the same error (observed). |
 
 Reference-side evidence that the artifacts are valid, coherent models
 (llama.cpp CPU, `-ngl 0`, greedy, 32 tokens, this machine): all three
@@ -425,3 +425,54 @@ decode request — the same resolver the MTP path uses — to
 `kHipQuantDirect`, and its T1a admission rows (lines 90-101) cover
 IQ2_XS/IQ2_S/IQ3_XXS, so when a servable Qwen-route model carries these
 types, MTP verification rides the admitted route with no separate flag.
+
+## T1b follow-up: probe widened on the Jarl's decision; grading refused at weight binding — 2026-11-30
+
+Volmarr's decision (2026-11-30) chose the probe-widening road over a
+qwen38-shaped pin or accepting T1 at decoder+route level. The slice is
+integrated on `yrsa/our-gufo`: `ProbeQwenGguf` now admits arch `qwen3`
+if and only if `qwen3.embedding_length == 2560` and
+`qwen3.block_count == 36` — exactly the pinned Zen-4B shape. Every
+other qwen3 shape is still refused, and the existing
+{qwen, qwen2, qwen35, qwen38} @ 5120 admission is unchanged in
+behaviour. `qwen_probe_test` (synthetic GGUFs, inkling2 precedent)
+covers both sides of the line, and the widened probe admits all four
+pinned Zen files (env-gated real-artifact check, exit 0 on each).
+
+Serving grading then met the second, deeper gate — observed in the
+real binary, not inferred. On the gpu-test build of the widened tree,
+`gufo bench` on each pinned artifact passes the probe and fails at
+model creation, identically on all four files:
+
+    Error creating Qwen GPU executor: Unexpected Qwen layer kind at blk.0: expected Gated DeltaNet
+
+The Qwen provider's weight binding (`src/models/qwen/weights.cpp`) is
+built for the hybrid qwen35/qwen38 layout only. It enforces the
+repeating Gated DeltaNet / full-attention pattern from
+`ModelConfig.full_attention_interval` — validity requires == 4
+(`ModelConfig::IsValidQwen`, enforced by `ExtractQwenConfig` and by
+the continuation layout) — and its full-attention validation requires
+the gated-attention `attn_q` width `2 * attention_size * hidden_size`.
+The Zen files are dense Qwen3: all 36 layers carry plain `attn_q`
+[2560→4096] with q/k norms and no SSM tensors anywhere, and the GGUF
+carries no `qwen3.full_attention_interval` key. No dense-transformer
+layer path exists in the loader or the forward stack.
+
+Gate ledger after this slice: (a) U1 VERIFIED, unchanged. (b)
+matched-token grading NOT RUN — no rung can load. (c) these entries,
+updated to the observed classification. (d) the Gufo column is still
+not measurable (BENCHMARKS.md T1b table amended); the llama.cpp
+reference column stands. (e) speculative == AR still not
+behaviourally checkable — no speculative surface can start on a model
+that cannot load; the T1b route-table evidence above stands unchanged.
+The Zen artifacts also carry no MTP/nextn tensors (398 tensors,
+none), so no MTP surface could engage on them even once loadable.
+
+What remains is a separate provider slice, not a probe change: a dense
+Qwen3 layer path (ModelConfig validity for a dense interval, weights
+pattern/width validation for non-gated attention, forward and
+continuation handling for all-attention stacks). It awaits the Jarl's
+commission; this slice does not pre-build any of it. Probe-slice
+battery on the integrated tree: cpu-test ctest 237/239 — the two
+failures (`qwen_chat_template_test`, `http_server_test`) reproduce
+identically at base 092494b6 and are pre-existing.

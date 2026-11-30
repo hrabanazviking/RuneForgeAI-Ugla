@@ -121,6 +121,29 @@ void TestReal(const char* env, const std::map<std::string, std::size_t>& want) {
   Expect(w->output_is_tied, "real tied head");
   std::cout << env << ": real file 218/218 reconciled\n";
 }
+void TestRealMinistral() {
+  // M1 stage 1: the pinned Ministral-3-3B Q4_K_M file binds through
+  // the llama binder unchanged in structure (236/236 reconciled;
+  // census F32 53 / Q4_K 156 / Q6_K 27; Q6_K embedding per L-5; tied
+  // head). The GPU route gap at stage 1 is exactly {Q4_K, Q6_K} --
+  // stage 2 owns closing it with bit-exact parity proof.
+  const char* env = "GUFO_LLAMA_WEIGHTS_MINISTRAL3_Q4KM_GGUF";
+  const char* path = std::getenv(env);
+  if (!path) { std::cout << env << " unset; ministral bind skipped\n"; return; }
+  std::string err; auto r = gufo::core::GgufReader::OpenFile(path, &err);
+  Expect(r != nullptr, std::string("ministral reader: ") + err);
+  auto w = LlamaModelWeights::LoadFromGguf(*r, &err);
+  Expect(w.has_value(), std::string("ministral bind: ") + err);
+  if (!w) return;
+  Expect(w->report.bound_tensors == 236 && w->report.total_tensors == 236, "ministral 236/236");
+  Expect(w->report.bound_by_type == std::map<std::string, std::size_t>{{"F32", 53}, {"Q4_K", 156}, {"Q6_K", 27}}, "ministral census reconciliation");
+  Expect(w->output_is_tied, "ministral tied head");
+  Expect(w->config.embedding_type == "Q6_K", "ministral embedding_type Q6_K (L-5)");
+  Expect(w->report.types_without_llama_decode_route.empty(), "ministral CPU route complete");
+  std::cout << env << ": real file 236/236 reconciled; GPU route gap: ";
+  for (const auto& t : w->report.types_without_llama_gpu_route) std::cout << t << ' ';
+  std::cout << "\n";
+}
 }  // namespace
 
 int main() {
@@ -143,6 +166,7 @@ int main() {
     Expect(w->report.bound_tensors == w->report.total_tensors, "untied reconciliation complete"); }
   TestReal("GUFO_LLAMA_WEIGHTS_SMOLLM2_IQ2M_GGUF", {{"F32", 49}, {"IQ2_S", 117}, {"IQ3_S", 51}, {"Q5_K", 1}});
   TestReal("GUFO_LLAMA_WEIGHTS_SMOLLM2_IQ1S_GGUF", {{"F32", 49}, {"IQ1_S", 117}, {"IQ2_XXS", 24}, {"Q2_K", 27}, {"Q5_K", 1}});
+  TestRealMinistral();
   std::cout << "llama weights test: OK\n";
   return 0;
 }

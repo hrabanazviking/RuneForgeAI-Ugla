@@ -38,6 +38,25 @@
           }
         ]
       }
+    },
+    "ministral-3-3b-q4km": {
+      "weights": {
+        "source": {
+          "hf": "mistralai/Ministral-3-3B-Instruct-2512-GGUF",
+          "revision": "eb599d408350ea2bb60452cb86be7c7b2fc28227"
+        },
+        "include": [
+          "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+            "size": 2147023008,
+            "sha256": "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8"
+          }
+        ]
+      }
     }
   }
 }

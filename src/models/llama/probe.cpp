@@ -8,6 +8,11 @@
 namespace gufo::models::llama {
 
 bool ProbeLlamaGguf(const core::GgufReader& reader) {
+  // M1: the same facts-derived admission covers mistral3 -- the
+  // family's Mistral delta lands as a config variant (arch-prefixed
+  // metadata, YaRN + temperature facts validated in IsValid), so this
+  // one probe serves both arches and can never disagree with the
+  // config machinery for either.
   // Facts-derived admission (the widening slice's rule, never a shape
   // list): arch llama iff the census facts are present + consistent --
   // embedding/layers/heads/kv/head_dim/ffn/rope all present; kv-heads

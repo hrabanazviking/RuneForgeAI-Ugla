@@ -32,7 +32,27 @@ struct LlamaConfig {
   std::uint32_t vocab_size{0};
   std::uint32_t context_length{0};
   std::uint32_t rotary_dim{0};  ///< llama.rope.dimension_count
-  float rope_theta{0.0F};       ///< llama.rope.freq_base
+  float rope_theta{0.0F};       ///< <arch>.rope.freq_base
+  /// RoPE scaling facts, read from the file when present (Mistral
+  /// delta, slice M1): `<arch>.rope.scaling.*`. Empty type = the file
+  /// carries no scaling (every llama file so far). A non-empty type
+  /// other than "yarn" is refused by name in IsValid -- an unproven
+  /// scaling curve must never be silently read as plain RoPE (rule
+  /// M-1: scaling parameters come from the file or the arch has not
+  /// landed).
+  std::string rope_scaling_type;  ///< <arch>.rope.scaling.type
+  float rope_scaling_factor{0.0F};  ///< <arch>.rope.scaling.factor
+  std::uint32_t rope_original_context{0};  ///< ...original_context_length
+  float yarn_beta_fast{32.0F};   ///< <arch>.rope.scaling.yarn_beta_fast
+  float yarn_beta_slow{1.0F};    ///< <arch>.rope.scaling.yarn_beta_slow
+  float yarn_log_multiplier{0.0F};  ///< <arch>.rope.scaling.yarn_log_multiplier
+  /// `<arch>.attention.temperature_scale` (0 when absent): the
+  /// llama-4-style attention temperature tuning mistral3 carries --
+  /// Q is scaled per query position by
+  /// log(floor(pos / rope_original_context) + 1) * scale + 1
+  /// (llama.cpp llm_graph_input_attn_temp, log form). Non-zero with
+  /// no original context is invalid (llama.cpp throws the same way).
+  float attn_temperature_scale{0.0F};
   float rms_norm_epsilon{0.0F};
   std::string tokenizer_model;  ///< tokenizer.ggml.model ("gpt2" for SmolLM2)
   std::uint32_t bos_token_id{0};

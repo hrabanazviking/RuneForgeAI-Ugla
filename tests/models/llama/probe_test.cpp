@@ -122,7 +122,16 @@ void TestAdmissions() {
 void TestRefusals() {
   // (e) Wrong architecture with llama-shaped keys.
   CHECK(!Probe(Meta("qwen3", 2048, 24, true)));
-  CHECK(!Probe(Meta("mistral3", 2048, 24, true)));
+  // M1: mistral3 with llama-shaped keys under the llama prefix is NOT
+  // this file -- prefix follows the arch, so this shape (mistral3 arch
+  // string, llama.* keys) has no mistral3.* facts and refuses.
+  {
+    auto kv = Meta("llama", 2048, 24, true);
+    for (auto& e : kv) {
+      if (e.key == "general.architecture") e.value = std::string("mistral3");
+    }
+    CHECK(!Probe(kv));
+  }
   // (f) llama arch but geometry incomplete (no facts beyond
   // embedding/block_count).
   CHECK(!Probe(Meta("llama", 2048, 24)));
@@ -185,6 +194,106 @@ void TestRefusals() {
              kv.end());
     CHECK(!Probe(kv));
   }
+}
+
+void TestMistral() {
+  // (o) mistral3, Ministral-3-3B geometry, plain (no scaling keys):
+  // admitted -- scaling absent is a consistent fact set.
+  CHECK(Probe(Meta("mistral3", 3072, 26, true, Geom{9216, 32, 8, 128})));
+  // (p) mistral3 + the pinned file's YaRN fact set: admitted, and the
+  // extracted config carries every scaling fact (rule M-1).
+  {
+    auto kv = Meta("mistral3", 3072, 26, true, Geom{9216, 32, 8, 128});
+    kv.push_back({"mistral3.rope.scaling.type", std::string("yarn")});
+    kv.push_back({"mistral3.rope.scaling.factor", 16.0F});
+    kv.push_back({"mistral3.rope.scaling.original_context_length", 16384U});
+    kv.push_back({"mistral3.rope.scaling.yarn_beta_fast", 32.0F});
+    kv.push_back({"mistral3.rope.scaling.yarn_beta_slow", 1.0F});
+    kv.push_back({"mistral3.rope.scaling.yarn_log_multiplier", 1.0F});
+    kv.push_back({"mistral3.attention.temperature_scale", 0.1F});
+    CHECK(Probe(kv));
+    const auto image = BuildGguf(kv, {});
+    std::string error;
+    const auto reader = gufo::core::GgufReader::OpenMemory(
+        image.data(), image.size(), &error, {.allow_unsized_tensors = true});
+    CHECK(reader != nullptr);
+    if (reader) {
+      const auto config = ExtractLlamaConfig(*reader);
+      CHECK(config.has_value());
+      if (config) {
+        CHECK(config->architecture == "mistral3");
+        CHECK(config->rope_scaling_type == "yarn");
+        CHECK(config->rope_scaling_factor == 16.0F);
+        CHECK(config->rope_original_context == 16384);
+        CHECK(config->yarn_beta_fast == 32.0F);
+        CHECK(config->yarn_beta_slow == 1.0F);
+        CHECK(config->yarn_log_multiplier == 1.0F);
+        CHECK(config->attn_temperature_scale == 0.1F);
+      }
+    }
+  }
+  // (q) YaRN named but its factor absent: refuse by name (M-1).
+  {
+    auto kv = Meta("mistral3", 3072, 26, true, Geom{9216, 32, 8, 128});
+    kv.push_back({"mistral3.rope.scaling.type", std::string("yarn")});
+    kv.push_back({"mistral3.rope.scaling.original_context_length", 16384U});
+    CHECK(!Probe(kv));
+  }
+  // (r) An unproven scaling curve (linear) refuses by name.
+  {
+    auto kv = Meta("mistral3", 3072, 26, true, Geom{9216, 32, 8, 128});
+    kv.push_back({"mistral3.rope.scaling.type", std::string("linear")});
+    kv.push_back({"mistral3.rope.scaling.factor", 16.0F});
+    kv.push_back({"mistral3.rope.scaling.original_context_length", 16384U});
+    CHECK(!Probe(kv));
+  }
+  // (s) attn temperature without an original context refuses (the
+  // floor scale would be undefined; llama.cpp throws the same way).
+  {
+    auto kv = Meta("mistral3", 3072, 26, true, Geom{9216, 32, 8, 128});
+    kv.push_back({"mistral3.attention.temperature_scale", 0.1F});
+    CHECK(!Probe(kv));
+  }
+}
+
+void TestRealMinistral() {
+  const char* path = std::getenv("GUFO_LLAMA_PROBE_MINISTRAL3_Q4KM_GGUF");
+  if (path == nullptr || !std::filesystem::exists(path)) {
+    std::fprintf(stderr, "llama probe test: ministral3 check skipped (unset/absent)\n");
+    return;
+  }
+  CHECK(ProbeLlama(path));
+  std::string err;
+  auto reader = gufo::core::GgufReader::OpenFile(path, &err);
+  CHECK(reader != nullptr);
+  if (!reader) return;
+  const auto config = ExtractLlamaConfig(*reader);
+  CHECK(config.has_value());
+  if (!config) return;
+  // Census of the pinned file (docs/internal/models/ministral3/CENSUS.md).
+  CHECK(config->architecture == "mistral3");
+  CHECK(config->num_layers == 26);
+  CHECK(config->hidden_size == 3072);
+  CHECK(config->intermediate_size == 9216);
+  CHECK(config->num_attention_heads == 32);
+  CHECK(config->num_key_value_heads == 8);
+  CHECK(config->head_dim == 128);
+  CHECK(config->value_dim == 128);
+  CHECK(config->context_length == 262144);
+  CHECK(config->rotary_dim == 128);
+  CHECK(config->rope_theta == 1000000.0F);
+  CHECK(config->vocab_size == 131072);
+  CHECK(config->rope_scaling_type == "yarn");
+  CHECK(config->rope_scaling_factor == 16.0F);
+  CHECK(config->rope_original_context == 16384);
+  CHECK(config->attn_temperature_scale == 0.1F);
+  CHECK(config->tokenizer_model == "gpt2");
+  CHECK(config->bos_token_id == 1);
+  CHECK(config->eos_token_id == 2);
+  CHECK(config->add_bos_token == true);
+  CHECK(config->embedding_type == "Q6_K");
+  CHECK(config->tied_embeddings);
+  CHECK(!config->has_qk_norm);
 }
 
 void TestExtractedConfig() {
@@ -264,6 +373,8 @@ int main() {
   TestExtractedConfig();
   TestRealArtifact("GUFO_LLAMA_PROBE_SMOLLM2_IQ2M_GGUF");
   TestRealArtifact("GUFO_LLAMA_PROBE_SMOLLM2_IQ1S_GGUF");
+  TestMistral();
+  TestRealMinistral();
   if (g_failures == 0) {
     std::puts("llama probe test: OK");
   }

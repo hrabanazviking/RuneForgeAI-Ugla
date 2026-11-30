@@ -15,11 +15,13 @@
       "id": "llama",
       "capability": "text_generation",
       "keys": [
-        "gguf:llama"
+        "gguf:llama",
+        "gguf:mistral3"
       ],
       "model_ids": [
         "smollm2-1.7b-iq2m",
-        "smollm2-1.7b-iq1s"
+        "smollm2-1.7b-iq1s",
+        "ministral-3-3b-q4km"
       ],
       "speculative": [],
       "target": "gufo_llama",
@@ -63,6 +65,26 @@
           },
           "include": [
             "SmolLM2-1.7B-Instruct-heretic.i1-IQ1_S.gguf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ministral-3-3b-q4km",
+      "provider": "llama",
+      "license": "apache-2.0",
+      "description": "Ministral-3-3B-Instruct-2512 Q4_K_M GGUF (mistral3 arch, YaRN rope; llama-family variant, slice M1)",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "mistralai/Ministral-3-3B-Instruct-2512-GGUF",
+            "revision": "eb599d408350ea2bb60452cb86be7c7b2fc28227"
+          },
+          "include": [
+            "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf"
           ]
         }
       ]

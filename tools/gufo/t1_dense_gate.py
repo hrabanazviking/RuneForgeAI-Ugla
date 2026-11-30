@@ -12,7 +12,7 @@ Surfaces used, and why:
       top_logprobs=20) is the only public Gufo surface that exposes
       per-token next-token distributions for a served model.
       Teacher forcing: the reference continuation is produced by
-      llama.cpp CPU (llama-cli, raw prompt, no chat template -- the
+      llama.cpp CPU (llama-completion, raw prompt, no chat template -- the
       T2b comparator-artifact lesson). At each reference position we
       read the Gufo top_logprobs for the same prefix (one request
       per position is too slow, so we use a single greedy Gufo
@@ -131,6 +131,12 @@ def grade(args):
     """(b) matched-token grading: Gufo HTTP logprobs vs llama.cpp CPU reference tokens."""
     model = str(Path(args.model_dir)/RUNGS[args.rung])
     prompt = fixture_text(12)  # ~540 tokens of fixed raw prompt, no chat template
+    # Reference generator MUST be llama-completion, not llama-cli:
+    # this llama.cpp build's llama-cli runs conversation mode and wraps
+    # the prompt in the GGUF chat template (<|im_start|>user ...), a
+    # T2b comparator artifact verified in the 2026-11-30 gate run
+    # (verbose log: user_msg_start <|im_start|>user). llama-completion
+    # scores the RAW prompt, as the runbook specifies.
     ref = run([args.llama_cli, "-m", model, "-p", prompt, "-n", "64", "--temp", "0", "-ngl", "0",
                "--no-display-prompt", "--simple-io", "-st"], timeout=1200)
     ref_text = ref["stdout"]
@@ -208,7 +214,7 @@ def main():
     ap.add_argument("--rung", choices=list(RUNGS), default="IQ2_XS")
     ap.add_argument("--model-dir", default=os.environ.get("GUFO_GATE_MODEL_DIR", str(Path.home()/"src/gufo-fixtures-models/zen")))
     ap.add_argument("--gufo", default=os.environ.get("GUFO_GATE_GUFO", "gufo"))
-    ap.add_argument("--llama-cli", default=os.environ.get("GUFO_GATE_LLAMA_CLI", str(Path.home()/"llama.cpp-build/build/bin/llama-cli")))
+    ap.add_argument("--llama-cli", default=os.environ.get("GUFO_GATE_LLAMA_CLI", str(Path.home()/"llama.cpp-build/build/bin/llama-completion")))
     ap.add_argument("--llama-perplexity", default=os.environ.get("GUFO_GATE_LLAMA_PPL", str(Path.home()/"llama.cpp-build/build/bin/llama-perplexity")))
     ap.add_argument("--host", default=os.environ.get("GUFO_GATE_HOST", "localhost"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("GUFO_GATE_PORT", "18399")))

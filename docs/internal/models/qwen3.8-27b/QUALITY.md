@@ -476,3 +476,65 @@ commission; this slice does not pre-build any of it. Probe-slice
 battery on the integrated tree: cpu-test ctest 237/239 — the two
 failures (`qwen_chat_template_test`, `http_server_test`) reproduce
 identically at base 092494b6 and are pre-existing.
+
+## T1 dense gate — 2026-11-30
+
+Serving-grade gate run on the dense-Qwen3 provider path (rebased
+harness head 57861008 onto yrsa/t1-dense-qwen3 @ c387eb9f). Harness:
+`tools/gufo/t1_dense_gate.py`; raw outputs banked in
+`t1-dense-gate/` beside this file (copies of
+`artifacts/t1-dense-gate/*.json`). Reference PPL reproduced exactly
+on the harness's pinned fixture (llama-perplexity, CPU, -c 512):
+IQ2_XS 1.0032 +/- 0.00074; IQ2_S (IQ2_M file) 1.0027 +/- 0.00034;
+IQ3_XXS 1.0155 +/- 0.01407 (banked T1b numbers on unpinned text:
+1.0085 / 1.0106 / 1.0244).
+
+(b) Matched-token grading — teacher-forced over HTTP
+(POST /v1/completions, temperature 0, logprobs 20) against a
+llama.cpp CPU reference generated from the RAW prompt (no chat
+template either side). Oracle backends: reference llama.cpp CPU
+(llama-completion, -ngl 0, temp 0); candidate Gufo GPU serve
+(ROCm/HIP, gfx1151).
+
+| Rung (artifact, census truth) | Scored positions | rank<=2 & sub-logit | Median |gap| | Verdict class |
+| --- | ---: | ---: | ---: | --- |
+| IQ2_XS (zen-4b.i1-IQ2_XS.gguf; IQ2_XS x212 genuine, 398 tensors) | 65 | 98.5% (64/65) | 0.0 | FAITHFUL |
+| IQ2_S (zen-4b.i1-IQ2_M.gguf; IQ2_S x176 + IQ3_S x40 — the file NAMED IQ2_S holds ZERO IQ2_S) | 41 | 90.2% (37/41) | 0.0 | NOT FAITHFUL (measured distribution reported) |
+| IQ3_XXS (zen-4b.i1-IQ3_XXS.gguf; IQ3_XXS x108 + IQ2_S x72 + IQ3_S x36) | 66 | 97.0% (64/66) | 0.0 | FAITHFUL |
+
+Greedy-trajectory agreement (secondary signal): IQ2_XS and IQ3_XXS
+greedy generations agree with the raw reference on all 64 generated
+tokens; IQ2_S diverges at position 1. IQ2_S detail: its reference
+leaves the repetition attractor immediately ("The Roman Empire's
+trade routes..."); out-of-band positions are pos 1 (" Roman",
+rank 2, gap 4.13), pos 3 ("'s", rank 4, gap 2.17), pos 39
+("oss", rank 2, gap 2.12), and pos 40 where the reference token
+falls outside Gufo's top-20 (scoring stops there; later reference
+positions unscored). The single out-of-band rows for IQ2_XS
+(pos 64, "\n\n", rank 16, gap 15.06) and IQ3_XXS (pos 64-65,
+"\n", rank 14, gap 14.44, then >20) sit at/past the 64-token
+reference generation boundary, on trailing-whitespace tokens of
+the capture; within the generated span both rungs are 64/64 in
+band. IQ2_S does not meet the >=95% near-tie criterion and is
+recorded as measured, not rounded up.
+
+Comparator-artifact note (T2b class): the harness as banked
+generated the reference with llama-cli, whose conversation mode
+wraps the prompt in the GGUF chat template (<|im_start|>user ...;
+verified in its verbose log) — its "reference" continuations were
+templated-prompt artefacts and graded every rung as diverged at
+position ~0. The harness now defaults to llama-completion (raw
+prompt); the fix is in the harness commit of this gate and is
+recorded here separately from the verdicts. The harness's default
+serve host "localhost" is also rejected by gufo serve ("--host
+must be an IPv4 or IPv6 address"); the gate ran with
+GUFO_GATE_HOST=127.0.0.1 (env, no code change).
+
+Serving paths exercised: single-sequence HTTP generation only —
+non-streamed and streamed POST /v1/completions, one request at a
+time, plus the in-process `gufo bench` path. Batched/concurrent
+generation over HTTP was NOT exercised by this gate; Worker A's
+executor-level batched decode/verification proof stands as the
+only batched evidence.
+
+(e) speculative == AR: NOT CHECKED behaviourally on these artifacts — no MTP weights exist in them for a speculative surface to engage; surface behaviour recorded verbatim in spec-e-*.json. Route-table evidence (T1b) stands: MTP verification rides the same kHipQuantDirect resolver admitted for IQ2_XS/IQ2_S/IQ3_XXS. Verbatim surface output (all three rungs, rc=1): "Error creating GPU MTP model: Unsupported Qwen MTP tensor type for token_embd.weight: Q5_K" — the MTP model creation refuses on the Q5_K embedding before any speculative step; no MTP/nextn tensors exist in the artifacts (398 tensors, none) for it to engage.

@@ -318,3 +318,37 @@ CPU reference column below was measured on this machine with
 Exact reference commands: `llama-cli -m zen-4b.i1-IQ2_XS.gguf -p <3300-token
 repeated-sentence prompt> -n 128 --temp 0 -ngl 0 --no-display-prompt
 --simple-io -st` and the same shape with `-n 32` for the battery prompts.
+
+## T1 dense gate (d) — 2026-11-30
+
+Conditions differ between columns and are stated, not hidden: the
+Gufo column is GPU (ROCm/HIP, gfx1151) at 2048-token prompt depth;
+the reference column is llama.cpp CPU at ~3300-token depth (T1b).
+Gufo in-process numbers are `gufo bench -p 2048 -n 128 -r 1` from
+bench-d-*.json; the HTTP rows are a side instance of `gufo serve`
+on spare port 18399 (resident untouched), prompt = harness fixture
+x45 (~2048 tokens), pp from time-to-first-token, tg from the
+following 127 streamed tokens.
+
+| Workload | Gufo GPU (this gate) | llama.cpp CPU reference (T1b) |
+| --- | ---: | ---: |
+| IQ2_XS pp2048 (gufo bench) | 523.98 tok/s | pp ~3300: 403.8 tok/s |
+| IQ2_XS tg128 (gufo bench) | 52.77 tok/s | tg128 @ ~3300: 27.2 tok/s |
+| IQ2_S pp2048 (gufo bench) | 520.02 tok/s | (same reference column) |
+| IQ2_S tg128 (gufo bench) | 50.52 tok/s | (same reference column) |
+| IQ3_XXS pp2048 (gufo bench) | 508.58 tok/s | (same reference column) |
+| IQ3_XXS tg128 (gufo bench) | 49.89 tok/s | (same reference column) |
+| IQ2_XS HTTP pp (TTFT 3.360 s) | ~609 tok/s | — |
+| IQ2_XS HTTP tg (streamed) | 12.33 tok/s | — |
+| IQ2_S HTTP pp (TTFT 3.145 s) | ~651 tok/s | — |
+| IQ2_S HTTP tg (streamed) | 12.10 tok/s | — |
+| IQ3_XXS HTTP pp (TTFT 3.264 s) | ~627 tok/s | — |
+| IQ3_XXS HTTP tg (streamed) | 12.04 tok/s | — |
+
+The streamed-HTTP tg (~12 tok/s on every rung) sits far below the
+in-process bench tg (~50 tok/s): that gap is a property of the
+HTTP streaming serving path as measured by this gate, recorded
+plainly. An earlier same-day bench pass measured tg128 62.19 /
+28.62 / 49.70 for the three rungs, so run-to-run variance on the
+bench path is real, IQ2_S most of all; the table carries the
+bench-d-*.json pass of record.

@@ -1,0 +1,35 @@
+{
+  "gate": "d-http-pp2048-tg128",
+  "rung": "IQ3_XXS",
+  "artifact": "zen-4b.i1-IQ3_XXS.gguf",
+  "reference_column_llamacpp_cpu": {
+    "pp_tok_s": 403.8,
+    "tg128_tok_s": 27.2,
+    "depth_tokens": 3300,
+    "note": "T1b banked; CPU vs GPU and ~3300 vs 2048 depth - conditions differ, stated not hidden"
+  },
+  "gufo_bench": {
+    "cmd": [
+      "/home/volmarr/src/gufo-gate2/build/gpu-test/gufo",
+      "bench",
+      "-m",
+      "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ3_XXS.gguf",
+      "-p",
+      "2048",
+      "-n",
+      "128",
+      "-r",
+      "1"
+    ],
+    "rc": 0,
+    "stdout": "HIP: found 1 ROCm devices (Total VRAM: 102400 MiB):\n  Device 0: AMD Radeon 8060S Graphics, gfx1151, Wave Size: 32, VRAM: 102400 MiB\n| model                          |       size |     params | backend    |            test |                   t/s |\n| ------------------------------ | ---------- | ---------- | ---------- | --------------- | --------------------- |\n| Zen 4b IQ3_XXS mixed           |   1.56 GiB |     4.02 B | ROCm (HIP) |          pp2048 |        508.58 \u00b1 0.00 |\n| Zen 4b IQ3_XXS mixed           |   1.56 GiB |     4.02 B | ROCm (HIP) |           tg128 |         49.89 \u00b1 0.00 |\n\n",
+    "stderr": "Model loaded in 321 ms (success).\n",
+    "wall_s": 11.88
+  },
+  "http": {
+    "ttft_s": 3.264,
+    "total_s": 13.814,
+    "streamed_chunks": 129,
+    "method": "pp ~= 2048/TTFT; tg ~= 127/(total-TTFT); exact token counts from the non-streamed twin request in the gate run"
+  }
+}

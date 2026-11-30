@@ -201,3 +201,14 @@ Integration battery: the Phase 2 matrix (12/12) and graduated sizes
 not exposed by the flake (no checks output) and were not run; the
 vision path is proven end-to-end instead — named openly in
 `artifacts/vision-regression.json`.
+
+**2026-11-29 — Phase 5, THE PROOF: PASS.** The protocol ran exactly
+as specified (test screen + the fixed audit prompt, budgets in order
+280 → 560 → 1120, nothing tuned). At every budget the answer read all
+rendered text exactly — title, both labels and values, the checked
+box, Save changes, Cancel, the footer — and flagged **both** planted
+flaws: the Cancel button's low contrast and the Export button clipped
+by the window's right edge. The clipped label itself was transcribed
+as its visible fragment ("Export li... [cut off]" at 1120), never
+invented whole. Walls 14.6/16.2/17.1 s for the full audit answers.
+Verbatim record: `artifacts/vision-acceptance-proof.md`.

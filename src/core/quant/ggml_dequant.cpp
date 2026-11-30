@@ -275,46 +275,149 @@ std::size_t EncodedSizeBytes(core::GgmlType type,
 }
 
 void DequantizeQ4_K(const void* src, float* dst, std::size_t k) {
+  // T5 fix (S-030/S-042 shape): sub-block-structured decode. The per-element
+  // arithmetic is Q4Value's exactly -- (d*scale)*quant - (dmin*minimum) --
+  // with d, dmin and each group's scale/minimum hoisted out of the lane loop
+  // instead of recomputed (two Fp16ToFloat + GetQ4ScaleMin + div/mod) per
+  // element. Bit-identical by construction; proven by the T5 audit hashes.
   const auto* blocks = static_cast<const block_q4_K*>(src);
   const std::size_t nb = k / 256;
 
   for (std::size_t b = 0; b < nb; ++b) {
-    for (std::size_t i = 0; i < 256; ++i) {
-      dst[(b * 256) + i] = Q4Value(blocks[b], i);
+    const float d = Fp16ToFloat(blocks[b].d);
+    const float dmin = Fp16ToFloat(blocks[b].dmin);
+    float* y = dst + (b * 256);
+    for (std::size_t g = 0; g < 8; ++g) {
+      std::uint8_t scale = 0;
+      std::uint8_t minimum = 0;
+      GetQ4ScaleMin(g, blocks[b].scales, scale, minimum);
+      const float ds = d * static_cast<float>(scale);
+      const float dm = dmin * static_cast<float>(minimum);
+      const std::uint8_t* qs = blocks[b].qs + (g / 2) * 32;
+      const bool high = (g & 1U) != 0;
+      float* yg = y + g * 32;
+      for (std::size_t lane = 0; lane < 32; ++lane) {
+        const std::uint8_t quant =
+            high ? static_cast<std::uint8_t>(qs[lane] >> 4U)
+                 : static_cast<std::uint8_t>(qs[lane] & 0x0FU);
+        yg[lane] = ds * static_cast<float>(quant) - dm;
+      }
     }
   }
 }
 
 void DequantizeQ5_K(const void* src, float* dst, std::size_t k) {
+  // T5 fix: sub-block (sis = 2*gg + lohalf) structured decode; per-element
+  // arithmetic is Q5Value's exactly -- (d*scale)*quant - (dmin*minimum) with
+  // quant = nibble + 16*high-bit -- hoisted per sub-block. Bit-identical.
   const auto* blocks = static_cast<const block_q5_K*>(src);
   const std::size_t nb = k / 256;
 
   for (std::size_t b = 0; b < nb; ++b) {
-    for (std::size_t i = 0; i < 256; ++i) {
-      dst[(b * 256) + i] = Q5Value(blocks[b], i);
+    const float d = Fp16ToFloat(blocks[b].d);
+    const float dmin = Fp16ToFloat(blocks[b].dmin);
+    float* y = dst + (b * 256);
+    for (std::size_t sis = 0; sis < 8; ++sis) {
+      std::uint8_t sc = 0;
+      std::uint8_t m = 0;
+      GetQ4ScaleMin(sis, blocks[b].scales, sc, m);
+      const float ds = d * static_cast<float>(sc);
+      const float dm = dmin * static_cast<float>(m);
+      const std::size_t gg = sis / 2;
+      const bool lohalf = (sis & 1U) == 0;
+      const int bit = static_cast<int>(sis);
+      float* yg = y + sis * 32;
+      for (std::size_t lane = 0; lane < 32; ++lane) {
+        const std::uint8_t qb = blocks[b].qs[(gg * 32) + lane];
+        const std::uint8_t quant4 = lohalf ? (qb & 0x0FU) : (qb >> 4U);
+        const std::uint8_t quant = static_cast<std::uint8_t>(
+            quant4 + (((blocks[b].qh[lane] >> bit) & 1U) ? 16U : 0U));
+        yg[lane] = ds * static_cast<float>(quant) - dm;
+      }
     }
   }
 }
 
 void DequantizeQ6_K(const void* src, float* dst, std::size_t k) {
+  // T5 fix: (half, segment, 16-lane) structured decode; per-element
+  // arithmetic is Q6Value's exactly -- (d*scale)*quant -- with d and each
+  // scale hoisted out of the lane loop. Bit-identical.
   const auto* blocks = static_cast<const block_q6_K*>(src);
   const std::size_t nb = k / 256;
 
   for (std::size_t b = 0; b < nb; ++b) {
-    for (std::size_t i = 0; i < 256; ++i) {
-      dst[(b * 256) + i] = Q6Value(blocks[b], i);
+    const float d = Fp16ToFloat(blocks[b].d);
+    float* y = dst + (b * 256);
+    for (std::size_t half = 0; half < 2; ++half) {
+      const std::size_t ql_base = half * 64;
+      for (std::size_t segment = 0; segment < 4; ++segment) {
+        for (std::size_t lg = 0; lg < 2; ++lg) {
+          const std::size_t scale_index = (half * 8) + lg + (segment * 2);
+          const float ds =
+              d * static_cast<float>(blocks[b].scales[scale_index]);
+          for (std::size_t lane = lg * 16; lane < lg * 16 + 16; ++lane) {
+            const std::uint8_t qh = blocks[b].qh[(half * 32) + lane];
+            std::uint8_t low = 0;
+            std::uint8_t high = 0;
+            switch (segment) {
+              case 0:
+                low = blocks[b].ql[ql_base + lane] & 0x0FU;
+                high = qh & 0x03U;
+                break;
+              case 1:
+                low = blocks[b].ql[ql_base + 32 + lane] & 0x0FU;
+                high = (qh >> 2U) & 0x03U;
+                break;
+              case 2:
+                low = blocks[b].ql[ql_base + lane] >> 4U;
+                high = (qh >> 4U) & 0x03U;
+                break;
+              default:
+                low = blocks[b].ql[ql_base + 32 + lane] >> 4U;
+                high = (qh >> 6U) & 0x03U;
+                break;
+            }
+            const auto quant = static_cast<std::int8_t>(
+                static_cast<int>((high << 4U) | low) - 32);
+            y[(half * 128) + (segment * 32) + lane] =
+                ds * static_cast<float>(quant);
+          }
+        }
+      }
     }
   }
 }
 
 void DequantizeQ3_K(const void* src, float* dst, std::size_t k) {
+  // T5 fix: (half, scale_pair, 16-lane) structured decode; per-element
+  // arithmetic is Q3Value's exactly -- (d*scale)*quant -- with d, shift,
+  // high_mask and each scale hoisted out of the lane loop. Bit-identical.
   const auto* blocks = static_cast<const block_q3_K*>(src);
   const std::size_t nb = k / 256;
 
   for (std::size_t b = 0; b < nb; ++b) {
     const auto scales = UnpackQ3Scales(blocks[b].scales);
-    for (std::size_t i = 0; i < 256; ++i) {
-      dst[(b * 256) + i] = Q3Value(blocks[b], scales, i);
+    const float d = Fp16ToFloat(blocks[b].d);
+    float* y = dst + (b * 256);
+    for (std::size_t half = 0; half < 2; ++half) {
+      for (std::size_t pair = 0; pair < 4; ++pair) {
+        const std::uint8_t shift = static_cast<std::uint8_t>(2U * pair);
+        const std::uint8_t high_mask =
+            static_cast<std::uint8_t>(1U << ((half * 4) + pair));
+        for (std::size_t lg = 0; lg < 2; ++lg) {
+          const std::size_t scale_index = (half * 8) + (pair * 2) + lg;
+          const float ds = d * static_cast<float>(scales[scale_index]);
+          for (std::size_t lane = lg * 16; lane < lg * 16 + 16; ++lane) {
+            const auto low = static_cast<std::int8_t>(
+                (blocks[b].qs[(half * 32) + lane] >> shift) & 0x03U);
+            const auto quant = static_cast<std::int8_t>(
+                static_cast<int>(low) -
+                ((blocks[b].hmask[lane] & high_mask) != 0 ? 0 : 4));
+            y[(half * 128) + (pair * 32) + lane] =
+                ds * static_cast<float>(quant);
+          }
+        }
+      }
     }
   }
 }
@@ -332,15 +435,31 @@ void DequantizeQ8_K(const void* src, float* dst, std::size_t k) {
 
 float DotProductQ4_K(const void* row_data, std::span<const float> vec,
                      std::size_t k) {
+  // T5 fix: same hoisted sub-block decode as DequantizeQ4_K; accumulation
+  // stays in ascending element order, so the sum is bit-identical.
   const auto* blocks = static_cast<const block_q4_K*>(row_data);
   const std::size_t nb = k / 256;
   float sum = 0.0F;
 
   for (std::size_t b = 0; b < nb; ++b) {
+    const float d = Fp16ToFloat(blocks[b].d);
+    const float dmin = Fp16ToFloat(blocks[b].dmin);
     const float* v = vec.data() + b * 256;
-
-    for (std::size_t i = 0; i < 256; ++i) {
-      sum += Q4Value(blocks[b], i) * v[i];
+    for (std::size_t g = 0; g < 8; ++g) {
+      std::uint8_t scale = 0;
+      std::uint8_t minimum = 0;
+      GetQ4ScaleMin(g, blocks[b].scales, scale, minimum);
+      const float ds = d * static_cast<float>(scale);
+      const float dm = dmin * static_cast<float>(minimum);
+      const std::uint8_t* qs = blocks[b].qs + (g / 2) * 32;
+      const bool high = (g & 1U) != 0;
+      const float* vg = v + g * 32;
+      for (std::size_t lane = 0; lane < 32; ++lane) {
+        const std::uint8_t quant =
+            high ? static_cast<std::uint8_t>(qs[lane] >> 4U)
+                 : static_cast<std::uint8_t>(qs[lane] & 0x0FU);
+        sum += (ds * static_cast<float>(quant) - dm) * vg[lane];
+      }
     }
   }
   return sum;
@@ -348,15 +467,33 @@ float DotProductQ4_K(const void* row_data, std::span<const float> vec,
 
 float DotProductQ5_K(const void* row_data, std::span<const float> vec,
                      std::size_t k) {
+  // T5 fix: hoisted sub-block decode as in DequantizeQ5_K; sis-major order
+  // is ascending element order, so accumulation is bit-identical.
   const auto* blocks = static_cast<const block_q5_K*>(row_data);
   const std::size_t nb = k / 256;
   float sum = 0.0F;
 
   for (std::size_t b = 0; b < nb; ++b) {
+    const float d = Fp16ToFloat(blocks[b].d);
+    const float dmin = Fp16ToFloat(blocks[b].dmin);
     const float* v = vec.data() + b * 256;
-
-    for (std::size_t i = 0; i < 256; ++i) {
-      sum += Q5Value(blocks[b], i) * v[i];
+    for (std::size_t sis = 0; sis < 8; ++sis) {
+      std::uint8_t sc = 0;
+      std::uint8_t m = 0;
+      GetQ4ScaleMin(sis, blocks[b].scales, sc, m);
+      const float ds = d * static_cast<float>(sc);
+      const float dm = dmin * static_cast<float>(m);
+      const std::size_t gg = sis / 2;
+      const bool lohalf = (sis & 1U) == 0;
+      const int bit = static_cast<int>(sis);
+      const float* vg = v + sis * 32;
+      for (std::size_t lane = 0; lane < 32; ++lane) {
+        const std::uint8_t qb = blocks[b].qs[(gg * 32) + lane];
+        const std::uint8_t quant4 = lohalf ? (qb & 0x0FU) : (qb >> 4U);
+        const std::uint8_t quant = static_cast<std::uint8_t>(
+            quant4 + (((blocks[b].qh[lane] >> bit) & 1U) ? 16U : 0U));
+        sum += (ds * static_cast<float>(quant) - dm) * vg[lane];
+      }
     }
   }
   return sum;
@@ -364,15 +501,51 @@ float DotProductQ5_K(const void* row_data, std::span<const float> vec,
 
 float DotProductQ6_K(const void* row_data, std::span<const float> vec,
                      std::size_t k) {
+  // T5 fix: hoisted structured decode as in DequantizeQ6_K; loop order is
+  // ascending element order, so accumulation is bit-identical.
   const auto* blocks = static_cast<const block_q6_K*>(row_data);
   const std::size_t nb = k / 256;
   float sum = 0.0F;
 
   for (std::size_t b = 0; b < nb; ++b) {
+    const float d = Fp16ToFloat(blocks[b].d);
     const float* v = vec.data() + b * 256;
-
-    for (std::size_t i = 0; i < 256; ++i) {
-      sum += Q6Value(blocks[b], i) * v[i];
+    for (std::size_t half = 0; half < 2; ++half) {
+      const std::size_t ql_base = half * 64;
+      for (std::size_t segment = 0; segment < 4; ++segment) {
+        for (std::size_t lg = 0; lg < 2; ++lg) {
+          const std::size_t scale_index = (half * 8) + lg + (segment * 2);
+          const float ds =
+              d * static_cast<float>(blocks[b].scales[scale_index]);
+          for (std::size_t lane = lg * 16; lane < lg * 16 + 16; ++lane) {
+            const std::uint8_t qh = blocks[b].qh[(half * 32) + lane];
+            std::uint8_t low = 0;
+            std::uint8_t high = 0;
+            switch (segment) {
+              case 0:
+                low = blocks[b].ql[ql_base + lane] & 0x0FU;
+                high = qh & 0x03U;
+                break;
+              case 1:
+                low = blocks[b].ql[ql_base + 32 + lane] & 0x0FU;
+                high = (qh >> 2U) & 0x03U;
+                break;
+              case 2:
+                low = blocks[b].ql[ql_base + lane] >> 4U;
+                high = (qh >> 4U) & 0x03U;
+                break;
+              default:
+                low = blocks[b].ql[ql_base + 32 + lane] >> 4U;
+                high = (qh >> 6U) & 0x03U;
+                break;
+            }
+            const auto quant = static_cast<std::int8_t>(
+                static_cast<int>((high << 4U) | low) - 32);
+            const std::size_t i = (half * 128) + (segment * 32) + lane;
+            sum += (ds * static_cast<float>(quant)) * v[i];
+          }
+        }
+      }
     }
   }
   return sum;
@@ -380,16 +553,35 @@ float DotProductQ6_K(const void* row_data, std::span<const float> vec,
 
 float DotProductQ3_K(const void* row_data, std::span<const float> vec,
                      std::size_t k) {
+  // T5 fix: hoisted structured decode as in DequantizeQ3_K; loop order is
+  // ascending element order, so accumulation is bit-identical.
   const auto* blocks = static_cast<const block_q3_K*>(row_data);
   const std::size_t nb = k / 256;
   float sum = 0.0F;
 
   for (std::size_t b = 0; b < nb; ++b) {
     const auto scales = UnpackQ3Scales(blocks[b].scales);
+    const float d = Fp16ToFloat(blocks[b].d);
     const float* v = vec.data() + b * 256;
-
-    for (std::size_t i = 0; i < 256; ++i) {
-      sum += Q3Value(blocks[b], scales, i) * v[i];
+    for (std::size_t half = 0; half < 2; ++half) {
+      for (std::size_t pair = 0; pair < 4; ++pair) {
+        const std::uint8_t shift = static_cast<std::uint8_t>(2U * pair);
+        const std::uint8_t high_mask =
+            static_cast<std::uint8_t>(1U << ((half * 4) + pair));
+        for (std::size_t lg = 0; lg < 2; ++lg) {
+          const std::size_t scale_index = (half * 8) + (pair * 2) + lg;
+          const float ds = d * static_cast<float>(scales[scale_index]);
+          for (std::size_t lane = lg * 16; lane < lg * 16 + 16; ++lane) {
+            const auto low = static_cast<std::int8_t>(
+                (blocks[b].qs[(half * 32) + lane] >> shift) & 0x03U);
+            const auto quant = static_cast<std::int8_t>(
+                static_cast<int>(low) -
+                ((blocks[b].hmask[lane] & high_mask) != 0 ? 0 : 4));
+            const std::size_t i = (half * 128) + (pair * 32) + lane;
+            sum += (ds * static_cast<float>(quant)) * v[i];
+          }
+        }
+      }
     }
   }
   return sum;
@@ -689,21 +881,69 @@ void DequantizeIQ4_NL(const void* src, float* dst, std::size_t k) {
 }
 
 void DequantizeIQ4_XS(const void* src, float* dst, std::size_t k) {
+  // T5 fix: sub-block structured decode; per-element arithmetic is
+  // Iq4XsValue's exactly -- (d*(ls-32)) * codebook[code] -- with the scale
+  // hoisted per 32-element sub-block. Bit-identical.
   const auto* blocks = static_cast<const block_iq4_xs*>(src);
   const std::size_t nb = k / 256;
   for (std::size_t b = 0; b < nb; ++b) {
-    for (std::size_t i = 0; i < 256; ++i) {
-      dst[(b * 256) + i] = Iq4XsValue(blocks[b], i);
+    const float d = Fp16ToFloat(blocks[b].d);
+    float* y = dst + (b * 256);
+    for (std::size_t ib = 0; ib < 8; ++ib) {
+      const int ls = static_cast<int>(
+                         (blocks[b].scales_l[ib / 2] >> (4U * (ib % 2))) &
+                         0x0FU) |
+                     static_cast<int>(
+                         ((blocks[b].scales_h >> (2U * ib)) & 0x03U) << 4U);
+      const float ds = d * static_cast<float>(ls - 32);
+      float* yb = y + ib * 32;
+      for (std::size_t within = 0; within < 32; ++within) {
+        const std::uint8_t packed =
+            blocks[b].qs[(ib * 16) + (within % 16)];
+        const std::uint8_t code =
+            within >= 16 ? (packed >> 4U) : (packed & 0x0FU);
+        yb[within] = ds * static_cast<float>(kValuesIq4Nl[code]);
+      }
     }
   }
 }
 
 void DequantizeIQ3_S(const void* src, float* dst, std::size_t k) {
+  // T5 fix: (sub-block, group-of-8) structured decode; per-element
+  // arithmetic is Iq3sValue's exactly -- db * grid_byte, negated when the
+  // sign bit is set, with db = d * (1 + 2*scale_nibble) -- with db, the two
+  // grid lookups and the sign byte hoisted per group of eight. Bit-identical.
   const auto* blocks = static_cast<const block_iq3_s*>(src);
   const std::size_t nb = k / 256;
   for (std::size_t b = 0; b < nb; ++b) {
-    for (std::size_t i = 0; i < 256; ++i) {
-      dst[(b * 256) + i] = Iq3sValue(blocks[b], i);
+    const float d = Fp16ToFloat(blocks[b].d);
+    float* y = dst + (b * 256);
+    for (std::size_t ib32 = 0; ib32 < 8; ++ib32) {
+      const std::uint8_t scale_byte = blocks[b].scales[ib32 / 2];
+      const int scale_nibble = static_cast<int>(
+          (ib32 % 2 == 0) ? (scale_byte & 0x0FU)
+                          : static_cast<unsigned>(scale_byte >> 4U));
+      const float db = d * static_cast<float>(1 + (2 * scale_nibble));
+      const std::uint8_t qh_byte = blocks[b].qh[ib32];
+      float* yb = y + ib32 * 32;
+      for (std::size_t l = 0; l < 4; ++l) {
+        const std::uint8_t sign_byte = blocks[b].signs[(ib32 * 4) + l];
+        for (std::size_t half = 0; half < 2; ++half) {
+          const std::size_t qs_index = (ib32 * 8) + (2 * l) + half;
+          const int shift = static_cast<int>(8 - (2 * l) - half);
+          const std::uint32_t grid_index =
+              static_cast<std::uint32_t>(blocks[b].qs[qs_index]) |
+              ((static_cast<std::uint32_t>(qh_byte) << shift) & 256U);
+          const auto* grid =
+              reinterpret_cast<const std::uint8_t*>(&kIq3sGrid[grid_index]);
+          for (std::size_t jj = 0; jj < 4; ++jj) {
+            const std::size_t j = half * 4 + jj;
+            const bool negate = (sign_byte & kSignMaskIq2xs[j]) != 0;
+            const float magnitude = static_cast<float>(grid[jj]);
+            yb[(l * 8) + j] = negate ? -db * magnitude : db * magnitude;
+          }
+        }
+      }
     }
   }
 }
@@ -724,13 +964,29 @@ float DotProductIQ4_NL(const void* row_data, std::span<const float> vec,
 
 float DotProductIQ4_XS(const void* row_data, std::span<const float> vec,
                        std::size_t k) {
+  // T5 fix: hoisted sub-block decode as in DequantizeIQ4_XS; ascending
+  // accumulation order, bit-identical.
   const auto* blocks = static_cast<const block_iq4_xs*>(row_data);
   const std::size_t nb = k / 256;
   float sum = 0.0F;
   for (std::size_t b = 0; b < nb; ++b) {
+    const float d = Fp16ToFloat(blocks[b].d);
     const float* v = vec.data() + (b * 256);
-    for (std::size_t i = 0; i < 256; ++i) {
-      sum += Iq4XsValue(blocks[b], i) * v[i];
+    for (std::size_t ib = 0; ib < 8; ++ib) {
+      const int ls = static_cast<int>(
+                         (blocks[b].scales_l[ib / 2] >> (4U * (ib % 2))) &
+                         0x0FU) |
+                     static_cast<int>(
+                         ((blocks[b].scales_h >> (2U * ib)) & 0x03U) << 4U);
+      const float ds = d * static_cast<float>(ls - 32);
+      const float* vb = v + ib * 32;
+      for (std::size_t within = 0; within < 32; ++within) {
+        const std::uint8_t packed =
+            blocks[b].qs[(ib * 16) + (within % 16)];
+        const std::uint8_t code =
+            within >= 16 ? (packed >> 4U) : (packed & 0x0FU);
+        sum += (ds * static_cast<float>(kValuesIq4Nl[code])) * vb[within];
+      }
     }
   }
   return sum;
@@ -738,13 +994,42 @@ float DotProductIQ4_XS(const void* row_data, std::span<const float> vec,
 
 float DotProductIQ3_S(const void* row_data, std::span<const float> vec,
                       std::size_t k) {
+  // T5 fix: hoisted group decode as in DequantizeIQ3_S. NOTE the value
+  // expression preserves Iq3sValue's form (negate ? -db*mag : db*mag)
+  // before the multiply, and accumulation stays ascending: bit-identical.
   const auto* blocks = static_cast<const block_iq3_s*>(row_data);
   const std::size_t nb = k / 256;
   float sum = 0.0F;
   for (std::size_t b = 0; b < nb; ++b) {
+    const float d = Fp16ToFloat(blocks[b].d);
     const float* v = vec.data() + (b * 256);
-    for (std::size_t i = 0; i < 256; ++i) {
-      sum += Iq3sValue(blocks[b], i) * v[i];
+    for (std::size_t ib32 = 0; ib32 < 8; ++ib32) {
+      const std::uint8_t scale_byte = blocks[b].scales[ib32 / 2];
+      const int scale_nibble = static_cast<int>(
+          (ib32 % 2 == 0) ? (scale_byte & 0x0FU)
+                          : static_cast<unsigned>(scale_byte >> 4U));
+      const float db = d * static_cast<float>(1 + (2 * scale_nibble));
+      const std::uint8_t qh_byte = blocks[b].qh[ib32];
+      const float* vb = v + ib32 * 32;
+      for (std::size_t l = 0; l < 4; ++l) {
+        const std::uint8_t sign_byte = blocks[b].signs[(ib32 * 4) + l];
+        for (std::size_t half = 0; half < 2; ++half) {
+          const std::size_t qs_index = (ib32 * 8) + (2 * l) + half;
+          const int shift = static_cast<int>(8 - (2 * l) - half);
+          const std::uint32_t grid_index =
+              static_cast<std::uint32_t>(blocks[b].qs[qs_index]) |
+              ((static_cast<std::uint32_t>(qh_byte) << shift) & 256U);
+          const auto* grid =
+              reinterpret_cast<const std::uint8_t*>(&kIq3sGrid[grid_index]);
+          for (std::size_t jj = 0; jj < 4; ++jj) {
+            const std::size_t j = half * 4 + jj;
+            const bool negate = (sign_byte & kSignMaskIq2xs[j]) != 0;
+            const float magnitude = static_cast<float>(grid[jj]);
+            const float value = negate ? -db * magnitude : db * magnitude;
+            sum += value * vb[(l * 8) + j];
+          }
+        }
+      }
     }
   }
   return sum;

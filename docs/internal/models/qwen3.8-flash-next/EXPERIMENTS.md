@@ -1,5 +1,19 @@
 # Qwen3.8 Flash-Next experiments
 
+## Aesir IQ prior evidence adoption (transplant T2) (November 30, 2026)
+
+The Aesir wave campaign's IQ prior evidence (cross-audit Piece 01) is
+adopted for the shared family library under transplant T2 and
+transcribed in the 27B model's evidence note:
+[AESIR-IQ-PRIOR-EVIDENCE.md](../qwen3.8-27b/AESIR-IQ-PRIOR-EVIDENCE.md).
+It records the nine families' per-rung teacher-forcing verdicts, the
+crowns, the IQ fidelity knowledge (IQ2_M proven faithful; IQ1_S
+token-exact parity NOT PROVEN BY CONSTRUCTION, graded
+faithful-by-coherence) and the grading discipline (teacher-forcing
+rank + logit gap on the raw prompt; near-tie band rank <=2 with
+sub-logit gap). Flash-Next IQ work grades against the same prior;
+this section claims no new measurement.
+
 ## Decode prefetch and depth tuning (November 27, 2026)
 
 Main `f0733481`, ROCm 10.1, UD-Q4_K_XL, autoregressive, `gufo bench -p 2048 -n 64 -d 0,16384`.

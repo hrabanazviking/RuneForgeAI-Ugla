@@ -42,6 +42,12 @@ void gemma4_provider_register(gufo::ext::Registry& registry) {
                                 .min_draft_tokens = 1,
                                 .draft_policy = "calibrated",
                                 .draft_policies = {"calibrated", "confidence",
+                                                   "fixed"}},
+                               {.backend = "lookup",
+                                .max_draft_tokens = 7,
+                                .min_draft_tokens = 1,
+                                .draft_policy = "calibrated",
+                                .draft_policies = {"calibrated", "confidence",
                                                    "fixed"}}},
   });
 }

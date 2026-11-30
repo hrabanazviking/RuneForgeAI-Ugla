@@ -250,8 +250,15 @@ public:
                 .incremental_prefill = true,
                 .final_token_advance_required = false,
                 .incremental_text_is_exact = true,
-                .multi_token_decode = model_->HasMtp(),
-                .batched_multi_token_decode = model_->HasMtp(),
+                // Multi-token decode is the speculative path: MTP
+                // drafting, or prompt-lookup copies when lookup
+                // speculation is on. Without either, a decode step
+                // yields exactly one token and the scheduler's
+                // select-and-advance loop is the right driver.
+                .multi_token_decode =
+                    model_->HasMtp() || model_->options().lookup_speculation,
+                .batched_multi_token_decode =
+                    model_->HasMtp() || model_->options().lookup_speculation,
                 .batched_multi_token_decode_max_width = 8,
                 .prefix_reuse = true,
                 .in_pass_checkpoint = true,
@@ -560,8 +567,13 @@ public:
     CoverThoughtHeader(Get(state), sampler);
     auto& session = Get(state).session();
     // Select-and-advance samples Logits(), which only predicts the next
-    // token while no emitted token is pending.
-    if (!model_->HasMtp() || (max_tokens == 1 && !session.HasPendingToken())) {
+    // token while no emitted token is pending. The engine DecodeStep is
+    // the speculative path: MTP drafting when the model carries a head,
+    // prompt-lookup copies when lookup speculation is on; with neither,
+    // select-and-advance is the whole story.
+    const bool speculative =
+        model_->HasMtp() || model_->options().lookup_speculation;
+    if (!speculative || (max_tokens == 1 && !session.HasPendingToken())) {
       return TextModelRunner::DecodeStep(state, max_tokens, sampler);
     }
     if (session.Position() >= max_context_) {
@@ -903,10 +915,14 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
     const ext::TextRunnerOptions& options, std::string* error) {
   const auto& speculative = options.speculative;
   const bool mtp = speculative.backend == ext::TextSpeculativeBackend::kMtp;
-  if (speculative.backend != ext::TextSpeculativeBackend::kDisabled && !mtp) {
+  const bool lookup =
+      speculative.backend == ext::TextSpeculativeBackend::kLookup;
+  if (speculative.backend != ext::TextSpeculativeBackend::kDisabled && !mtp &&
+      !lookup) {
     SetError(error,
-             "Gemma 4 HTTP models support only MTP speculative decoding "
-             "(--speculative mtp --mtp-model)");
+             "Gemma 4 HTTP models support only MTP or lookup speculative "
+             "decoding (--speculative mtp --mtp-model, or "
+             "--speculative lookup)");
     return nullptr;
   }
   if (mtp && (speculative.draft_model_path.empty() ||
@@ -918,6 +934,7 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
   ModelOptions model_options{
       .max_context = options.max_context,
       .mtp_model_path = mtp ? speculative.draft_model_path : std::string{},
+      .lookup_speculation = lookup,
       .draft_tokens = speculative.max_draft_tokens,
       .min_draft_tokens = speculative.min_draft_tokens,
   };

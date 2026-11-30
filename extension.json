@@ -17,7 +17,7 @@
         "gemma-4-31B-it-qat",
         "gemma-4-26B-A4B-it"
       ],
-      "speculative": ["mtp"],
+      "speculative": ["mtp", "lookup"],
       "target": "gufo_gemma4_text",
       "entry": "gemma4_provider_register",
       "serving": {"draft_options": {"mtp": "--mtp-model"}}

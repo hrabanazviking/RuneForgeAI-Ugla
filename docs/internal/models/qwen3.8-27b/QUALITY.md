@@ -538,3 +538,27 @@ executor-level batched decode/verification proof stands as the
 only batched evidence.
 
 (e) speculative == AR: NOT CHECKED behaviourally on these artifacts — no MTP weights exist in them for a speculative surface to engage; surface behaviour recorded verbatim in spec-e-*.json. Route-table evidence (T1b) stands: MTP verification rides the same kHipQuantDirect resolver admitted for IQ2_XS/IQ2_S/IQ3_XXS. Verbatim surface output (all three rungs, rc=1): "Error creating GPU MTP model: Unsupported Qwen MTP tensor type for token_embd.weight: Q5_K" — the MTP model creation refuses on the Q5_K embedding before any speculative step; no MTP/nextn tensors exist in the artifacts (398 tensors, none) for it to engage.
+
+## IQ1_S admission criteria — T3 coherence grading (2026-11-30)
+
+IQ1_S (and IQ1_M) admission to the Qwen route is graded under the
+coherence measure adopted in T3, not the ≥95% rank≤2 matched-token
+band used for IQ2_XS/IQ2_S/IQ3_XXS above. Token-exact parity is
+impossible by construction for IQ1_S (ggml CPU vs CUDA kernels
+disagree; Aesir S-029 / court D-01) and is recorded as the standing
+caveat in any IQ1_S entry. A rung passes iff: (1) the grading
+artifact's parsed census proves genuine IQ1_S tensors; (2) the
+decoder's dequant is bit-exact vs the CPU `DequantizeRow` oracle,
+itself bit-exact vs ggml on the same artifact; (3) greedy
+generations on the fixed raw-prompt battery (factual / prose /
+structured, raw prompts, oracle backend recorded per row) fall in
+the same behaviour class as the reference implementation's own
+generations on the same file — no scorer failure class the
+reference does not itself exhibit on the same prompt; (4) the
+verdict is filed as COHERENCE-FAITHFUL, NOT PROVEN BY CONSTRUCTION
+(standing caveat), or a comparator-stability re-check carried open
+with criteria. Method, pins, measurements, and the four-case proof
+gate (Zen, SmolLM2, Oprius-i1, Gemma-4 — all four classified in
+Aesir's court's classes from Gufo-side measurements):
+[T3_IQ1S_COHERENCE_GRADING.md](T3_IQ1S_COHERENCE_GRADING.md);
+practice text in [testing.md](../../testing.md#sub-2-bit-coherence-grading-iq1_s-class).

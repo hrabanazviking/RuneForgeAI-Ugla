@@ -440,3 +440,47 @@ throughput separately. Run baseline and candidate close together; add
 repetitions only when noise or a suspected regression requires them.
 Record hardware/software identities and the exact timed scope. Use
 [profiling tools](performance.md) to explain a gain before retaining it.
+
+## Sub-2-bit coherence grading (IQ1_S class)
+
+Adopted from Project Aesir's S-095 design (transfer roadmap T3;
+full method, evidence, and the four-case proof gate in
+[the T3 record](models/qwen3.8-27b/T3_IQ1S_COHERENCE_GRADING.md)).
+
+Token-exact parity is impossible by construction for IQ1_S: ggml's
+own CPU and CUDA IQ1_S kernels disagree with each other (Aesir
+S-029, court D-01 — forced ids 25 vs 4142 at sys3 step 1, with
+Q4_K_M/IQ2_M controls 16/16 exact in both backends). Acceptance for
+sub-2-bit rungs (IQ1_S, IQ1_M) is therefore coherence grading:
+expectations derived from the reference implementation's own
+behaviour on the same files, with the kernel disagreement recorded
+as the standing caveat in the rung's QUALITY.md entry.
+
+A sub-2-bit rung is graded on:
+
+- **Census first.** Parse the artifact's tensor-type histogram;
+  filenames lie. Grade only files proven to carry genuine
+  target-type tensors.
+- **Dequant parity.** The CPU `DequantizeRow` oracle must be
+  bit-exact against ggml's dequantization of the same artifact
+  (max_abs_diff = 0), and any new decoder bit-exact against the
+  CPU oracle. Divergent values are a defect; divergent *tokens*
+  are not, for these rungs.
+- **Raw prompts, recorded oracle.** Grade generation against
+  llama.cpp CPU on raw prompts (`llama-completion -no-cnv`;
+  chat-template rendering by any comparator is a comparator
+  artifact). Record the oracle backend per row; CPU vs CPU only.
+- **Behaviour class, not an ideal.** Greedy generations on a fixed
+  factual/prose/structured battery are scored with a pre-registered
+  text scorer (garbage → non-alpha → echo → too short → repetition
+  / low diversity → gibberish → off-topic) and must fall in the
+  same class as the reference's own generations on the same file
+  and prompt. Where the reference itself degrades (it does, at
+  1 bit), that degradation is the expectation.
+- **Evidence vs band.** Teacher-forcing rank/gap is filed as
+  evidence where a forward surface exists; the ≥95% rank≤2
+  matched-token band does not apply to sub-2-bit rungs.
+- **Verdict classes.** COHERENCE-FAITHFUL; NOT PROVEN BY
+  CONSTRUCTION (the standing D-01 caveat, not a rung failure);
+  comparator-stability re-check (carried open with re-open
+  criteria, the D-03 pattern). No unexplained rows.

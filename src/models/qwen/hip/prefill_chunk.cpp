@@ -165,9 +165,13 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
         } else if (batch_size > 1 || w.type == core::GgmlType::kIQ2_XS ||
                    w.type == core::GgmlType::kIQ2_S ||
                    w.type == core::GgmlType::kIQ3_XXS ||
-                   w.type == core::GgmlType::kQ2_K) {
+                   w.type == core::GgmlType::kQ2_K ||
+                   w.type == core::GgmlType::kIQ1_S ||
+                   w.type == core::GgmlType::kIQ1_M ||
+                   w.type == core::GgmlType::kIQ2_XXS) {
           // t1-dense: IQ2_XS / IQ2_S / IQ3_XXS / Q2_K have no
           // LaunchBatchedQuantGEMM instantiation, so they take this
+          // (t1-iq1: IQ1_S / IQ1_M take the same path for the same reason)
           // dequantize-to-BF16 path at every batch size (the BF16 GEMM
           // handles a single row as well).
           LaunchDequantizeToBf16(w.type, w.data, arena_.d_weights_bf16, m * k,

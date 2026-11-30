@@ -106,6 +106,20 @@ struct QwenGemmFormatCapabilities {
     case core::GgmlType::kIQ2_S:
     case core::GgmlType::kIQ3_XXS:
     case core::GgmlType::kQ2_K:
+    // t1-iq1 (T1 second tranche, gated on T3's coherence measure): IQ1_S
+    // and IQ1_M join this group with their own DecodeQuantSub16 decoders,
+    // proven bit-exact against the CPU DequantizeRow oracle on real
+    // pinned blocks (qwen_iq_lowbit_quant_ops_test). Decode + MTP direct;
+    // prefill admitted through the same BF16-dequant fallback as the
+    // first tranche (NOT the WMMA GEMM -- IsNativeWmmaQuant does not
+    // instantiate them); CPU direct stays unadmitted because quant::Dot
+    // has no dispatch for these types.
+    case core::GgmlType::kIQ1_S:
+    case core::GgmlType::kIQ1_M:
+    // t1-iq1 companion: IQ2_XXS joins on the same terms -- the pinned
+    // Zen IQ1 artifacts mix IQ2_XXS x36 (attn_output projections), so
+    // the tranche's serving gate cannot load without its decoder.
+    case core::GgmlType::kIQ2_XXS:
       return {.quantized = true,
               .block_elements = ::gufo::quant::QuantizedBlockElements(type),
               .hip_decode_direct = true,
@@ -115,9 +129,6 @@ struct QwenGemmFormatCapabilities {
     case core::GgmlType::kQ5_0:
     case core::GgmlType::kQ5_1:
     case core::GgmlType::kQ8_1:
-    case core::GgmlType::kIQ2_XXS:
-    case core::GgmlType::kIQ1_S:
-    case core::GgmlType::kIQ1_M:
       return {.quantized = true};
   }
   return {};

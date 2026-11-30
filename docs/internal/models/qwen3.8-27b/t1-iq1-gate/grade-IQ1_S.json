@@ -1,0 +1,59 @@
+{
+  "gate": "t1-iq1 coherence grade (T3 measure)",
+  "rung": "IQ1_S",
+  "artifact": "zen-4b.i1-IQ1_S.gguf",
+  "census": "IQ1_S x176 of 398 tensors (re-verified this run)",
+  "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42",
+  "candidate_backend": "Gufo serve (HIP, dense Qwen3 path), POST /v1/completions, temperature 0",
+  "rows": [
+    {
+      "prompt_id": "P1_factual",
+      "prompt": "The capital of France is",
+      "reference_text": " located in the middle of the\n has been the most important city in the world. The world's most important is the most important. (The same thing. Same definition of the same definition. In the same definition. Same definition. (\n\n",
+      "reference_class": "PASS",
+      "candidate_text": " located in the capital city of Paris. The capital is located in the southwest of France. The capital is located in the capital of the world. Therefore, the capital is located in the capital. Therefore, the capital is located in the capital",
+      "candidate_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "reference_rc": 0,
+      "tf_evidence": {
+        "available": true,
+        "positions": 48,
+        "median_top1_margin": 0.7684,
+        "note": "candidate greedy top-1 margin per position (evidence only; the >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "class_match": false
+    },
+    {
+      "prompt_id": "P2_prose",
+      "prompt": "The old lighthouse stood on the rocky shore, and every night",
+      "reference_text": ", they'd been seeing the old man's eyes have been. The old man's eyes were still in the old house, but the new, and new again, that's the way of the old. But now, the new, and\n\n",
+      "reference_class": "PASS",
+      "candidate_text": ", their father's heart was filled with the feeling of the old lighthouse. When the old lighthouse was located, the lighthouse was located in the same. But as the father's heart was filled, so the mother's heart was",
+      "candidate_class": "PASS",
+      "reference_rc": 0,
+      "tf_evidence": {
+        "available": true,
+        "positions": 48,
+        "median_top1_margin": 0.9273,
+        "note": "candidate greedy top-1 margin per position (evidence only; the >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "class_match": true
+    },
+    {
+      "prompt_id": "P3_structured",
+      "prompt": "Write a JSON object with the keys \"city\" and \"country\" for the capital of France. JSON:",
+      "reference_text": " (json) | |.\n\nAssistant|\n\nAssistant\u00f6k\n| | | | | | | | \n | | | | | | | | | | | | | | | | | | | | | | | | | | | |\n\n",
+      "reference_class": "FAIL_NON_ALPHA",
+      "candidate_text": " (json) means that the solution asks. \n. \n. with nojs. \n. \n\n. \n\n- \n\n. \n\nAssistant.",
+      "candidate_class": "PASS",
+      "reference_rc": 0,
+      "tf_evidence": {
+        "available": true,
+        "positions": 29,
+        "median_top1_margin": 0.6707,
+        "note": "candidate greedy top-1 margin per position (evidence only; the >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "class_match": false
+    }
+  ],
+  "verdict": "CLASS MISMATCH -- see rows"
+}

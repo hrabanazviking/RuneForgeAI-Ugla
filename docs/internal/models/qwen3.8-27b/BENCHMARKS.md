@@ -345,6 +345,35 @@ following 127 streamed tokens.
 | IQ3_XXS HTTP pp (TTFT 3.264 s) | ~627 tok/s | — |
 | IQ3_XXS HTTP tg (streamed) | 12.04 tok/s | — |
 
+### T1 second tranche (IQ1_S / IQ1_M, 2026-11-30)
+
+Same gate shape, artifacts from `~/src/t3-fixtures/zen/` (pins in
+QUALITY.md's second-tranche section); raw outputs in
+`t1-iq1-gate/`. Gufo in-process numbers are the clean-window pass
+of record; contended repeats are filed as variance in QUALITY.md
+and BASELINE-IQ1.md — walls under contention are not baselines.
+HTTP rows: side instance on spare port 18499, prompt = harness
+fixture x45 (1755 tokens by the server's own usage count), pp
+from TTFT, tg from the streamed tokens that followed.
+
+| Workload | Gufo GPU (this gate) | llama.cpp CPU reference (T1b) |
+| --- | ---: | ---: |
+| IQ1_S pp2048 (gufo bench, -r 3 warm) | 523.10 ± 10.43 tok/s | pp ~3300: 403.8 tok/s |
+| IQ1_S tg128 (gufo bench, -r 3 warm) | 54.24 ± 0.14 tok/s | tg128 @ ~3300: 27.2 tok/s |
+| IQ1_M pp2048 (gufo bench, clean window) | 518.89 tok/s | (same reference column) |
+| IQ1_M tg128 (gufo bench, clean window) | 50.37 tok/s | (same reference column) |
+| IQ1_S HTTP pp (TTFT, 1755 tok) | ~341 tok/s | — |
+| IQ1_S HTTP tg (streamed) | 4.11 tok/s | — |
+| IQ1_M HTTP pp (TTFT, 1755 tok) | ~455 tok/s | — |
+| IQ1_M HTTP tg (streamed) | 11.27 tok/s | — |
+
+The streamed-HTTP tg gap against the in-process bench (~50 tok/s)
+reappears on both IQ1 rungs (11.27 and, on a worse pass, 4.11) —
+the serving-stack gap the dense gate recorded, unchanged by this
+tranche. IQ1_M doubles as the mix's IQ2_XXS-carrying artifact:
+its bench exercises the companion IQ2_XXS decoder on every
+attn_output projection.
+
 The streamed-HTTP tg (~12 tok/s on every rung) sits far below the
 in-process bench tg (~50 tok/s): that gap is a property of the
 HTTP streaming serving path as measured by this gate, recorded

@@ -1,0 +1,59 @@
+{
+  "gate": "t1-iq1 coherence grade (T3 measure)",
+  "rung": "IQ1_M",
+  "artifact": "zen-4b.i1-IQ1_M.gguf",
+  "census": "IQ1_M x176 of 398 tensors (re-verified this run)",
+  "oracle_backend": "llama.cpp CPU llama-completion -no-cnv -ngl 0, greedy, seed 42",
+  "candidate_backend": "Gufo serve (HIP, dense Qwen3 path), POST /v1/completions, temperature 0",
+  "rows": [
+    {
+      "prompt_id": "P1_factual",
+      "prompt": "The capital of France is",
+      "reference_text": " Paris, Paris is a very important capital of France, so France is the capital of France, so France is France, France is France, France is France, France is France, France is France, France is France, France is France,\n\n",
+      "reference_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "candidate_text": " Paris, France's largest city. Paris is the most populated city in France. Paris is a city of France. The capital of France is Paris. Paris is a city of France. Paris is the capital of France. Paris is the capital",
+      "candidate_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "reference_rc": 0,
+      "tf_evidence": {
+        "available": true,
+        "positions": 48,
+        "median_top1_margin": 0.8476,
+        "note": "candidate greedy top-1 margin per position (evidence only; the >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "class_match": true
+    },
+    {
+      "prompt_id": "P2_prose",
+      "prompt": "The old lighthouse stood on the rocky shore, and every night",
+      "reference_text": ", the wind whipped the sails of the ship, causing the lighthouse to sway dangerously. The lighthouse stood in the old lighthouse, standing in the old stone of the old stone of the old stone of the old stone of the old\n\n",
+      "reference_class": "PASS",
+      "candidate_text": ", the wind whipped the sails of the ship, causing the lighthouse to sway dangerously. The old man stood, his old age seemed to be a thing of the past, but every night, the wind seemed to have a mind of its",
+      "candidate_class": "PASS",
+      "reference_rc": 0,
+      "tf_evidence": {
+        "available": true,
+        "positions": 48,
+        "median_top1_margin": 1.077,
+        "note": "candidate greedy top-1 margin per position (evidence only; the >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "class_match": true
+    },
+    {
+      "prompt_id": "P3_structured",
+      "prompt": "Write a JSON object with the keys \"city\" and \"country\" for the capital of France. JSON:",
+      "reference_text": " Write a JSON object with the key \"country\" and include the capital of France. JSON: Write a JSON object with the key \"country\" and include the capital of France. Write the JSON object with the key \"country\" and include\n\n",
+      "reference_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "candidate_text": " Write down the JSON object that represents the capital of France. What is the capital of France? Write down the JSON object that represents the capital of France. Write down the JSON object that represents the capital of France. What is the capital of",
+      "candidate_class": "FAIL_REPETITION_LOW_DIVERSITY",
+      "reference_rc": 0,
+      "tf_evidence": {
+        "available": true,
+        "positions": 48,
+        "median_top1_margin": 1.741,
+        "note": "candidate greedy top-1 margin per position (evidence only; the >=95% band does not apply to sub-2-bit rungs)"
+      },
+      "class_match": true
+    }
+  ],
+  "verdict": "PASS"
+}

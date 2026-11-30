@@ -122,8 +122,30 @@ void TestFormatCapabilities() {
     Check(DescribeQwenGemmFormat(type).hip_prefill_direct,
           "t1-dense HIP prefill admitted via BF16 dequant fallback");
   }
-  Check(!DescribeQwenGemmFormat(GgmlType::kIQ2_XXS).hip_decode_direct,
-        "IQ2_XXS stays unadmitted in T1a");
+  // t1-iq1 (T1 second tranche): IQ1_S / IQ1_M are decode-direct under
+  // the same terms as the first tranche (CPU non-direct, prefill via
+  // the BF16 dequant fallback).
+  for (const auto type : {GgmlType::kIQ1_S, GgmlType::kIQ1_M}) {
+    Check(DescribeQwenGemmFormat(type).quantized,
+          "t1-iq1 format is quantized");
+    Check(DescribeQwenGemmFormat(type).block_elements == 256,
+          "t1-iq1 block geometry");
+    Check(DescribeQwenGemmFormat(type).hip_decode_direct,
+          "t1-iq1 HIP decode support");
+    Check(!DescribeQwenGemmFormat(type).cpu_direct,
+          "t1-iq1 CPU stays non-direct (no quant::Dot dispatch)");
+    Check(DescribeQwenGemmFormat(type).hip_prefill_direct,
+          "t1-iq1 HIP prefill admitted via BF16 dequant fallback");
+  }
+  // t1-iq1: IQ2_XXS was unadmitted in T1a; the second tranche admits
+  // it as a companion (the Zen IQ1 artifacts mix it x36) on the same
+  // terms as IQ1_S / IQ1_M.
+  Check(DescribeQwenGemmFormat(GgmlType::kIQ2_XXS).hip_decode_direct,
+        "t1-iq1 IQ2_XXS HIP decode support");
+  Check(!DescribeQwenGemmFormat(GgmlType::kIQ2_XXS).cpu_direct,
+        "t1-iq1 IQ2_XXS CPU stays non-direct");
+  Check(DescribeQwenGemmFormat(GgmlType::kIQ2_XXS).hip_prefill_direct,
+        "t1-iq1 IQ2_XXS HIP prefill via BF16 dequant fallback");
 }
 
 void TestCpuRoutes() {
@@ -193,6 +215,19 @@ void TestDecodeAndMtpRoutes() {
     Check(Route(type, 1, 512, QwenGemmMode::kHipDecode) ==
               QwenGemmRoute::kHipQuantDirect,
           "t1-iq decode direct route at K=512");
+  }
+  // t1-iq1: IQ1_S / IQ1_M resolve decode and MTP as quant-direct,
+  // exactly like the first tranche.
+  for (const auto type : {GgmlType::kIQ1_S, GgmlType::kIQ1_M}) {
+    Check(Route(type, 1, 256, QwenGemmMode::kHipDecode) ==
+              QwenGemmRoute::kHipQuantDirect,
+          "t1-iq1 decode direct route");
+    Check(Route(type, 1, 256, QwenGemmMode::kHipMtp) ==
+              QwenGemmRoute::kHipQuantDirect,
+          "t1-iq1 MTP direct route");
+    Check(Route(type, 1, 256, QwenGemmMode::kCpu) ==
+              QwenGemmRoute::kRejected,
+          "t1-iq1 CPU route rejected (no quant::Dot dispatch)");
   }
   Check(Route(GgmlType::kBF16, 256, 4096, QwenGemmMode::kHipMtp) ==
             QwenGemmRoute::kHipBf16Wave32Single,

@@ -562,3 +562,137 @@ gate (Zen, SmolLM2, Oprius-i1, Gemma-4 — all four classified in
 Aesir's court's classes from Gufo-side measurements):
 [T3_IQ1S_COHERENCE_GRADING.md](T3_IQ1S_COHERENCE_GRADING.md);
 practice text in [testing.md](../../testing.md#sub-2-bit-coherence-grading-iq1_s-class).
+
+## T1 second tranche — IQ1_S / IQ1_M admission gate (2026-11-30)
+
+Gate run on the T3 head (adbd57dd) + this tranche, harness
+`tools/gufo/t1_iq1_gate.py`; raw outputs banked in `t1-iq1-gate/`
+beside this file. Graded under the T3 coherence measure filed
+above — NOT the ≥95% band. Oracle backend per row: reference
+llama.cpp CPU (`llama-completion -no-cnv -ngl 0`, greedy, seed 42,
+48 tokens, raw prompts); candidate Gufo serve (HIP, dense Qwen3
+path, POST /v1/completions, temperature 0) on a side instance
+(spare port 18499, torn down; resident untouched).
+
+Decoders (values gate): `DecodeQuantSub16` gains IQ1_S (50 B) and
+IQ1_M (56 B) cases mirroring CPU `DequantizeIQ1_S` /
+`DequantizeIQ1_M` exactly (IQ1_M folds its per-8-group delta into
+the integer channel: (dl/8)·(8·grid ± 1), bit-exact by the same
+one-rounding argument). Element parity vs `DequantizeRow` is
+**bit-exact, max abs err 0, zero differing elements** on: IQ1_S —
+640 real blocks / 8 tensors from the pinned Zen IQ1_S artifact,
+640 / 8 from SmolLM2 i1-IQ1_S, 260 from synth512 Fixture B, 256
+PRNG; IQ1_M — 640 real blocks / 8 tensors from the pinned Zen
+IQ1_M artifact, 260 synth512, 256 PRNG. Decode GEMV worst relative
+error ≤ 1.1e-8 (tolerance 1e-6). Companion admission (required by
+the artifacts' own mix): IQ2_XXS (66 B) decoder on the identical
+pattern — the Zen IQ1 files carry IQ2_XXS×36 (attn_output
+projections) and refused to load without it (`Unsupported
+projection tensor type for blk.0.attn_output.weight: IQ2_XXS`,
+observed live); its parity is likewise bit-exact (640 real Zen
+blocks + 256 PRNG).
+
+Route admission (same honesty shape as the first tranche):
+`hip_decode_direct` for IQ1_S / IQ1_M / IQ2_XXS (decode + MTP
+resolver parity, `qwen_gemm_route_test`); prefill admitted via
+the dense slice's BF16-dequant fallback (`prefill_chunk.cpp` +
+`LaunchDequantizeToBf16` generic Sub16 kernel), NOT the WMMA GEMM
+(`IsNativeWmmaQuant` unchanged); CPU direct NOT admitted
+(`quant::Dot` has no dispatch for these types — reason in
+`gemm_route.hpp` + route test asserts the CPU route rejects).
+Embedding role unchanged (both Zen artifacts' token_embd is Q5_K,
+already admitted; the first tranche set the same precedent).
+Silent-no-op audit at the tranche's new shapes: block geometry
+50/56/66 B — the only telemetry-only fallback found on these
+types' paths was `LaunchDequantizeToBf16`'s unsupported-type
+no-op, now covered by the generic Sub16 branch; head_dim is
+unchanged (128, dense path already audited by the dense slice).
+
+### IQ1_S — Zen-4b.i1-IQ1_S.gguf (pin: mradermacher/zen-4b-i1-GGUF @ f8075c89, 1,055,256,256 B, sha256 ca06b609…)
+
+- Census: IQ1_S×176 of 398 tensors ✓ (re-verified this run; mix:
+  IQ2_XXS×36, Q4_K×36, Q2_K×4, Q5_K×1, F32×145).
+- Values: GPU decoder bit-exact vs the CPU oracle (above); the
+  oracle itself is bit-exact vs ggml on this file (T3: 4.02B
+  elements, max_abs_diff 0) ✓.
+- Behaviour (candidate vs the reference's own generations):
+  P1 factual — reference PASS (sentence-shaped, semantically
+  looping: "the most important city in the world… Same definition
+  of the same definition"); candidate FAIL_REPETITION_LOW_DIVERSITY
+  (sentence-shaped and on-topic — "located in the capital city of
+  Paris…" — but falls into a tighter word-level loop: unique
+  ratio 0.286 vs the reference's 0.421, one 3-gram ×5). **Class
+  does not match on this prompt.** P2 prose — PASS vs PASS ✓
+  (candidate fluent, unique ratio 0.514 vs reference 0.556).
+  P3 structured — reference FAIL_NON_ALPHA (pipe-table debris, no
+  JSON — the collapse T3 filed for this file); candidate PASS by
+  scorer (degraded prose, no JSON either — no failure class the
+  reference does not exhibit, and not worse in kind) ✓.
+- Verdict: **route admitted; coherence grade NOT CLEAN — one row
+  (P1) below the reference's own class, recorded as measured, not
+  rounded up.** Standing caveat: NOT PROVEN BY CONSTRUCTION
+  (D-01). The candidate exhibits no garbage / non-alpha / echo
+  failure anywhere and the forward path is the same one graded
+  FAITHFUL at IQ2_XS/IQ3_XXS, so the P1 gap is filed as a
+  trajectory-into-a-tighter-attractor divergence at 1.06 bpw, not
+  an engine defect. Re-open criterion: re-grade on an expanded
+  battery (≥8 prompts, 128 tokens) — if the candidate's
+  repetition-class share matches the reference's own share across
+  the battery, the grade revises to COHERENCE-FAITHFUL.
+- Teacher-forcing evidence (candidate greedy top-1 margin,
+  median): P1 0.77, P2 0.93, P3 0.67 — evidence only per T3.
+- (d) Bench: in-process `gufo bench` pp2048 523.10 ± 10.43 /
+  tg128 54.24 ± 0.14 tok/s (warm, -r 3, clean window); HTTP side
+  instance pp ≈ 341 (1755-token TTFT), streamed tg 4.11 — the
+  streamed-tg serving gap again, worse on this pass; a cold
+  single-rep bench under contention read 407.69 / 27.48 and is
+  filed as variance, not the baseline. Reference column (banked
+  T1b, llama.cpp CPU @ ~3300 depth): pp 403.8, tg128 27.2.
+- (e) speculative == AR: NOT CHECKED behaviourally — no MTP
+  weights exist in this artifact (398 tensors, none). Verbatim
+  surface (rc=1): "Error creating GPU MTP model: Unsupported Qwen
+  MTP tensor type for token_embd.weight: Q5_K". Route-table
+  evidence: MTP rides the same kHipQuantDirect resolver.
+
+### IQ1_M — Zen-4b.i1-IQ1_M.gguf (pin: same repo @ f8075c89, 1,127,018,176 B, sha256 97c4cb24…, recorded before fetch, verified after)
+
+- Census: IQ1_M×176 of 398 tensors ✓ (mix identical in shape to
+  the IQ1_S file: IQ2_XXS×36, Q4_K×36, Q2_K×4, Q5_K×1, F32×145).
+  A genuine-IQ1_M qwen3 artifact exists in the pinned repo, so
+  IQ1_M is graded at serving level, not merely decoder+route.
+- Values: GPU decoder bit-exact vs the CPU oracle (above) ✓.
+- Behaviour: P1 — FAIL_REPETITION_LOW_DIVERSITY vs the same
+  class in the reference (both collapse into a "France is
+  France" loop) ✓. P2 — PASS vs PASS ✓ (candidate and reference
+  share the exact opening trajectory: "the wind whipped the
+  sails of the ship, causing the lighthouse to sway
+  dangerously."). P3 — FAIL_REPETITION_LOW_DIVERSITY vs the same
+  class in the reference (both echo the instruction in a loop;
+  neither produces JSON) ✓.
+- Verdict: **COHERENCE-FAITHFUL** under the T3 measure (all three
+  rows in the reference's own behaviour class), with the standing
+  NOT PROVEN BY CONSTRUCTION caveat (D-01) recorded as a property
+  of the rung, not a failure.
+- Teacher-forcing evidence (median top-1 margin): P1 0.85,
+  P2 1.08, P3 1.74 — evidence only.
+- (d) Bench: in-process pp2048 518.89 / tg128 50.37 tok/s
+  (clean window, -r 1 of record in bench-http-IQ1_M.json);
+  repeated -r 3 passes under GPU contention (resident in bursty
+  production use) read 250.23 ± 121.82 / 15.00 ± 9.07 and are
+  filed as contention variance — walls under contention are not
+  baselines. HTTP: pp ≈ 455 (1755-token TTFT), streamed tg 11.27.
+- (e) speculative == AR: NOT CHECKED behaviourally — same fixed
+  verdict and verbatim Q5_K MTP refusal as IQ1_S (above).
+
+Serving paths exercised: single-sequence HTTP generation only
+(streamed + non-streamed /v1/completions) + in-process bench;
+batched/concurrent HTTP generation NOT exercised (the dense
+slice's executor-level batched proof stands as the batched
+evidence for this provider path).
+
+Baseline record: [BASELINE-IQ1.md](BASELINE-IQ1.md) carries the
+per-model speed baseline for both rungs, including the d8192
+spot's measured non-completion (the BF16-dequant fallback
+re-dequantizes the full weight set per prefill chunk; a single
+-d 8192 repetition did not finish in >10 GPU-minutes — filed as
+a speed-campaign target, not a correctness issue).

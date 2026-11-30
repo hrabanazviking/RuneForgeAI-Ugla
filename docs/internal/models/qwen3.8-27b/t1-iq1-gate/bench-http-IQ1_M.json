@@ -1,0 +1,33 @@
+{
+  "gate": "bench-http",
+  "rung": "IQ1_M",
+  "artifact": "zen-4b.i1-IQ1_M.gguf",
+  "prompt_tokens": 1755,
+  "ttft_s": 3.858,
+  "pp_tok_s": 454.89,
+  "streamed_tokens": 129,
+  "tg_tok_s": 11.27,
+  "reference_column_llama_cpp_cpu": {
+    "pp": 403.8,
+    "tg128": 27.2,
+    "note": "banked T1b column, CPU at ~3300 depth; conditions differ (CPU vs GPU, depth), stated not hidden"
+  },
+  "gufo_bench_inprocess": {
+    "cmd": [
+      "build/gpu-test/gufo",
+      "bench",
+      "-m",
+      "/home/volmarr/src/t3-fixtures/zen/zen-4b.i1-IQ1_M.gguf",
+      "-p",
+      "2048",
+      "-n",
+      "128",
+      "-r",
+      "1"
+    ],
+    "rc": 0,
+    "stdout": "HIP: found 1 ROCm devices (Total VRAM: 102400 MiB):\n  Device 0: AMD Radeon 8060S Graphics, gfx1151, Wave Size: 32, VRAM: 102400 MiB\n| model                          |       size |     params | backend    |            test |                   t/s |\n| ------------------------------ | ---------- | ---------- | ---------- | --------------- | --------------------- |\n| Zen 4b IQ1_M mixed             |   1.05 GiB |     4.02 B | ROCm (HIP) |          pp2048 |        518.89 \u00b1 0.00 |\n| Zen 4b IQ1_M mixed             |   1.05 GiB |     4.02 B | ROCm (HIP) |           tg128 |         50.37 \u00b1 0.00 |\n\n",
+    "stderr": "Model loaded in 450 ms (success).\n",
+    "wall_s": 11.97
+  }
+}

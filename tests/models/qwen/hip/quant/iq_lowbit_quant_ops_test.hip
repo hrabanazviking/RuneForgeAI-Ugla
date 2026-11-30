@@ -1,5 +1,8 @@
 // t1-iq (Aesir -> Gufo transplant T1a): parity tests for the IQ2_XS,
 // IQ2_S and IQ3_XXS DecodeQuantSub16 decoders in
+// (extended by t1-iq1, the T1 second tranche: IQ1_S and IQ1_M decoders,
+// graded under T3's coherence measure -- values gate is the same
+// bit-exact element parity vs DequantizeRow)
 // src/families/qwen/hip_common/quant_ops.hpp.
 //
 // Oracle: the fork's CPU dequant (quant::DequantizeRow, ggml_dequant.cpp),
@@ -282,6 +285,36 @@ BlockSample MakePrngSample(GgmlType type, std::size_t n_blocks,
   return sample;
 }
 
+// t1-iq1: PRNG blocks for IQ1_M. MakePrngSample's scale taming writes an
+// F16 at offset 0, which is qs data in IQ1_M -- the super-block scale d
+// lives in the top nibbles of the four scale words at offset 48. Fill
+// randomly, then distribute a tame d ([0.5, 1.0)) across those nibbles.
+BlockSample MakePrngSampleIQ1M(std::size_t n_blocks, std::uint32_t seed) {
+  BlockSample sample;
+  sample.type = GgmlType::kIQ1_M;
+  sample.block_bytes = gufo::quant::QuantizedRowBytes(
+      GgmlType::kIQ1_M, gufo::quant::QuantizedBlockElements(GgmlType::kIQ1_M));
+  sample.bytes.resize(n_blocks * sample.block_bytes);
+  std::uint32_t state = seed;
+  for (auto& byte : sample.bytes) {
+    byte = static_cast<std::uint8_t>(NextRandom(state) & 0xFFU);
+  }
+  for (std::size_t off = 0; off < sample.bytes.size();
+       off += sample.block_bytes) {
+    const std::uint16_t dbits =
+        static_cast<std::uint16_t>(0x3800U | (NextRandom(state) & 0x03FFU));
+    for (int i = 0; i < 4; ++i) {
+      std::uint16_t sc = 0;
+      std::memcpy(&sc, sample.bytes.data() + off + 48 + 2 * i, sizeof(sc));
+      sc = static_cast<std::uint16_t>(
+          (sc & 0x0FFFU) | (((dbits >> (4 * i)) & 0x0FU) << 12));
+      std::memcpy(sample.bytes.data() + off + 48 + 2 * i, &sc, sizeof(sc));
+    }
+  }
+  sample.tensors_used = 0;
+  return sample;
+}
+
 }  // namespace
 
 int main() {
@@ -380,6 +413,90 @@ int main() {
                     MakePrngSample(GgmlType::kIQ2_S, 256, 0x5EED0002U));
   TestElementParity("IQ3_XXS prng",
                     MakePrngSample(GgmlType::kIQ3_XXS, 256, 0x5EED0003U));
+
+  // t1-iq1: IQ1_S / IQ1_M parity. Real IQ1_S blocks come from the pinned
+  // SmolLM2 i1-IQ1_S file (already open above) and the pinned Zen IQ1_S
+  // artifact; real IQ1_M blocks from the pinned Zen IQ1_M artifact
+  // (mradermacher/zen-4b-i1-GGUF @ f8075c89, sha256 97c4cb24...). The
+  // Zen sections are optional inputs (absence skips only those rows);
+  // the SmolLM2 IQ1_S rows and both PRNG supplements always run.
+  BlockSample iq1s_smol =
+      CollectBlocks(*r_iq1s, GgmlType::kIQ1_S, 640, 8, "smollm2-iq1s");
+  if (iq1s_smol.blocks() >= 256) {
+    TestElementParity("IQ1_S real SmolLM2", iq1s_smol);
+    TestDecodeGemv("IQ1_S real SmolLM2", iq1s_smol);
+  } else {
+    std::printf("[FAIL] IQ1_S SmolLM2: only %zu blocks\n", iq1s_smol.blocks());
+    g_failed = true;
+  }
+  const std::string iq1_zen_dir =
+      EnvOr("GUFO_T1_IQ1_ZEN_DIR", "/home/volmarr/src/t3-fixtures/zen");
+  if (auto r_z1s = open(iq1_zen_dir + "/zen-4b.i1-IQ1_S.gguf")) {
+    PrintCensus("Zen-4B i1-IQ1_S (t3 fixtures)", *r_z1s);
+    BlockSample z1s =
+        CollectBlocks(*r_z1s, GgmlType::kIQ1_S, 640, 8, "zen-iq1s");
+    if (z1s.blocks() >= 256) {
+      TestElementParity("IQ1_S real Zen", z1s);
+      TestDecodeGemv("IQ1_S real Zen", z1s);
+    } else {
+      std::printf("[FAIL] IQ1_S Zen: only %zu blocks\n", z1s.blocks());
+      g_failed = true;
+    }
+  }
+  if (auto r_z1m = open(iq1_zen_dir + "/zen-4b.i1-IQ1_M.gguf")) {
+    PrintCensus("Zen-4B i1-IQ1_M (t3 fixtures)", *r_z1m);
+    BlockSample z1m =
+        CollectBlocks(*r_z1m, GgmlType::kIQ1_M, 640, 8, "zen-iq1m");
+    if (z1m.blocks() >= 256) {
+      TestElementParity("IQ1_M real Zen", z1m);
+      TestDecodeGemv("IQ1_M real Zen", z1m);
+    } else {
+      std::printf("[FAIL] IQ1_M Zen: only %zu blocks\n", z1m.blocks());
+      g_failed = true;
+    }
+  }
+  // Fixture B (synth512) holds genuine IQ1_S x10 + IQ1_M x10 tensors.
+  const std::string synth_dir = EnvOr("GUFO_T1_FIXTUREB_DIR", "");
+  const std::vector<std::string> synth_candidates = {
+      synth_dir, "tests/fixtures/iq", "../tests/fixtures/iq",
+      "../../tests/fixtures/iq"};
+  for (const auto& dir : synth_candidates) {
+    if (dir.empty()) continue;
+    auto r_syn_s = open(dir + "/synth512.IQ1_S.gguf");
+    auto r_syn_m = open(dir + "/synth512.IQ1_M.gguf");
+    if (r_syn_s && r_syn_m) {
+      PrintCensus("synth512 IQ1_S (Fixture B)", *r_syn_s);
+      PrintCensus("synth512 IQ1_M (Fixture B)", *r_syn_m);
+      BlockSample syn_s =
+          CollectBlocks(*r_syn_s, GgmlType::kIQ1_S, 256, 10, "synth-iq1s");
+      BlockSample syn_m =
+          CollectBlocks(*r_syn_m, GgmlType::kIQ1_M, 256, 10, "synth-iq1m");
+      if (syn_s.blocks() >= 64) TestElementParity("IQ1_S synth512", syn_s);
+      if (syn_m.blocks() >= 64) TestElementParity("IQ1_M synth512", syn_m);
+      break;
+    }
+  }
+  // t1-iq1 companion: IQ2_XXS parity (the Zen IQ1 artifacts' mix type).
+  if (auto r_z1s2 = open(iq1_zen_dir + "/zen-4b.i1-IQ1_S.gguf")) {
+    BlockSample zxxs =
+        CollectBlocks(*r_z1s2, GgmlType::kIQ2_XXS, 640, 8, "zen-iq2xxs");
+    if (zxxs.blocks() >= 256) {
+      TestElementParity("IQ2_XXS real Zen", zxxs);
+      TestDecodeGemv("IQ2_XXS real Zen", zxxs);
+    } else {
+      std::printf("[FAIL] IQ2_XXS Zen: only %zu blocks\n", zxxs.blocks());
+      g_failed = true;
+    }
+  }
+  TestElementParity("IQ2_XXS prng",
+                    MakePrngSample(GgmlType::kIQ2_XXS, 256, 0x5EED0007U));
+
+  TestElementParity("IQ1_S prng",
+                    MakePrngSample(GgmlType::kIQ1_S, 256, 0x5EED0005U));
+  TestElementParity("IQ1_M prng", MakePrngSampleIQ1M(256, 0x5EED0006U));
+  TestDecodeGemv("IQ1_S prng",
+                 MakePrngSample(GgmlType::kIQ1_S, 256, 0x5EED0005U));
+  TestDecodeGemv("IQ1_M prng", MakePrngSampleIQ1M(256, 0x5EED0006U));
 
   std::printf(g_failed ? "T1A IQ LOWBIT TESTS FAILED\n"
                        : "T1A IQ LOWBIT TESTS PASSED\n");

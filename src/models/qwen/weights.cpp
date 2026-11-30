@@ -94,7 +94,12 @@ enum class TensorRole : std::uint8_t {
              type == core::GgmlType::kIQ4_XS || type == core::GgmlType::kIQ3_S ||
              type == core::GgmlType::kIQ2_XS ||
              type == core::GgmlType::kIQ2_S ||
-             type == core::GgmlType::kIQ3_XXS;
+             type == core::GgmlType::kIQ3_XXS ||
+             // t1-iq1: IQ1_S / IQ1_M projections join with their
+             // bit-exact DecodeQuantSub16 decoders (T1 second tranche).
+             type == core::GgmlType::kIQ1_S ||
+             type == core::GgmlType::kIQ1_M ||
+             type == core::GgmlType::kIQ2_XXS;
   }
   return false;
 }

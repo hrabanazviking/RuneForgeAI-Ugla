@@ -448,7 +448,7 @@ __global__ void DequantizeQ6KToBf16Kernel(const void* __restrict__ w,
 // t1-dense: one thread per element dequantize-to-BF16 for any
 // DecodeQuantSub16-backed format (QuantBlockElement decodes a single
 // element from its containing block). Used for IQ2_XS / IQ2_S / IQ3_XXS /
-// Q2_K, which have no WMMA prefill instantiation; correctness over speed --
+// Q2_K / IQ1_S / IQ1_M, which have no WMMA prefill instantiation; correctness over speed --
 // the values match the CPU DequantizeRow oracle element for element.
 __global__ void DequantizeSub16ToBf16Kernel(core::GgmlType type,
                                             const void* __restrict__ w,
@@ -506,7 +506,9 @@ void LaunchDequantizeToBf16(core::GgmlType type, const void* w,
     return;
   }
   if (type == core::GgmlType::kIQ2_XS || type == core::GgmlType::kIQ2_S ||
-      type == core::GgmlType::kIQ3_XXS || type == core::GgmlType::kQ2_K) {
+      type == core::GgmlType::kIQ3_XXS || type == core::GgmlType::kQ2_K ||
+      type == core::GgmlType::kIQ1_S || type == core::GgmlType::kIQ1_M ||
+      type == core::GgmlType::kIQ2_XXS) {
     // t1-dense: generic path for the DecodeQuantSub16 formats that have no
     // hand-rolled kernel above. These formats are block-linear, so the flat
     // element index addresses the whole region through QuantBlockElement.

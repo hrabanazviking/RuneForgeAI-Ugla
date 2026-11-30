@@ -1,0 +1,26 @@
+{
+  "gate": "speculative==AR",
+  "rung": "IQ1_M",
+  "artifact": "zen-4b.i1-IQ1_M.gguf",
+  "census_note": "398 tensors, no MTP/nextn tensors (verified by header parse this run)",
+  "raw": {
+    "cmd": [
+      "build/gpu-test/gufo",
+      "bench",
+      "-m",
+      "/home/volmarr/src/t3-fixtures/zen/zen-4b.i1-IQ1_M.gguf",
+      "--speculative",
+      "mtp",
+      "--mtp-model",
+      "/home/volmarr/src/t3-fixtures/zen/zen-4b.i1-IQ1_M.gguf",
+      "-p",
+      "256",
+      "-n",
+      "32"
+    ],
+    "rc": 1,
+    "stdout": "HIP: found 1 ROCm devices (Total VRAM: 102400 MiB):\n  Device 0: AMD Radeon 8060S Graphics, gfx1151, Wave Size: 32, VRAM: 102400 MiB\n",
+    "stderr": "Model loaded in 399 ms (success).\nError creating GPU MTP model: Unsupported Qwen MTP tensor type for token_embd.weight: Q5_K\n",
+    "wall_s": 0.52
+  }
+}

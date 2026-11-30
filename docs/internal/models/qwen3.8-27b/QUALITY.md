@@ -384,3 +384,44 @@ in `cache-concurrency`. Optimization is tracked in
 binaries and every observation. The earlier cold-prefill versus
 decoded-history vision difference remains unqualified; the wide prefill route
 restored by `dabc85cf` is retained.
+
+## T1b serving proof gate for T1a IQ rungs — 2026-11-30
+
+**Outcome: serving grading could not run. The fork's Qwen text provider does
+not claim any qwen3-architecture model, so no admitted IQ rung has a servable
+artifact. This is an architecture-shape gate, not an IQ-admission failure.**
+
+The provider probe (`src/models/qwen/probe.cpp`, `ProbeQwenGguf`) accepts
+architectures `qwen`, `qwen2`, `qwen35`, `qwen38` only — `qwen3` is not in
+the list — and additionally requires `embedding_length == 5120` (the 27B
+shape). The grading artifacts (mradermacher `zen-4b-i1-GGUF` @
+`f8075c8957a0bda0d5d0ac6f3e9b98277d1d529a`, sizes and sha256 verified against
+the campaign pins) are arch `qwen3`, embedding 2560, 36 blocks. All four
+files fail identically on `gufo serve` with `No text provider found for
+model architecture` and on `gufo bench` with `unsupported model architecture
+for benchmark`. Per-rung entries:
+
+| Rung | Artifact (census truth) | Serving classification |
+| --- | --- | --- |
+| IQ2_XS | `zen-4b.i1-IQ2_XS.gguf`: IQ2_XS x212 genuine | Not graded — provider probe rejects arch `qwen3` before any IQ code runs. Decoder-level parity stands from T1a (bit-exact vs CPU `DequantizeRow`). |
+| IQ2_S | `zen-4b.i1-IQ2_M.gguf`: IQ2_S x176 genuine. The file named `zen-4b.i1-IQ2_S.gguf` holds IQ2_XS x176 and ZERO IQ2_S (filename trap, census by gguf-py; the fork `GgufReader` opened every file and reached the probe, agreeing they are valid GGUF) | Not graded — same probe rejection on both files. |
+| IQ3_XXS | `zen-4b.i1-IQ3_XXS.gguf`: IQ3_XXS x108 + IQ2_S x72 + IQ3_S x36 | Not graded — same probe rejection. |
+
+Reference-side evidence that the artifacts are valid, coherent models
+(llama.cpp CPU, `-ngl 0`, greedy, 32 tokens, this machine): all three
+genuine-rung files load and generate coherent text on all four battery
+prompts (IQ3_XXS visibly degrades on the code prompt, as expected at this
+bit-width). Teacher-forcing perplexity on a fixed repetitive 2048-token
+text (llama-perplexity, `-c 512`): IQ2_XS file PPL 1.0085 +/- 0.00767;
+IQ2_S (IQ2_M file) PPL 1.0106 +/- 0.00712; IQ3_XXS PPL 1.0244 +/- 0.01196.
+These are reference-column numbers only; no Gufo candidate numbers exist
+until a qwen3-arch model shape is admitted by the provider probe, which is
+new work beyond T1a/T1b scope.
+
+Speculative == AR (gate item e): not checkable for zen-4b — no speculative
+surface can start on a model the provider does not claim. Route-table
+evidence stands in its place: `gemm_route.hpp` resolves every quantized
+decode request — the same resolver the MTP path uses — to
+`kHipQuantDirect`, and its T1a admission rows (lines 90-101) cover
+IQ2_XS/IQ2_S/IQ3_XXS, so when a servable Qwen-route model carries these
+types, MTP verification rides the admitted route with no separate flag.

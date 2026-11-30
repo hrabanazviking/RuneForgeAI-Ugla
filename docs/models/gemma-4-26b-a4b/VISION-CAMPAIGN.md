@@ -228,3 +228,22 @@ per the added order's terms. Decisive context: the GPU encoder is
 434 ms of prefill inside a 14.6 s audit answer — the wall is decode,
 which stays on the GPU by the Jarl's principle. Default placement:
 GPU, proven. Full study: `artifacts/vision-npu-study.json`.
+
+**2026-11-29 — Phase 6, close.** Campaign STATE records updated on
+both lines (this repo + the fork core). Side serve killed; the
+resident Gufo service was never touched, restarted, or reconfigured
+at any point. Redeploy, when the Jarl orders it: build from this
+repo's line (pinned core 4938016 + the ported body-cap/drain fixes,
+or the fork core once the extension reaches API 0.3.x), place
+`mmproj-BF16.gguf` beside the model or pass `--mmproj`, restart the
+resident under Yrsa's hand — Védís's Hermes then has eyes through
+the endpoint she already uses. Open items, honestly named: the
+Extension API 0.3.x port; the NPU vision-tower port; cross-
+conversation image-span cache reuse; the extension C++ vision unit
+tests are not exposed by the flake and were not run (the path is
+proven end-to-end instead). Lessons: (1) a 4xx a client cannot
+receive is a silent failure — test refusals with a write-then-read
+client, not only curl; (2) a door's body cap must be sized from the
+payload budget it serves, in the same units the client pays
+(base64 × 4/3); (3) metadata never proves a pairing — the first
+real image run does.

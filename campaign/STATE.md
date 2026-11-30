@@ -118,3 +118,34 @@ Decision 3 (2026-11-18). Final state of the line:
 - The pp16384 speed hunt continues outside this roadmap
   as a new line over Gufo core and this extension.
 - Full evidence: campaign/KV_PROGRESS.md (Phase 8 section).
+
+## Gufo Vision campaign (2026-11-29, branch yrsa/our-gemma4)
+
+Commissioned by the owner: real vision input for the Gemma 4 26B
+heretic install - robust, advanced, fast. Full record:
+docs/models/gemma-4-26b-a4b/VISION-CAMPAIGN.md + artifacts/.
+
+- The extension's vision (V1-V5) was already built; the house was
+  missing the sidecar, the heretic pairing proof, and a hard door.
+  Sidecar pinned + verified: unsloth mmproj-BF16.gguf @ c099eb48,
+  sha256 41926ed5..., staged at ~/models/gufo-vision/ (never beside
+  the live model). Pairing proven by real runs.
+- Acceptance proof PASSED at budgets 280/560/1120: all rendered
+  text read exactly, both planted flaws flagged (low-contrast
+  Cancel; clipped Export). Door matrix 12/12. Regression identical
+  to baseline (bench chain 26.25 s, decode ~41 tok/s).
+- One core defect found and fixed on the fork core line
+  (gufo-RuneForgeAI-Hacks-and-Experiments e5fcda1d): serve llm body
+  cap 8 -> 32 MiB + bounded drain so a head rejection reaches
+  write-then-read clients as a 4xx, not a reset. The proof build
+  used this extension's pinned core 4938016 with the same fixes
+  ported.
+- OPEN: this extension declares Extension API 0.2.14; fork core
+  HEAD is 0.3.56 and refuses it at configure time. The resident
+  (bd5abea core) predates the bump. Porting the extension to API
+  0.3.x is a named future slice; until then the deployable line
+  for this extension is core 4938016 + the ported fixes.
+- OPEN: NPU placement of the vision encoder - study complete
+  (house XRT/IRON road + embedding_gemma2 vision-tower precedent);
+  the port is its own slice. GPU remains the default placement.
+- The resident Gufo service was never touched by the campaign.

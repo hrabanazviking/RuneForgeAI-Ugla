@@ -72,96 +72,9 @@ std::array<std::int8_t, 16> UnpackQ3Scales(
   return scales;
 }
 
-float Q4Value(const block_q4_K& block, std::size_t index) noexcept {
-  const std::size_t group = index / 32;
-  const std::size_t pair = group / 2;
-  const bool high_nibble = (group & 1U) != 0;
-  const std::size_t lane = index % 32;
-  const std::uint8_t packed = block.qs[(pair * 32) + lane];
-  const std::uint8_t quant = high_nibble ? packed >> 4U : packed & 0x0FU;
-  std::uint8_t scale = 0;
-  std::uint8_t minimum = 0;
-  GetQ4ScaleMin(group, block.scales, scale, minimum);
-  return Fp16ToFloat(block.d) * static_cast<float>(scale) *
-             static_cast<float>(quant) -
-         Fp16ToFloat(block.dmin) * static_cast<float>(minimum);
-}
 
-float Q5Value(const block_q5_K& block, std::size_t index) noexcept {
-  const std::size_t gg = index / 64;  // 0..3
-  const std::size_t wv = index % 64;  // 0..63
-  const std::size_t lane = wv % 32;   // 0..31
-  const bool lohalf = (wv < 32);
-  const std::uint8_t qb = block.qs[(gg * 32) + lane];
-  const std::uint8_t quant4 = lohalf ? (qb & 0x0FU) : (qb >> 4U);
-  const std::uint8_t qhb = block.qh[lane];
-  const int bit = static_cast<int>(2 * gg) + (lohalf ? 0 : 1);  // 0..7
-  const std::uint8_t quant = static_cast<std::uint8_t>(
-      quant4 + (((qhb >> bit) & 1U) ? 16U : 0U));       // 0..31
-  const std::size_t sis = (2 * gg) + (lohalf ? 0 : 1);  // 0..7
-  std::uint8_t sc = 0;
-  std::uint8_t m = 0;
-  GetQ4ScaleMin(sis, block.scales, sc, m);
-  return Fp16ToFloat(block.d) * static_cast<float>(sc) *
-             static_cast<float>(quant) -
-         Fp16ToFloat(block.dmin) * static_cast<float>(m);
-}
 
-float Q6Value(const block_q6_K& block, std::size_t index) noexcept {
-  const std::size_t half = index / 128;
-  const std::size_t within_half = index % 128;
-  const std::size_t segment = within_half / 32;
-  const std::size_t lane = within_half % 32;
-  const std::size_t ql_base = half * 64;
-  const std::uint8_t qh = block.qh[(half * 32) + lane];
 
-  std::uint8_t low = 0;
-  std::uint8_t high = 0;
-  switch (segment) {
-    case 0:
-      low = block.ql[ql_base + lane] & 0x0FU;
-      high = qh & 0x03U;
-      break;
-    case 1:
-      low = block.ql[ql_base + 32 + lane] & 0x0FU;
-      high = (qh >> 2U) & 0x03U;
-      break;
-    case 2:
-      low = block.ql[ql_base + lane] >> 4U;
-      high = (qh >> 4U) & 0x03U;
-      break;
-    default:
-      low = block.ql[ql_base + 32 + lane] >> 4U;
-      high = (qh >> 6U) & 0x03U;
-      break;
-  }
-
-  const std::size_t scale_index = (half * 8) + (lane / 16) + (segment * 2);
-  const auto quant =
-      static_cast<std::int8_t>(static_cast<int>((high << 4U) | low) - 32);
-  return Fp16ToFloat(block.d) * static_cast<float>(block.scales[scale_index]) *
-         static_cast<float>(quant);
-}
-
-float Q3Value(const block_q3_K& block,
-              const std::array<std::int8_t, 16>& scales,
-              std::size_t index) noexcept {
-  const std::size_t half = index / 128;
-  const std::size_t within_half = index % 128;
-  const std::size_t scale_pair = within_half / 32;
-  const std::size_t lane = within_half % 32;
-  const std::size_t quant_index = (half * 32) + lane;
-  const std::uint8_t shift = static_cast<std::uint8_t>(2U * scale_pair);
-  const std::uint8_t high_mask =
-      static_cast<std::uint8_t>(1U << ((half * 4) + scale_pair));
-  const auto low =
-      static_cast<std::int8_t>((block.qs[quant_index] >> shift) & 0x03U);
-  const auto quant = static_cast<std::int8_t>(
-      static_cast<int>(low) - ((block.hmask[lane] & high_mask) != 0 ? 0 : 4));
-  const std::size_t scale_index = (half * 8) + (scale_pair * 2) + (lane / 16);
-  return Fp16ToFloat(block.d) * static_cast<float>(scales[scale_index]) *
-         static_cast<float>(quant);
-}
 
 }  // namespace
 
@@ -785,51 +698,7 @@ float Iq4NlValue(const block_iq4_nl& block, std::size_t index) noexcept {
   return Fp16ToFloat(block.d) * static_cast<float>(kValuesIq4Nl[code]);
 }
 
-float Iq4XsValue(const block_iq4_xs& block, std::size_t index) noexcept {
-  const std::size_t ib = index / 32;  // 0..7 sub-block
-  const std::size_t within = index % 32;
-  const std::size_t lane = within % 16;
-  const bool high_nibble = within >= 16;
-  const std::uint8_t packed = block.qs[(ib * 16) + lane];
-  const std::uint8_t code = high_nibble ? (packed >> 4U) : (packed & 0x0FU);
-  const int ls =
-      static_cast<int>((block.scales_l[ib / 2] >> (4U * (ib % 2))) & 0x0FU) |
-      static_cast<int>(((block.scales_h >> (2U * ib)) & 0x03U) << 4U);
-  return Fp16ToFloat(block.d) * static_cast<float>(ls - 32) *
-         static_cast<float>(kValuesIq4Nl[code]);
-}
 
-float Iq3sValue(const block_iq3_s& block, std::size_t index) noexcept {
-  const std::size_t ib32 = index / 32;    // 0..7 sub-block
-  const std::size_t within = index % 32;  // 0..31
-  const std::size_t l = within / 8;       // 0..3 group of eight
-  const std::size_t j = within % 8;       // 0..7 element in the group
-  // Each group of eight is two grid lookups of four values each.
-  const std::size_t half = j / 4;  // 0 -> grid1, 1 -> grid2
-  const std::size_t jj = j % 4;
-
-  const std::uint8_t qh_byte = block.qh[ib32];
-  const std::size_t qs_index = (ib32 * 8) + (2 * l) + half;
-  const int shift = static_cast<int>(8 - (2 * l) - half);
-  const std::uint32_t grid_index =
-      static_cast<std::uint32_t>(block.qs[qs_index]) |
-      ((static_cast<std::uint32_t>(qh_byte) << shift) & 256U);
-  const auto* grid =
-      reinterpret_cast<const std::uint8_t*>(&kIq3sGrid[grid_index]);
-
-  const std::uint8_t sign_byte = block.signs[(ib32 * 4) + l];
-  const bool negate = (sign_byte & kSignMaskIq2xs[j]) != 0;
-
-  const std::uint8_t scale_byte = block.scales[ib32 / 2];
-  const int scale_nibble = static_cast<int>(
-      (ib32 % 2 == 0) ? (scale_byte & 0x0FU)
-                      : static_cast<unsigned>(scale_byte >> 4U));
-  const float db =
-      Fp16ToFloat(block.d) * static_cast<float>(1 + (2 * scale_nibble));
-
-  const float magnitude = static_cast<float>(grid[jj]);
-  return negate ? -db * magnitude : db * magnitude;
-}
 
 }  // namespace
 

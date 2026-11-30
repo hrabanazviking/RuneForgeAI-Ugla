@@ -142,9 +142,9 @@ each element's float expression **identical in operands and order**
 (`(d*scale)*quant - (dmin*minimum)` etc.) and every dot's accumulation in
 ascending element order. No intrinsics, no `-march` change, no arithmetic
 reordering: the reference stays the reference, just without the redundant
-per-lane scale work. The old `*Value` helpers remain as the arithmetic
-specification in comments' terms (Q4/Q5/Q6/Q3 helpers are retained in the
-file; IQ helpers likewise).
+per-lane scale work. The old per-element `*Value` helpers are removed
+(they were file-local; `Iq4NlValue` stays, still used by the scalar
+IQ4_NL dot).
 
 ### After timings (min-of-medians, same harness, same pinned rows)
 

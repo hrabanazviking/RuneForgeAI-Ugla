@@ -154,11 +154,104 @@ void TestVisionExclusionRejection() {
 }
 }  // namespace
 
+void TestDenseQwen3ConfigExtraction() {
+  // Dense Qwen3 (the pinned Zen-4B shape): no full_attention_interval key
+  // and no ssm.* keys anywhere in the GGUF.
+  GgufBuilder builder;
+  builder.AddMetadataString("general.architecture", "qwen3");
+  builder.AddMetadataString("general.name", "zen-4b");
+  builder.AddMetadataUint32("qwen3.block_count", 36);
+  builder.AddMetadataUint32("qwen3.embedding_length", 2560);
+  builder.AddMetadataUint32("qwen3.feed_forward_length", 9728);
+  builder.AddMetadataUint32("qwen3.attention.head_count", 32);
+  builder.AddMetadataUint32("qwen3.attention.head_count_kv", 8);
+  builder.AddMetadataUint32("qwen3.attention.key_length", 128);
+  builder.AddMetadataUint32("qwen3.context_length", 32768);
+
+  auto binary = builder.Build(512);
+  std::string err;
+  auto reader =
+      gufo::core::GgufReader::OpenMemory(binary.data(), binary.size(), &err);
+  Expect(reader != nullptr, "Reader open succeeds: " + err);
+
+  auto config = gufo::models::qwen::ExtractQwenConfig(*reader, &err);
+  Expect(config.has_value(), "dense ExtractQwenConfig succeeds: " + err);
+  Expect(config->architecture == "qwen3", "dense architecture qwen3");
+  Expect(config->full_attention_interval == 1,
+         "dense interval 1 (every layer full attention)");
+  Expect(config->IsDenseQwen(), "dense IsDenseQwen true");
+  Expect(config->IsValidQwen(), "dense IsValidQwen true");
+  Expect(config->FullAttentionLayerCount() == 36,
+         "dense all 36 layers full attention");
+  Expect(config->SsmLayerCount() == 0, "dense zero SSM layers");
+  Expect(config->num_layers == 36, "dense 36 layers");
+  Expect(config->hidden_size == 2560, "dense 2560 hidden size");
+}
+
+void TestHybridQwen3StaysHybrid() {
+  // A qwen3 GGUF that DOES carry the interval and SSM keys keeps the
+  // hybrid reading exactly: interval 4, SSM invariants enforced.
+  GgufBuilder builder;
+  builder.AddMetadataString("general.architecture", "qwen3");
+  builder.AddMetadataUint32("qwen3.block_count", 36);
+  builder.AddMetadataUint32("qwen3.embedding_length", 2560);
+  builder.AddMetadataUint32("qwen3.feed_forward_length", 9728);
+  builder.AddMetadataUint32("qwen3.attention.head_count", 32);
+  builder.AddMetadataUint32("qwen3.attention.head_count_kv", 8);
+  builder.AddMetadataUint32("qwen3.attention.key_length", 128);
+  builder.AddMetadataUint32("qwen3.context_length", 32768);
+  builder.AddMetadataUint32("qwen3.full_attention_interval", 4);
+  builder.AddMetadataUint32("qwen3.ssm.conv_kernel", 4);
+  builder.AddMetadataUint32("qwen3.ssm.state_size", 128);
+  builder.AddMetadataUint32("qwen3.ssm.group_count", 16);
+  builder.AddMetadataUint32("qwen3.ssm.time_step_rank", 32);
+  builder.AddMetadataUint32("qwen3.ssm.inner_size", 4096);
+
+  auto binary = builder.Build(512);
+  std::string err;
+  auto reader =
+      gufo::core::GgufReader::OpenMemory(binary.data(), binary.size(), &err);
+  Expect(reader != nullptr, "Reader open succeeds: " + err);
+
+  auto config = gufo::models::qwen::ExtractQwenConfig(*reader, &err);
+  Expect(config.has_value(), "hybrid qwen3 config succeeds: " + err);
+  Expect(config->full_attention_interval == 4, "hybrid qwen3 interval 4");
+  Expect(!config->IsDenseQwen(), "hybrid qwen3 not dense");
+  Expect(config->IsValidQwen(), "hybrid qwen3 IsValidQwen true");
+  Expect(config->SsmLayerCount() == 27, "hybrid qwen3 27 SSM layers");
+}
+
+void TestDenseQwen3MalformedRefused() {
+  // Dense detection must not rescue a malformed shape: rotary_dim beyond
+  // head_dim fails the shared checks and extraction refuses.
+  GgufBuilder builder;
+  builder.AddMetadataString("general.architecture", "qwen3");
+  builder.AddMetadataUint32("qwen3.block_count", 36);
+  builder.AddMetadataUint32("qwen3.embedding_length", 2560);
+  builder.AddMetadataUint32("qwen3.feed_forward_length", 9728);
+  builder.AddMetadataUint32("qwen3.attention.head_count", 32);
+  builder.AddMetadataUint32("qwen3.attention.head_count_kv", 8);
+  builder.AddMetadataUint32("qwen3.attention.key_length", 128);
+  builder.AddMetadataUint32("qwen3.context_length", 32768);
+  builder.AddMetadataUint32("qwen3.rope.dimension_count", 200);
+
+  auto binary = builder.Build(512);
+  std::string err;
+  auto reader =
+      gufo::core::GgufReader::OpenMemory(binary.data(), binary.size(), &err);
+  Expect(reader != nullptr, "Reader open succeeds: " + err);
+  auto config = gufo::models::qwen::ExtractQwenConfig(*reader, &err);
+  Expect(!config.has_value(), "malformed dense qwen3 refused");
+}
+
 int main() {
   std::cout << "Running Qwen family config tests...\n";
   TestQwen35ConfigExtraction();
   TestQwen38_27BConfigExtraction();
   TestVisionExclusionRejection();
+  TestDenseQwen3ConfigExtraction();
+  TestHybridQwen3StaysHybrid();
+  TestDenseQwen3MalformedRefused();
   std::cout << "All Qwen family config tests passed successfully!\n";
   return 0;
 }

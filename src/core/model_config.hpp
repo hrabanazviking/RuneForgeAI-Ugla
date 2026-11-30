@@ -63,19 +63,37 @@ struct ModelConfig {
     return (2 * ssm_group_count * ssm_state_size) + ssm_inner_size;
   }
 
+  /// True for a dense Qwen3 stack: every layer is full attention and no
+  /// SSM/Gated DeltaNet layer exists. ExtractQwenConfig sets this up only
+  /// when the GGUF itself carries no full_attention_interval and no ssm.*
+  /// keys (the pinned Zen-4B shape). The stack is represented with
+  /// full_attention_interval == 1 -- every (i + 1) % 1 == 0 -- which keeps
+  /// FullAttentionLayerCount() == num_layers and SsmLayerCount() == 0 exact
+  /// in the shared geometry helpers.
+  [[nodiscard]] constexpr bool IsDenseQwen() const noexcept {
+    return architecture == "qwen3" && full_attention_interval == 1;
+  }
+
   /// Returns true if this configuration conforms to the Qwen3.5/3.8 repeating
-  /// block structure.
+  /// block structure, or -- for a dense Qwen3 stack (IsDenseQwen) -- to the
+  /// dense all-attention structure, which has no SSM invariants to check.
+  /// The hybrid branch below is the original rule set, unchanged.
   [[nodiscard]] constexpr bool IsValidQwen() const noexcept {
-    return head_dim > 0 && num_layers > 0 && hidden_size > 0 &&
-           intermediate_size > 0 && num_attention_heads > 0 &&
-           num_key_value_heads > 0 && vocab_size > 0 &&
-           full_attention_interval == 4 &&
-           (num_layers % full_attention_interval) == 0 && rotary_dim > 0 &&
-           rotary_dim <= head_dim && (rotary_dim % 2) == 0 &&
+    if (!(head_dim > 0 && num_layers > 0 && hidden_size > 0 &&
+          intermediate_size > 0 && num_attention_heads > 0 &&
+          num_key_value_heads > 0 && vocab_size > 0 && rotary_dim > 0 &&
+          rotary_dim <= head_dim && (rotary_dim % 2) == 0 && is_text_only)) {
+      return false;
+    }
+    if (IsDenseQwen()) {
+      return (num_layers % full_attention_interval) == 0;
+    }
+    return full_attention_interval == 4 &&
+           (num_layers % full_attention_interval) == 0 &&
            ssm_conv_kernel == 4 && ssm_state_size == 128 &&
            ssm_group_count > 0 && ssm_time_step_rank > 0 &&
            ssm_inner_size > 0 && (ssm_inner_size % ssm_time_step_rank) == 0 &&
-           SsmValueSize() == 128 && is_text_only;
+           SsmValueSize() == 128;
   }
 };
 

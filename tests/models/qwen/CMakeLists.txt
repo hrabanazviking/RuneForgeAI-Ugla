@@ -71,6 +71,9 @@ add_qwen_cpu_test(qwen_gemm_route_test
 add_qwen_cpu_test(qwen_probe_test
   tests/models/qwen/probe_test.cpp
   "cpu;models;qwen;probe")
+add_qwen_cpu_test(qwen_dense_weights_test
+  tests/models/qwen/dense_weights_test.cpp
+  "cpu;models;qwen;dense;weights")
 
 if (ENGINE_ENABLE_HIP)
   function(add_qwen_hip_test target source labels)

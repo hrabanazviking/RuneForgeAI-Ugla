@@ -69,6 +69,26 @@ std::optional<core::ModelConfig> ExtractQwenConfig(
     config.rotary_dim = config.head_dim;
   }
 
+  // 2b. Dense Qwen3: a qwen3 GGUF that carries no full_attention_interval
+  // key and no ssm.* keys at all has no SSM stack -- every layer is full
+  // attention (the pinned Zen-4B artifacts are this shape). Represent it
+  // with interval 1 so the shared layer-pattern geometry is exact. A qwen3
+  // file that DOES carry interval or SSM keys keeps the hybrid reading.
+  {
+    const bool has_interval =
+        reader.GetMetadataUint32(prefix + "full_attention_interval")
+            .has_value();
+    const bool has_ssm =
+        reader.GetMetadataUint32(prefix + "ssm.conv_kernel").has_value() ||
+        reader.GetMetadataUint32(prefix + "ssm.state_size").has_value() ||
+        reader.GetMetadataUint32(prefix + "ssm.group_count").has_value() ||
+        reader.GetMetadataUint32(prefix + "ssm.time_step_rank").has_value() ||
+        reader.GetMetadataUint32(prefix + "ssm.inner_size").has_value();
+    if (config.architecture == "qwen3" && !has_interval && !has_ssm) {
+      config.full_attention_interval = 1;
+    }
+  }
+
   // 3. MTP speculative layers are included in qwen35.block_count but are not
   // part of the main autoregressive transformer stack.
   const auto embedded_mtp_layers =

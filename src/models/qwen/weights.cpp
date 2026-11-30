@@ -80,12 +80,21 @@ enum class TensorRole : std::uint8_t {
       // opt-q4kxl: the Unsloth UD-Q4_K_XL shard mixes Q5_K, IQ4_XS, Q4_K, Q6_K,
       // IQ4_NL, Q3_K and IQ3_S across projections, and every one of them has an
       // in-kernel decoder, so all are accepted here.
+      // t1-dense: the pinned dense Qwen3 (Zen-4B) artifacts mix IQ2_XS,
+      // IQ2_S, IQ3_XXS and IQ3_S across projections (plus Q2_K on a few
+      // ffn_down tensors of the IQ2_XS file); each has a DecodeQuantSub16
+      // decoder proven against the CPU DequantizeRow oracle, so all are
+      // accepted here too.
       return type == core::GgmlType::kF32 || type == core::GgmlType::kBF16 ||
              type == core::GgmlType::kQ8_K || type == core::GgmlType::kQ8_0 ||
              type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K ||
              type == core::GgmlType::kQ4_K || type == core::GgmlType::kQ3_K ||
+             type == core::GgmlType::kQ2_K ||
              type == core::GgmlType::kIQ4_NL ||
-             type == core::GgmlType::kIQ4_XS || type == core::GgmlType::kIQ3_S;
+             type == core::GgmlType::kIQ4_XS || type == core::GgmlType::kIQ3_S ||
+             type == core::GgmlType::kIQ2_XS ||
+             type == core::GgmlType::kIQ2_S ||
+             type == core::GgmlType::kIQ3_XXS;
   }
   return false;
 }
@@ -282,7 +291,12 @@ std::optional<QwenModelWeights> QwenModelWeights::LoadFromGguf(
       const std::size_t kv_size =
           static_cast<std::size_t>(weights.config.num_key_value_heads) *
           weights.config.head_dim;
-      if (!ValidateTensor(l.attn_q, 2 * attention_size * hidden_size,
+      // Hybrid full-attention layers carry the gated-attention projection
+      // (query interleaved with its gate: 2 * attention_size rows). Dense
+      // Qwen3 layers carry a plain query projection (attention_size rows).
+      const std::size_t q_rows =
+          weights.config.IsDenseQwen() ? attention_size : 2 * attention_size;
+      if (!ValidateTensor(l.attn_q, q_rows * hidden_size,
                           TensorRole::kProjection, prefix + "attn_q.weight",
                           error_msg, hidden_size) ||
           !ValidateTensor(l.attn_k, kv_size * hidden_size,

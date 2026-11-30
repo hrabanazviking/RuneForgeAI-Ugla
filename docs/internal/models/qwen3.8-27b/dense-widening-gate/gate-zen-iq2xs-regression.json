@@ -1,0 +1,1953 @@
+{
+ "gate": "dense-shape-widening",
+ "label": "zen-iq2xs-regression",
+ "model": "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ2_XS.gguf",
+ "oracle_backend": "reference: llama.cpp CPU (llama-completion, -ngl 0, -no-cnv, --temp 0, RAW prompts); candidate: Gufo GPU serve (HTTP logprobs, top_logprobs=20)",
+ "criterion": "FAITHFUL iff >= 95% of scored positions rank <= 2 AND |gap| < 1.0",
+ "fixture_prompts_from": "iq2s-regrade-v1 (prompts only; references generated fresh on this model)",
+ "gufo_bench_pp2048_tg128_r3": {
+  "cmd": [
+   "./build/gpu-test/gufo",
+   "bench",
+   "-m",
+   "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ2_XS.gguf",
+   "-p",
+   "2048",
+   "-n",
+   "128",
+   "-r",
+   "3"
+  ],
+  "rc": 0,
+  "stdout": "HIP: found 1 ROCm devices (Total VRAM: 102400 MiB):\n  Device 0: AMD Radeon 8060S Graphics, gfx1151, Wave Size: 32, VRAM: 102400 MiB\n| model                          |       size |     params | backend    |            test |                   t/s |\n| ------------------------------ | ---------- | ---------- | ---------- | --------------- | --------------------- |\n| Zen 4b IQ2_XS                  |   1.26 GiB |     4.02 B | ROCm (HIP) |          pp2048 |        520.21 \u00b1 3.70 |\n| Zen 4b IQ2_XS                  |   1.26 GiB |     4.02 B | ROCm (HIP) |           tg128 |         49.48 \u00b1 0.26 |\n\n",
+  "stderr": "Model loaded in 460 ms (success).\n",
+  "wall_s": 25.91
+ },
+ "references": [
+  {
+   "id": "prose-lighthouse",
+   "kind": "natural prose",
+   "prompt": "The lighthouse keeper climbed the iron stairs at dusk, carrying a tin of oil in one hand and a box of matches in the other. Below him, the sea broke white against the rocks, and a fishing boat with a green hull was making for the harbour mouth. When he reached the lamp room, he",
+   "reference_text": " found the light was out. He turned on the switch and the bulb glowed brightly. He then lit the candles and placed them in their holders. He then lit the candles and placed them in their holders. He then lit the candles and placed them in their holders. He then lit the candles and placed them in their\n\n",
+   "ref_rc": 0,
+   "ref_wall_s": 3.27
+  },
+  {
+   "id": "code-merge",
+   "kind": "code",
+   "prompt": "Write a Python function that merges two sorted lists into one sorted list without using the built-in sort. The function should handle empty inputs and duplicate values.\n\ndef merge_sorted(a, b):\n    result = []\n    i = j = 0\n    while i < len(a) and j < len(b):\n        if a[i] <= b[j]:\n            result.append(a[i])\n            i += 1\n        else:\n",
+   "reference_text": "            result.append(b[j])\n            j += 1\n    return result\n\nprint(merge_sorted([1, 2, 3], [2, 3, 4])) # [1, 2, 2, 3, 3, 4]\nprint(merge_sorted([1,\n\n",
+   "ref_rc": 0,
+   "ref_wall_s": 3.28
+  },
+  {
+   "id": "code-stack",
+   "kind": "code",
+   "prompt": "Implement a simple stack in JavaScript with push, pop, and peek methods, backed by an array.\n\nclass Stack {\n  constructor() {\n    this.items = [];\n  }\n  push(value) {\n    this.items.push(value);\n  }\n  pop() {\n    if (this.items.length === 0) {\n      return undefined;\n    }\n    return",
+   "reference_text": " this.items.pop();\n  }\n  peek() {\n    return this.items[this.items.length - 1];\n  }\n  isEmpty() {\n    return this.items.length === 0;\n  }\n}\n\nconsole.log(Stack.push(1));\nconsole.log(Stack.pop());\nconsole.log(Stack.peek());\nconsole.log(Stack.isEmpty()); [end of text]\n\n\n",
+   "ref_rc": 0,
+   "ref_wall_s": 3.2
+  },
+  {
+   "id": "tech-bridges",
+   "kind": "factual/technical exposition",
+   "prompt": "A suspension bridge carries its roadway from cables that hang in a curve between tall towers. The main cables are anchored in massive concrete blocks at each end of the bridge, and vertical suspender cables connect the deck to the main cables at regular intervals. When a heavy truck crosses the deck, its weight is",
+   "reference_text": " evenly distributed between the main cables. How does the weight of the truck affect the tension in the main cables?\n\nThe weight of the truck affects the tension in the main cables by increasing the tension in the main cables. When a heavy truck crosses the deck, its weight is distributed over the main cables, causing them to stretch\n\n",
+   "ref_rc": 0,
+   "ref_wall_s": 3.21
+  },
+  {
+   "id": "dialogue-interview",
+   "kind": "dialogue",
+   "prompt": "Interviewer: What made you decide to become a cartographer?\nElena Ruiz: I grew up in a house full of atlases. My father repaired ships, and every chart he brought home ended up on my bedroom wall.\nInterviewer: And your first job in the field?\nElena Ruiz:",
+   "reference_text": " I was 12. I was supposed to be a cartographer, but I was supposed to be a cartographer. I was supposed to be a cartographer, but I was supposed to be a cartographer. I was supposed to be a cartographer, but I was supposed to be a cartographer. I\n\n",
+   "ref_rc": 0,
+   "ref_wall_s": 3.33
+  },
+  {
+   "id": "dialogue-doctor",
+   "kind": "dialogue",
+   "prompt": "\"How long has your knee been hurting?\" Dr. Patel asked, looking up from her notes.\n\"About three weeks,\" said Mr. Okafor. \"It started after I carried the wardrobe downstairs.\"\n\"Does it hurt when you climb stairs, or only when you kneel?\"\n\"Mostly on the stairs. By the evening it\"",
+   "reference_text": " was worse than usual.\n\"Have you ever had surgery on your knee?\"\n\"No, but I had surgery on my back.\"\n\"Have you ever had surgery on your back?\"\n\"No, but I had surgery on my back.\"\n\"Have you ever had surgery on your back?\"\n\"No, but I had surgery on my back\n\n",
+   "ref_rc": 0,
+   "ref_wall_s": 3.22
+  }
+ ],
+ "http_spot_nonstreamed": {
+  "id": "cmpl-l5t2s0plfgmz",
+  "object": "text_completion",
+  "created": 1796049333,
+  "model": "Zen 4b",
+  "choices": [
+   {
+    "text": " lit the lamp and went down the ladder to the deck. The keeper was a man of few words, but he was a good man. He was a good",
+    "index": 0,
+    "logprobs": null,
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 62,
+   "completion_tokens": 32,
+   "total_tokens": 94,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "cached_tokens": 0,
+   "prompt_tokens_per_second": 104.97530136030144,
+   "completion_tokens_per_second": 49.354086185735916,
+   "draft_tokens": 0,
+   "draft_tokens_accepted": 0
+  },
+  "timings": {
+   "prompt_n": 62,
+   "prompt_ms": 590.615118,
+   "prompt_per_token_ms": 9.526050290322582,
+   "prompt_per_second": 104.97530136030144,
+   "predicted_n": 32,
+   "predicted_ms": 648.3758989999999,
+   "predicted_per_token_ms": 20.261746843749997,
+   "predicted_per_second": 49.354086185735916,
+   "cache_n": 0,
+   "cache_restore_ms": 0,
+   "cache_snapshot_ms": 2.172386,
+   "cache_disk_enqueue_ms": 0.001022,
+   "draft_rounds": 0,
+   "draft_n": 0,
+   "draft_n_accepted": 0,
+   "component_cache": {
+    "schema": "component-cache-v1",
+    "reuse": "none",
+    "selection_reason": 6,
+    "deepest_live_tokens": 0,
+    "deepest_ram_tokens": 0,
+    "deepest_disk_tokens": 0,
+    "selected_tokens": 0,
+    "restored_bytes": 0,
+    "remapped_bytes": 0,
+    "prefilled_tokens": 62,
+    "captures": 1,
+    "captured_capacity_bytes": 10813440,
+    "borrowed_capacity_bytes": 0,
+    "copied_payload_bytes": 10357920,
+    "shared_payload_bytes": 0,
+    "captured_checkpoint_ids": [
+     2
+    ],
+    "global_spill": {
+     "idle_bytes": 0,
+     "foreground_bytes": 0,
+     "idle_copy_ms": 0,
+     "foreground_copy_ms": 0,
+     "stream_wait_ms": 0,
+     "residual_wait_ms": 0.008536,
+     "reassignments": 1,
+     "idle_failures": 0
+    },
+    "global_ledger_bytes": 2726583376,
+    "global_ram_bytes": 2726583376,
+    "global_peak_ledger_bytes": 2726599038,
+    "global_peak_ram_bytes": 2726599038,
+    "global_persistence_pinned_bytes": 0,
+    "global_peak_persistence_pinned_bytes": 0,
+    "global_categories": {
+     "backing_free": {
+      "bytes": 2264203264,
+      "reserved_bytes": 0,
+      "peak_bytes": 2275016704
+     },
+     "backing_assigned": {
+      "bytes": 0,
+      "reserved_bytes": 0,
+      "peak_bytes": 0
+     },
+     "backing_materialized": {
+      "bytes": 0,
+      "reserved_bytes": 0,
+      "peak_bytes": 0
+     },
+     "private_state": {
+      "bytes": 1376256,
+      "reserved_bytes": 0,
+      "peak_bytes": 1376256
+     },
+     "private_tail": {
+      "bytes": 9437184,
+      "reserved_bytes": 0,
+      "peak_bytes": 9437184
+     },
+     "metadata": {
+      "bytes": 451566672,
+      "reserved_bytes": 0,
+      "peak_bytes": 451582334
+     },
+     "transfer_staging": {
+      "bytes": 0,
+      "reserved_bytes": 0,
+      "peak_bytes": 0
+     }
+    }
+   }
+  },
+  "cache_persist": true
+ },
+ "http_spot_streamed": {
+  "ttft_s": 0.002,
+  "total_s": 0.658,
+  "chunks": 33
+ },
+ "per_prompt": [
+  {
+   "id": "prose-lighthouse",
+   "kind": "natural prose",
+   "scored_positions": 64,
+   "in_band": 64,
+   "pct_in_band": 100.0,
+   "rows": [
+    {
+     "pos": 0,
+     "token": " found",
+     "rank": 2,
+     "gap": 0.162
+    },
+    {
+     "pos": 1,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 2,
+     "token": " light",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 3,
+     "token": " was",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 4,
+     "token": " out",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 5,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 6,
+     "token": " He",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 7,
+     "token": " turned",
+     "rank": 2,
+     "gap": 0.0873
+    },
+    {
+     "pos": 8,
+     "token": " on",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 9,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 10,
+     "token": " switch",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 11,
+     "token": " and",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 12,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 13,
+     "token": " bulb",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 14,
+     "token": " gl",
+     "rank": 2,
+     "gap": 0.0796
+    },
+    {
+     "pos": 15,
+     "token": "owed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 16,
+     "token": " brightly",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 17,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 18,
+     "token": " He",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 19,
+     "token": " then",
+     "rank": 2,
+     "gap": 0.0014
+    },
+    {
+     "pos": 20,
+     "token": " lit",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 21,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 22,
+     "token": " candles",
+     "rank": 2,
+     "gap": 0.1368
+    },
+    {
+     "pos": 23,
+     "token": " and",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 24,
+     "token": " placed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 25,
+     "token": " them",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 26,
+     "token": " in",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 27,
+     "token": " their",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 28,
+     "token": " holders",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 29,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 30,
+     "token": " He",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 31,
+     "token": " then",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 32,
+     "token": " lit",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 33,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 34,
+     "token": " candles",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 35,
+     "token": " and",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 36,
+     "token": " placed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 37,
+     "token": " them",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 38,
+     "token": " in",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 39,
+     "token": " their",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 40,
+     "token": " holders",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 41,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 42,
+     "token": " He",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 43,
+     "token": " then",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 44,
+     "token": " lit",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 45,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 46,
+     "token": " candles",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 47,
+     "token": " and",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 48,
+     "token": " placed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 49,
+     "token": " them",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 50,
+     "token": " in",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 51,
+     "token": " their",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 52,
+     "token": " holders",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 53,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 54,
+     "token": " He",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 55,
+     "token": " then",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 56,
+     "token": " lit",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 57,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 58,
+     "token": " candles",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 59,
+     "token": " and",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 60,
+     "token": " placed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 61,
+     "token": " them",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 62,
+     "token": " in",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 63,
+     "token": " their",
+     "rank": 1,
+     "gap": 0.0
+    }
+   ]
+  },
+  {
+   "id": "code-merge",
+   "kind": "code",
+   "scored_positions": 19,
+   "in_band": 15,
+   "pct_in_band": 78.9,
+   "rows": [
+    {
+     "pos": 0,
+     "token": "            ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 1,
+     "token": "result",
+     "rank": 7,
+     "gap": 2.8991
+    },
+    {
+     "pos": 2,
+     "token": ".append",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 3,
+     "token": "(b",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 4,
+     "token": "[j",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 5,
+     "token": "])\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 6,
+     "token": "            ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 7,
+     "token": "j",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 8,
+     "token": " +=",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 9,
+     "token": " ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 10,
+     "token": "1",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 11,
+     "token": "\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 12,
+     "token": "    ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 13,
+     "token": "return",
+     "rank": 3,
+     "gap": 0.957
+    },
+    {
+     "pos": 14,
+     "token": " result",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 15,
+     "token": "\n\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 16,
+     "token": "print",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 17,
+     "token": "(m",
+     "rank": 6,
+     "gap": 2.7946
+    },
+    {
+     "pos": 18,
+     "token": null,
+     "rank": ">20",
+     "gap": null,
+     "ref_next": "erge_sorted([1, 2, 3], [",
+     "top1": ")"
+    }
+   ]
+  },
+  {
+   "id": "code-stack",
+   "kind": "code",
+   "scored_positions": 63,
+   "in_band": 58,
+   "pct_in_band": 92.1,
+   "rows": [
+    {
+     "pos": 0,
+     "token": " this",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 1,
+     "token": ".items",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 2,
+     "token": ".pop",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 3,
+     "token": "();\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 4,
+     "token": "  ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 5,
+     "token": "}\n",
+     "rank": 4,
+     "gap": 7.2972
+    },
+    {
+     "pos": 6,
+     "token": "  ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 7,
+     "token": "peek",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 8,
+     "token": "()",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 9,
+     "token": " {\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 10,
+     "token": "    ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 11,
+     "token": "return",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 12,
+     "token": " this",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 13,
+     "token": ".items",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 14,
+     "token": "[this",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 15,
+     "token": ".items",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 16,
+     "token": ".length",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 17,
+     "token": " -",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 18,
+     "token": " ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 19,
+     "token": "1",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 20,
+     "token": "];\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 21,
+     "token": "  ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 22,
+     "token": "}\n",
+     "rank": 3,
+     "gap": 5.8947
+    },
+    {
+     "pos": 23,
+     "token": "  ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 24,
+     "token": "isEmpty",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 25,
+     "token": "()",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 26,
+     "token": " {\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 27,
+     "token": "    ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 28,
+     "token": "return",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 29,
+     "token": " this",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 30,
+     "token": ".items",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 31,
+     "token": ".length",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 32,
+     "token": " ===",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 33,
+     "token": " ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 34,
+     "token": "0",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 35,
+     "token": ";\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 36,
+     "token": "  ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 37,
+     "token": "}\n",
+     "rank": 7,
+     "gap": 10.0524
+    },
+    {
+     "pos": 38,
+     "token": "}\n\n",
+     "rank": 2,
+     "gap": 0.8769
+    },
+    {
+     "pos": 39,
+     "token": "console",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 40,
+     "token": ".log",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 41,
+     "token": "(Stack",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 42,
+     "token": ".push",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 43,
+     "token": "(",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 44,
+     "token": "1",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 45,
+     "token": "));\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 46,
+     "token": "console",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 47,
+     "token": ".log",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 48,
+     "token": "(Stack",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 49,
+     "token": ".pop",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 50,
+     "token": "());\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 51,
+     "token": "console",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 52,
+     "token": ".log",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 53,
+     "token": "(Stack",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 54,
+     "token": ".peek",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 55,
+     "token": "());\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 56,
+     "token": "console",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 57,
+     "token": ".log",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 58,
+     "token": "(Stack",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 59,
+     "token": ".isEmpty",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 60,
+     "token": "());",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 61,
+     "token": " ",
+     "rank": 10,
+     "gap": 2.4122
+    },
+    {
+     "pos": 62,
+     "token": null,
+     "rank": ">20",
+     "gap": null,
+     "ref_next": "[end of text]",
+     "top1": " The"
+    }
+   ]
+  },
+  {
+   "id": "tech-bridges",
+   "kind": "factual/technical exposition",
+   "scored_positions": 64,
+   "in_band": 64,
+   "pct_in_band": 100.0,
+   "rows": [
+    {
+     "pos": 0,
+     "token": " evenly",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 1,
+     "token": " distributed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 2,
+     "token": " between",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 3,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 4,
+     "token": " main",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 5,
+     "token": " cables",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 6,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 7,
+     "token": " How",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 8,
+     "token": " does",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 9,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 10,
+     "token": " weight",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 11,
+     "token": " of",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 12,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 13,
+     "token": " truck",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 14,
+     "token": " affect",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 15,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 16,
+     "token": " tension",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 17,
+     "token": " in",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 18,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 19,
+     "token": " main",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 20,
+     "token": " cables",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 21,
+     "token": "?\n\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 22,
+     "token": "The",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 23,
+     "token": " weight",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 24,
+     "token": " of",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 25,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 26,
+     "token": " truck",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 27,
+     "token": " affects",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 28,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 29,
+     "token": " tension",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 30,
+     "token": " in",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 31,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 32,
+     "token": " main",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 33,
+     "token": " cables",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 34,
+     "token": " by",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 35,
+     "token": " increasing",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 36,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 37,
+     "token": " tension",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 38,
+     "token": " in",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 39,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 40,
+     "token": " main",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 41,
+     "token": " cables",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 42,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 43,
+     "token": " When",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 44,
+     "token": " a",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 45,
+     "token": " heavy",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 46,
+     "token": " truck",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 47,
+     "token": " crosses",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 48,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 49,
+     "token": " deck",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 50,
+     "token": ",",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 51,
+     "token": " its",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 52,
+     "token": " weight",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 53,
+     "token": " is",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 54,
+     "token": " distributed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 55,
+     "token": " over",
+     "rank": 2,
+     "gap": 0.3444
+    },
+    {
+     "pos": 56,
+     "token": " the",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 57,
+     "token": " main",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 58,
+     "token": " cables",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 59,
+     "token": ",",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 60,
+     "token": " causing",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 61,
+     "token": " them",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 62,
+     "token": " to",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 63,
+     "token": " stretch",
+     "rank": 1,
+     "gap": 0.0
+    }
+   ]
+  },
+  {
+   "id": "dialogue-interview",
+   "kind": "dialogue",
+   "scored_positions": 64,
+   "in_band": 64,
+   "pct_in_band": 100.0,
+   "rows": [
+    {
+     "pos": 0,
+     "token": " I",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 1,
+     "token": " was",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 2,
+     "token": " ",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 3,
+     "token": "1",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 4,
+     "token": "2",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 5,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 6,
+     "token": " I",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 7,
+     "token": " was",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 8,
+     "token": " supposed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 9,
+     "token": " to",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 10,
+     "token": " be",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 11,
+     "token": " a",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 12,
+     "token": " cart",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 13,
+     "token": "ographer",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 14,
+     "token": ",",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 15,
+     "token": " but",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 16,
+     "token": " I",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 17,
+     "token": " was",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 18,
+     "token": " supposed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 19,
+     "token": " to",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 20,
+     "token": " be",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 21,
+     "token": " a",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 22,
+     "token": " cart",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 23,
+     "token": "ographer",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 24,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 25,
+     "token": " I",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 26,
+     "token": " was",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 27,
+     "token": " supposed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 28,
+     "token": " to",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 29,
+     "token": " be",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 30,
+     "token": " a",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 31,
+     "token": " cart",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 32,
+     "token": "ographer",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 33,
+     "token": ",",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 34,
+     "token": " but",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 35,
+     "token": " I",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 36,
+     "token": " was",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 37,
+     "token": " supposed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 38,
+     "token": " to",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 39,
+     "token": " be",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 40,
+     "token": " a",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 41,
+     "token": " cart",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 42,
+     "token": "ographer",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 43,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 44,
+     "token": " I",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 45,
+     "token": " was",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 46,
+     "token": " supposed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 47,
+     "token": " to",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 48,
+     "token": " be",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 49,
+     "token": " a",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 50,
+     "token": " cart",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 51,
+     "token": "ographer",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 52,
+     "token": ",",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 53,
+     "token": " but",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 54,
+     "token": " I",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 55,
+     "token": " was",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 56,
+     "token": " supposed",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 57,
+     "token": " to",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 58,
+     "token": " be",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 59,
+     "token": " a",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 60,
+     "token": " cart",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 61,
+     "token": "ographer",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 62,
+     "token": ".",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 63,
+     "token": " I",
+     "rank": 1,
+     "gap": 0.0
+    }
+   ]
+  },
+  {
+   "id": "dialogue-doctor",
+   "kind": "dialogue",
+   "scored_positions": 7,
+   "in_band": 4,
+   "pct_in_band": 57.1,
+   "rows": [
+    {
+     "pos": 0,
+     "token": " was",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 1,
+     "token": " worse",
+     "rank": 3,
+     "gap": 0.3124
+    },
+    {
+     "pos": 2,
+     "token": " than",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 3,
+     "token": " usual",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 4,
+     "token": ".\n",
+     "rank": 1,
+     "gap": 0.0
+    },
+    {
+     "pos": 5,
+     "token": "\"H",
+     "rank": 18,
+     "gap": 3.1308
+    },
+    {
+     "pos": 6,
+     "token": null,
+     "rank": ">20",
+     "gap": null,
+     "ref_next": "ave you ever had surgery",
+     "top1": "aven"
+    }
+   ]
+  }
+ ],
+ "scored_positions": 281,
+ "in_band": 269,
+ "pct_in_band": 95.7,
+ "median_abs_gap": 0.0,
+ "max_abs_gap": 10.0524,
+ "verdict": "FAITHFUL"
+}

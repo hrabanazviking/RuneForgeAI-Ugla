@@ -13,16 +13,69 @@ bool ProbeQwenGguf(const core::GgufReader& reader) {
   if (architecture == "deepseek4" || architecture == "qwen4exp") {
     return false;
   }
-  // Admitted 2026-11-30 by Volmarr's decision to widen this probe: the
-  // dense Qwen3 shape of the pinned Zen-4B artifacts (mradermacher
-  // zen-4b-i1-GGUF) -- arch "qwen3" with embedding_length 2560 and
-  // block_count 36, exactly. Any other qwen3 shape is still refused.
+  // Dense Qwen3 admission (generalized 2026-11-30, dense shape-widening
+  // slice; originally the single pinned Zen-4B shape, 2560/36): admission
+  // follows from the dense FACTS in the file, not from a shape list. A
+  // qwen3 file is dense iff it carries NO qwen3.full_attention_interval
+  // key and NO qwen3.ssm.* keys (a qwen3 file with either is hybrid-shaped
+  // and stays refused here), and its geometry is present and internally
+  // consistent: embedding, block count, feed-forward length, attention
+  // head count and KV head count all present and non-zero; KV heads
+  // divide the head count (GQA); head_dim (attention.key_length, or
+  // embedding/head_count when the key is absent) is exact; value_length,
+  // when present, equals key_length; rope dimension, when present, is
+  // even and within head_dim. head_dim is additionally restricted to the
+  // graph-decode online-attention dispatch set {128, 256}: that kernel
+  // (attention_decode_graph.hip) carries head_dim/128 float4 vectors per
+  // lane and silently no-ops outside the set, so admitting any other
+  // head_dim would convert a missing feature into corrupt output (the
+  // dense slice's standing silent-no-op lesson). Finally the extracted
+  // config must validate as dense under ModelConfig::IsValidQwen, so the
+  // probe and the config machinery can never disagree.
   if (architecture == "qwen3") {
-    const auto embedding_length =
-        reader.GetMetadataUint64("qwen3.embedding_length").value_or(0);
-    const auto block_count =
-        reader.GetMetadataUint64("qwen3.block_count").value_or(0);
-    return embedding_length == 2560 && block_count == 36;
+    const std::string prefix = "qwen3.";
+    const auto has_key = [&reader, &prefix](const char* name) {
+      return reader.FindMetadata(prefix + name) != nullptr;
+    };
+    if (has_key("full_attention_interval")) return false;
+    for (const char* ssm : {"ssm.conv_kernel", "ssm.state_size",
+                            "ssm.group_count", "ssm.time_step_rank",
+                            "ssm.inner_size"}) {
+      if (has_key(ssm)) return false;
+    }
+    const auto embedding =
+        reader.GetMetadataUint64(prefix + "embedding_length").value_or(0);
+    const auto blocks =
+        reader.GetMetadataUint64(prefix + "block_count").value_or(0);
+    const auto ffn =
+        reader.GetMetadataUint64(prefix + "feed_forward_length").value_or(0);
+    const auto heads =
+        reader.GetMetadataUint64(prefix + "attention.head_count").value_or(0);
+    const auto kv_heads = reader.GetMetadataUint64(prefix + "attention.head_count_kv")
+                              .value_or(0);
+    if (embedding == 0 || blocks == 0 || ffn == 0 || heads == 0 ||
+        kv_heads == 0) {
+      return false;
+    }
+    if (kv_heads > heads || (heads % kv_heads) != 0) return false;
+    std::uint64_t head_dim = 0;
+    if (auto key_length =
+            reader.GetMetadataUint64(prefix + "attention.key_length")) {
+      head_dim = *key_length;
+      if (auto value_length =
+              reader.GetMetadataUint64(prefix + "attention.value_length")) {
+        if (*value_length != head_dim) return false;
+      }
+    } else {
+      if ((embedding % heads) != 0) return false;
+      head_dim = embedding / heads;
+    }
+    if (head_dim != 128 && head_dim != 256) return false;
+    if (auto rotary = reader.GetMetadataUint64(prefix + "rope.dimension_count")) {
+      if (*rotary == 0 || (*rotary % 2) != 0 || *rotary > head_dim) return false;
+    }
+    const auto config = ExtractQwenConfig(reader);
+    return config.has_value() && config->IsDenseQwen();
   }
   if (architecture != "qwen" && architecture != "qwen2" &&
       architecture != "qwen35" && architecture != "qwen38") {

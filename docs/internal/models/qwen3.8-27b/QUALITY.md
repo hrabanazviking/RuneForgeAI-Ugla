@@ -783,3 +783,123 @@ gate's NOT FAITHFUL entry above is superseded by this re-grade;
 the original measurement (90.2%, 37/41) stands in the record as
 measured on its fixture. BENCHMARKS.md is unchanged (no bench
 numbers were taken in this slice).
+
+## Dense Qwen3 shape widening — facts-rule probe + two size-class gates (2026-11-30)
+
+Slice: expansion plan item 3 (dense Qwen3 shape widening), branch
+`yrsa/dense-shape-widening` off the integrated forward-work head
+5438fa98. Harness: `tools/gufo/widen_gate.py`; raw evidence in
+`dense-widening-gate/` beside this file.
+
+**The rule change.** `ProbeQwenGguf` no longer lists the one dense
+shape (2560/36). For arch `qwen3`, admission now follows from the
+dense facts: NO `qwen3.full_attention_interval` key and NO
+`qwen3.ssm.*` keys (a qwen3 file carrying either is hybrid-shaped
+and stays refused by the dense rule); geometry present and
+internally consistent (embedding / block_count / feed_forward_length
+/ head_count / head_count_kv all present and non-zero; kv-heads
+divide heads; head_dim exact from `attention.key_length` or
+embedding/heads; value_length == key_length when present; rope
+dimension even and <= head_dim when present); head_dim restricted
+to the graph-decode online-attention dispatch set {128, 256} (see
+the audit below); and the extracted config must validate as dense
+(`ExtractQwenConfig` + `IsDenseQwen()`), so probe and config
+machinery cannot disagree. Hybrid qwen/qwen2/qwen35/qwen38 behaviour
+is byte-identical (the 5120 path is untouched).
+
+**Changed test expectation (deliberate design decision).** The old
+`qwen_probe_test` case "qwen3/2560/28 REFUSE" was a shape-list
+artifact: under the facts rule a consistent dense 2560/28 file
+ADMITs (the forward path is shape-generic at interval 1), and the
+test now expects ADMIT, with the reasoning recorded in the test
+header. The old 5120/2048 qwen3 REFUSE cases still refuse, now
+because those synthetic files carry incomplete geometry. New REFUSE
+cases: interval key present, ssm key present, kv-heads not dividing
+heads, value_length != key_length, head_dim 64 (outside the dispatch
+set), missing feed_forward_length. New ADMIT cases: 1024/28 (0.6B
+class) and 4096/36 (8B class) synthetic geometries.
+
+**Silent-no-op audit at the new geometries (checklist item 3).**
+Grep + read audit of shape-specialized dispatch on the dense path:
+- `attention_decode_graph.hip` (graph decode): online attention is
+  instantiated ONLY for head_dim 128/256 (each lane carries
+  head_dim/128 float4 vectors); any other head_dim falls to a
+  telemetry-only "none / unsupported_shape" branch that leaves the
+  attention output stale — the same hazard class as the dense
+  slice's head_dim bug. VERDICT: filed, and closed for admitted
+  models by construction — the facts rule refuses head_dim outside
+  {128, 256}, so no admitted dense file can reach the no-op. Both
+  new size classes are head_dim 128 (dispatched). A future head_dim
+  64/96 admission must extend this kernel first.
+- `attention_decode.hip` (non-graph decode): head_dim != 256 falls
+  back to the generic baseline AttentionKernel with runtime
+  head_dim — a real fallback, not a no-op. CLEAN.
+- `attention_batched.hip`: the long-context online path THROWS
+  `std::invalid_argument` for head_dim != 256 (loud refusal, not
+  silent); short-context batched path is runtime-head_dim generic.
+  Filed as a known limitation: long-context BATCHED attention at
+  head_dim 128 is refused loudly; single-sequence serving (this
+  gate's surface) is unaffected.
+- `attention_policy.hpp`: tiled prefill attention is policy-gated
+  to 24q/4kv/256 with a baseline fallback chain
+  (`DispatchPrefillAttention`: tiled, then baseline) — not silent.
+  Fused QK-norm supports head_dim <= 256 with an unfused fallback at
+  the call sites. CLEAN.
+- `batched_decode.cpp:64/114`, `prefill_chunk.cpp:21`: hybrid-shape
+  (5120/17408) specializations with generic fallbacks (audited in
+  the probe slice; unchanged). `drivers.cpp:214`, `runner.cpp:1386`:
+  vision-only 5120 checks. CLEAN.
+- No hidden/layer-count shape lists exist on the dense claim path
+  beyond the probe itself (grep for 2560/5120/36-literals recorded
+  in the slice report).
+
+**Gate — small class: Qwen3-0.6B Q8_0.** Pin (recorded before
+fetch): repo `Qwen/Qwen3-0.6B-GGUF` @ 23749fef, file
+`Qwen3-0.6B-Q8_0.gguf`, 639,446,688 B, sha256 9465e63a…b031 —
+verified exact after download (official Qwen HF GGUF repo).
+Census (gguf-py): 310 tensors (Q8_0 x197 + F32 x113); arch qwen3,
+hidden 1024, 28 layers, ffn 3072, heads 16, kv 8, head_dim 128,
+ctx 40960; NO interval key, NO ssm keys (dense facts). Probe ADMIT
+on the real file (env-gated probe test, exit 0). Bench (in-process,
+`gufo bench -p 2048 -n 128 -r 3`, warm, f16 KV): pp2048
+1767.28 +/- 16.93, tg128 140.26 +/- 8.97 tok/s. Grade (teacher-
+forced, iq2s-regrade-v1 prompts with references generated fresh on
+this model by llama.cpp CPU, llama-completion RAW prompts, -ngl 0,
+-no-cnv; oracle backend: llama.cpp CPU reference vs Gufo GPU HTTP
+logprobs): 343 scored, 332 in band = **96.8% FAITHFUL**, median
+|gap| 0.0. Per prompt: prose 100.0, code-merge 96.9, code-stack
+92.2, tech 100.0, dialogue-interview 100.0, dialogue-doctor 82.6
+(scoring stopped at pos 23, reference token outside top-20 — the
+banked stop convention; the row is recorded in the evidence JSON).
+HTTP side instance (spare port 18499, torn down, port verified
+clear): non-streamed + streamed completions coherent; streamed
+32-token spot total 0.448 s.
+
+**Gate — large class: Qwen3-8B Q4_K_M.** Pin: repo
+`Qwen/Qwen3-8B-GGUF` @ 7c41481f, file `Qwen3-8B-Q4_K_M.gguf`,
+5,027,783,488 B, sha256 d98cdcbd…5785 — verified exact after
+download (official Qwen HF GGUF repo). Census: 399 tensors
+(Q4_K x217 + Q6_K x37 + F32 x145); hidden 4096, 36 layers, ffn
+12288, heads 32, kv 8, head_dim 128, ctx 40960; dense facts as
+above. Probe ADMIT on the real file. Bench: pp2048 491.80 +/- 5.72,
+tg128 29.32 +/- 0.09 tok/s. Grade (same method): 286 scored, 276
+in band = **96.5% FAITHFUL**, median |gap| 0.0. Per prompt: prose
+98.4, code-merge 95.1 (stopped pos 41), code-stack 95.3, tech 77.8
+(stopped pos 9 — 7/9 in band before the stop row; small-span row,
+recorded), dialogue-interview 100.0, dialogue-doctor 95.5. HTTP
+side instance: coherent streamed + non-streamed completions;
+streamed 32-token spot total 1.106 s.
+
+**Regression — Zen 2560/36 (IQ2_XS) on this build, same battery:**
+281 scored, 269 in band = **95.7% FAITHFUL**, median |gap| 0.0;
+bench pp2048 520.21 +/- 3.70, tg128 49.48 +/- 0.26 (banked dense
+gate: 523.98 / 52.77 at -r 1 — consistent). An earlier 3-prompt
+spot read 93.8% (137/146); the full battery settles it as
+small-sample fixture variance (court class: comparator/fixture
+variance, explained — the slice's C++ diff is probe + tests only;
+the forward path is byte-identical to 5438fa98).
+
+**Speculative == AR:** not behaviourally checkable on either new
+artifact (no MTP/nextn tensors in either census — same surface
+fact as the Zen set); no speculative claim is made for these
+shapes.

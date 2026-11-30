@@ -168,6 +168,41 @@ __global__ void RopeKernel(float* __restrict__ vecs, std::uint32_t head_dim,
   }
 }
 
+__global__ void RopeYarnKernel(float* __restrict__ vecs,
+                               std::uint32_t head_dim,
+                               std::uint32_t rotary_dim, std::uint32_t pos,
+                               float theta, float freq_scale,
+                               float ext_factor, float attn_factor,
+                               float corr_low, float corr_high,
+                               float post_scale) {
+  const std::size_t vec = blockIdx.x;
+  float* v = vecs + vec * head_dim;
+  const std::uint32_t half = rotary_dim / 2;
+  // ggml rope_yarn: mscale = attn_factor, corrected for interpolation
+  // when ext_factor != 0 (1 + 0.1 * log(1/freq_scale)).
+  float mscale = attn_factor;
+  if (ext_factor != 0.0F) mscale *= 1.0F + 0.1F * logf(1.0F / freq_scale);
+  for (std::uint32_t i = threadIdx.x; i < half; i += blockDim.x) {
+    const float freq = powf(theta, -2.0F * static_cast<float>(i) /
+                                       static_cast<float>(rotary_dim));
+    const float theta_extrap = static_cast<float>(pos) * freq;
+    float ang = theta_extrap;
+    if (ext_factor != 0.0F) {
+      const float theta_interp = freq_scale * theta_extrap;
+      const float y = (static_cast<float>(i) - corr_low) /
+                      fmaxf(0.001F, corr_high - corr_low);
+      const float ramp_mix = (1.0F - fminf(1.0F, fmaxf(0.0F, y))) * ext_factor;
+      ang = theta_interp * (1.0F - ramp_mix) + theta_extrap * ramp_mix;
+    }
+    const float c = cosf(ang) * mscale * post_scale;
+    const float sn = sinf(ang) * mscale * post_scale;
+    const float x0 = v[2 * i];
+    const float x1 = v[2 * i + 1];
+    v[2 * i] = x0 * c - x1 * sn;
+    v[2 * i + 1] = x1 * c + x0 * sn;
+  }
+}
+
 // One block per query head; two-pass over t in [0, pos] with the score
 // row in shared memory (max_context <= 8192 by config contract).
 template <std::uint32_t kHeadDim>
@@ -250,7 +285,9 @@ bool Ok(hipError_t e) { return e == hipSuccess; }
 bool HostHasGpuRoute(core::GgmlType type) {
   switch (type) {
     case core::GgmlType::kF32:
+    case core::GgmlType::kQ4_K:
     case core::GgmlType::kQ5_K:
+    case core::GgmlType::kQ6_K:
     case core::GgmlType::kQ2_K:
     case core::GgmlType::kIQ1_S:
     case core::GgmlType::kIQ2_XXS:
@@ -331,6 +368,20 @@ bool LaunchLlamaRopeInterleaved(float* vecs, std::size_t vectors,
                                 float theta, hipStream_t stream) {
   RopeKernel<<<static_cast<unsigned int>(vectors), 64, 0, stream>>>(
       vecs, head_dim, rotary_dim, pos, theta);
+  return Ok(hipGetLastError());
+}
+
+bool LaunchLlamaRopeInterleavedScaled(float* vecs, std::size_t vectors,
+                                      std::uint32_t head_dim,
+                                      std::uint32_t rotary_dim,
+                                      std::uint32_t pos, float theta,
+                                      float freq_scale, float ext_factor,
+                                      float attn_factor, float corr_low,
+                                      float corr_high, float post_scale,
+                                      hipStream_t stream) {
+  RopeYarnKernel<<<static_cast<unsigned int>(vectors), 64, 0, stream>>>(
+      vecs, head_dim, rotary_dim, pos, theta, freq_scale, ext_factor,
+      attn_factor, corr_low, corr_high, post_scale);
   return Ok(hipGetLastError());
 }
 

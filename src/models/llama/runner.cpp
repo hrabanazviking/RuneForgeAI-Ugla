@@ -629,13 +629,6 @@ std::shared_ptr<ext::TextModelRunner> CreateLlamaTextRunner(
                "verdict) and no draft model exists for it";
     return nullptr;
   }
-  if (options.enable_yarn) {
-    if (error)
-      *error = "llama runner does not support --enable-yarn (YaRN is the "
-               "Mistral slice's surface; SmolLM2 serves at its trained "
-               "context)";
-    return nullptr;
-  }
   std::string load_error;
   auto weights = LlamaModelWeights::LoadFromGguf(*reader, &load_error);
   if (!weights) {
@@ -646,6 +639,18 @@ std::shared_ptr<ext::TextModelRunner> CreateLlamaTextRunner(
                                                               &load_error);
   if (!tokenizer) {
     if (error) *error = "llama tokenizer refused this file: " + load_error;
+    return nullptr;
+  }
+  // M1: YaRN is a FILE fact, not a serve option -- a file carrying
+  // rope.scaling yarn is served with its scaling applied from
+  // metadata (rule M-1) whether or not the flag is passed; the flag
+  // on a file WITHOUT scaling facts is refused by name (there is no
+  // scaling to enable: SmolLM2 serves at its trained context).
+  if (options.enable_yarn && weights->config.rope_scaling_type != "yarn") {
+    if (error)
+      *error = "llama runner: --enable-yarn requested but this file "
+               "carries no rope.scaling yarn facts (nothing to enable; "
+               "scaling is read from the file, never invented)";
     return nullptr;
   }
   std::uint32_t max_context = options.max_context;

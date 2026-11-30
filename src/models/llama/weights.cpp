@@ -154,7 +154,9 @@ bool LlamaHasGpuDecodeRoute(core::GgmlType type) noexcept {
   // Every other type stays unadmitted and refuses by name.
   switch (type) {
     case core::GgmlType::kF32:
+    case core::GgmlType::kQ4_K:  // M1: parity-proven in llama_hip_quant_ops_test (Ministral rows)
     case core::GgmlType::kQ5_K:
+    case core::GgmlType::kQ6_K:  // M1: same proof (incl. the Q6_K embedding rows)
     case core::GgmlType::kQ2_K:
     case core::GgmlType::kIQ1_S:
     case core::GgmlType::kIQ2_XXS:

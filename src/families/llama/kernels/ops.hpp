@@ -48,6 +48,22 @@ bool LaunchLlamaRopeInterleaved(float* vecs, std::size_t vectors,
                                 std::uint32_t rotary_dim, std::uint32_t pos,
                                 float theta, hipStream_t stream);
 
+/// The scaled form (slice M1): ggml YaRN parameters from the file
+/// (freq_scale = 1/factor, ext_factor, attn_factor, yarn correction
+/// dims in pair space) plus a post-rotation multiplier applied to
+/// every lane (the attention-temperature Q scale; 1.0 for K and for
+/// files without the tuning). With freq_scale 1 / ext_factor 0 /
+/// attn_factor 1 / post_scale 1 this is exactly
+/// LaunchLlamaRopeInterleaved.
+bool LaunchLlamaRopeInterleavedScaled(float* vecs, std::size_t vectors,
+                                      std::uint32_t head_dim,
+                                      std::uint32_t rotary_dim,
+                                      std::uint32_t pos, float theta,
+                                      float freq_scale, float ext_factor,
+                                      float attn_factor, float corr_low,
+                                      float corr_high, float post_scale,
+                                      hipStream_t stream);
+
 /// Single-query causal attention for one token at position `pos`:
 /// q is [num_heads x head_dim]; K/V caches are
 /// [kv_head][max_context][head_dim] for THIS layer; out is

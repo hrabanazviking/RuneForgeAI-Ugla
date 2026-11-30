@@ -52,6 +52,9 @@ public:
     return chat_template_;
   }
 
+  /// True when the loaded file's tokenizer is tekken (Mistral).
+  [[nodiscard]] bool IsTekken() const noexcept { return tekken_; }
+
   /// Renders the file's own chat template (the pinned SmolLM2 ChatML
   /// shape: optional default system block, per-message im_start
   /// blocks, optional generation prompt). Refuses (empty + error)
@@ -69,6 +72,10 @@ private:
     }
   };
   std::vector<std::uint32_t> BpeFragment(std::string_view fragment) const;
+  std::string RenderChatMistral(
+      const std::vector<std::pair<std::string, std::string>>& messages,
+      bool add_generation_prompt, std::string* error_msg) const;
+  bool tekken_{false};  ///< tokenizer.ggml.pre == "tekken" (slice M1)
 
   std::vector<std::string> id_to_token_;
   std::unordered_map<std::string, std::uint32_t> token_to_id_;

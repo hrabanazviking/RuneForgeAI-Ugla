@@ -8,6 +8,7 @@
 #include <hip/hip_runtime.h>
 
 #include "src/families/llama/kernels/ops.hpp"
+#include "src/families/llama/llama_config/rope_math.hpp"
 #include "src/models/llama/routes.hpp"
 #endif
 
@@ -299,6 +300,21 @@ void LlamaGpuForward::SetLength(std::uint32_t length) noexcept {
 }
 
 namespace {
+// M1: one rope surface for both forwards' call sites -- plain RoPE
+// for unscaled files (freq_scale 1 / ext 0 / attn 1 reduces to the
+// F3 kernel exactly), ggml YaRN for scaled files, and the
+// attention-temperature post-scale on Q only. Parameters come from
+// LlamaRopeMath (file facts via LlamaConfig, rule M-1).
+bool LaunchRopeScaled(float* vecs, std::uint32_t vectors,
+                      const LlamaConfig& cfg, std::uint32_t pos, bool is_q) {
+  const LlamaRopeMath math = LlamaRopeMath::FromConfig(cfg);
+  return llama_hip::LaunchLlamaRopeInterleavedScaled(
+      vecs, vectors, cfg.head_dim, cfg.rotary_dim, pos, cfg.rope_theta,
+      static_cast<float>(math.freq_scale), static_cast<float>(math.ext_factor),
+      static_cast<float>(math.attn_factor), static_cast<float>(math.corr_low),
+      static_cast<float>(math.corr_high),
+      is_q ? math.AttnTempScale(pos) : 1.0F, nullptr);
+}
 bool Fail(std::string* e, const std::string& m) {
   if (e) *e = m;
   return false;
@@ -341,12 +357,8 @@ bool LlamaGpuForward::DecodeStep(std::uint32_t token,
          im.Gemv(layer.attn_q, im.x, qw, hidden, im.q) &&
          im.Gemv(layer.attn_k, im.x, kvw, hidden, im.k) &&
          im.Gemv(layer.attn_v, im.x, kvw, hidden, im.v) &&
-         llama_hip::LaunchLlamaRopeInterleaved(
-             im.q, cfg.num_attention_heads, cfg.head_dim, cfg.rotary_dim, pos,
-             cfg.rope_theta, nullptr) &&
-         llama_hip::LaunchLlamaRopeInterleaved(
-             im.k, cfg.num_key_value_heads, cfg.head_dim, cfg.rotary_dim, pos,
-             cfg.rope_theta, nullptr) &&
+         LaunchRopeScaled(im.q, cfg.num_attention_heads, cfg, pos, true) &&
+         LaunchRopeScaled(im.k, cfg.num_key_value_heads, cfg, pos, false) &&
          llama_hip::LaunchLlamaStoreKv(im.k, im.v, kc, vc,
                                        cfg.num_key_value_heads, cfg.head_dim,
                                        pos, 1, im.max_context, nullptr) &&
@@ -444,12 +456,10 @@ bool LlamaGpuForward::Prefill(std::span<const std::uint32_t> tokens,
            im.GemmDeq(layer.attn_k, im.xb, kvw, hidden, tcount, im.kb) &&
            im.GemmDeq(layer.attn_v, im.xb, kvw, hidden, tcount, im.vb);
       for (std::uint32_t t = 0; ok && t < tcount; ++t) {
-        ok = llama_hip::LaunchLlamaRopeInterleaved(
-                 im.qb + t * qw, cfg.num_attention_heads, cfg.head_dim,
-                 cfg.rotary_dim, pos0 + t, cfg.rope_theta, nullptr) &&
-             llama_hip::LaunchLlamaRopeInterleaved(
-                 im.kb + t * kvw, cfg.num_key_value_heads, cfg.head_dim,
-                 cfg.rotary_dim, pos0 + t, cfg.rope_theta, nullptr);
+        ok = LaunchRopeScaled(im.qb + t * qw, cfg.num_attention_heads, cfg,
+                              pos0 + t, true) &&
+             LaunchRopeScaled(im.kb + t * kvw, cfg.num_key_value_heads, cfg,
+                              pos0 + t, false);
       }
       ok = ok &&
            llama_hip::LaunchLlamaStoreKv(im.kb, im.vb, kc, vc,

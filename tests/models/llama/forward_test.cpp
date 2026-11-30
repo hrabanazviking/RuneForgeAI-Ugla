@@ -195,6 +195,81 @@ int main() {
          "overflow refused by name: " + err);
   Expect(small.Length() == 4, "overflow appended nothing");
 
+  // M1: YaRN + attention-temperature sensitivity on the synthetic
+  // stack (the no-op audit pattern): the scaled paths must be
+  // EXACTLY plain at the positions where the reference math says
+  // they reduce to plain, and measurably different where they act.
+  {
+    Fixture fx;
+    const std::vector<std::uint32_t> toks = {3, 5, 7, 11, 13, 17, 19, 23,
+                                             29, 31, 37, 39, 41, 43, 47, 53,
+                                             3, 5, 7, 11, 13, 17, 19, 23,
+                                             29, 31, 37, 39, 41, 43, 47, 53,
+                                             3, 5, 7, 11, 13, 17, 19, 23};
+    std::vector<float> hidden_plain;
+    {
+      LlamaForward f(fx.w, 64);
+      Expect(f.Prefill(toks, {}, &err), "plain prefill 40: " + err);
+      hidden_plain.assign(f.LastHidden().begin(), f.LastHidden().end());
+    }
+    // YaRN on (factor 16, orig 32 < 40 positions): final hidden MUST
+    // move (the scaled regime is not a no-op past the orig context).
+    fx.w.config.rope_scaling_type = "yarn";
+    fx.w.config.rope_scaling_factor = 16.0F;
+    fx.w.config.rope_original_context = 32;
+    fx.w.config.yarn_beta_fast = 32.0F;
+    fx.w.config.yarn_beta_slow = 1.0F;
+    fx.w.config.yarn_log_multiplier = 1.0F;
+    std::vector<float> hidden_yarn;
+    {
+      LlamaForward f(fx.w, 64);
+      Expect(f.Prefill(toks, {}, &err), "yarn prefill 40: " + err);
+      hidden_yarn.assign(f.LastHidden().begin(), f.LastHidden().end());
+    }
+    const double cy = Cosine(hidden_plain, hidden_yarn);
+    std::cout << "yarn sensitivity: cos(plain, yarn@40) = " << cy << "\n";
+    Expect(cy < 0.999999, "yarn changes the hidden state at length");
+    // Position 0 reduces to plain exactly (angle 0; mscale cancels
+    // to 1 by the reference's construction): 1-token hidden equal.
+    {
+      LlamaForward fy(fx.w, 64);
+      Expect(fy.Prefill(std::vector<std::uint32_t>{3}, {}, &err),
+             "yarn prefill 1: " + err);
+      fx.w.config.rope_scaling_type = "";
+      LlamaForward fp(fx.w, 64);
+      Expect(fp.Prefill(std::vector<std::uint32_t>{3}, {}, &err),
+             "plain prefill 1: " + err);
+      Expect(Cosine(fy.LastHidden(), fp.LastHidden()) > 0.9999999,
+             "yarn == plain at position 0");
+    }
+    // Attention temperature alone (scale 0.1, floor 8): identical
+    // below the floor, different once positions cross it.
+    fx.w.config.attn_temperature_scale = 0.1F;
+    fx.w.config.rope_original_context = 8;
+    {
+      LlamaForward ft(fx.w, 64);
+      Expect(ft.Prefill(std::vector<std::uint32_t>(toks.begin(), toks.begin() + 4), {}, &err),
+             "temp prefill 4: " + err);
+      fx.w.config.attn_temperature_scale = 0.0F;
+      LlamaForward fp(fx.w, 64);
+      Expect(fp.Prefill(std::vector<std::uint32_t>(toks.begin(), toks.begin() + 4), {}, &err),
+             "plain prefill 4: " + err);
+      Expect(Cosine(ft.LastHidden(), fp.LastHidden()) > 0.9999999,
+             "attn-temp == plain below the floor");
+      fx.w.config.attn_temperature_scale = 0.1F;
+      LlamaForward ft2(fx.w, 64);
+      Expect(ft2.Prefill(std::vector<std::uint32_t>(toks.begin(), toks.begin() + 12), {}, &err),
+             "temp prefill 12: " + err);
+      fx.w.config.attn_temperature_scale = 0.0F;
+      LlamaForward fp2(fx.w, 64);
+      Expect(fp2.Prefill(std::vector<std::uint32_t>(toks.begin(), toks.begin() + 12), {}, &err),
+             "plain prefill 12: " + err);
+      const double ct = Cosine(ft2.LastHidden(), fp2.LastHidden());
+      std::cout << "attn-temp sensitivity: cos = " << ct << "\n";
+      Expect(ct < 0.999999, "attn-temp changes the hidden state past the floor");
+    }
+  }
+
   // Real-artifact smoke (env-gated).
   for (const char* env : {"GUFO_LLAMA_IQ2M_GGUF", "GUFO_LLAMA_IQ1S_GGUF"}) {
     const char* path = std::getenv(env);

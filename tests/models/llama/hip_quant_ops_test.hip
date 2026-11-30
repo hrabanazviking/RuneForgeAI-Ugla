@@ -140,7 +140,8 @@ int RunFile(const std::string& path) {
   const GgmlType wanted[] = {GgmlType::kF32,    GgmlType::kQ5_K,
                              GgmlType::kIQ2_S,  GgmlType::kIQ3_S,
                              GgmlType::kIQ1_S,  GgmlType::kIQ2_XXS,
-                             GgmlType::kQ2_K};
+                             GgmlType::kQ2_K,   GgmlType::kQ4_K,
+                             GgmlType::kQ6_K};
   for (GgmlType type : wanted) {
     const auto it = first_of_type.find(type);
     if (it == first_of_type.end()) continue;
@@ -169,7 +170,8 @@ int RunFile(const std::string& path) {
 int RunPrng() {
   const GgmlType types[] = {GgmlType::kQ5_K,   GgmlType::kIQ2_S,
                             GgmlType::kIQ3_S,  GgmlType::kIQ1_S,
-                            GgmlType::kIQ2_XXS, GgmlType::kQ2_K};
+                            GgmlType::kIQ2_XXS, GgmlType::kQ2_K,
+                            GgmlType::kQ4_K,   GgmlType::kQ6_K};
   constexpr std::size_t kElems = 256;
   for (GgmlType type : types) {
     const std::size_t bytes = RowBytes(type, kElems);
@@ -213,6 +215,20 @@ int main() {
   int rc = 0;
   rc |= RunFile(base + "/SmolLM2-1.7B-Instruct-heretic.i1-IQ2_M.gguf");
   rc |= RunFile(base + "/SmolLM2-1.7B-Instruct-heretic.i1-IQ1_S.gguf");
+  // M1: the Ministral file's Q4_K/Q6_K rows (incl. the Q6_K embedding
+  // tensor's rows, graded via token_embd as a 2-D tensor) prove the
+  // two new GPU routes bit-exact before admission stands.
+  {
+    const std::string mpath =
+        base + "/ministral3/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf";
+    FILE* f = std::fopen(mpath.c_str(), "rb");
+    if (f) {
+      std::fclose(f);
+      RunFile(mpath);
+    } else {
+      std::printf("ministral3 fixture absent; Q4_K/Q6_K real-row parity skipped (PRNG rows still graded)\n");
+    }
+  }
   if (rc == 77 && g_failed == false) return 77;
   RunPrng();
   std::printf(g_failed ? "LLAMA HIP QUANT: FAIL\n" : "LLAMA HIP QUANT: PASS\n");

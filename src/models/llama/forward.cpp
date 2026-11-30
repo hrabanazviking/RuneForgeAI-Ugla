@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 
+#include "src/families/llama/llama_config/rope_math.hpp"
 #include "src/models/llama/routes.hpp"
 
 namespace gufo::models::llama {
@@ -24,27 +25,28 @@ void RmsNorm(std::span<const float> x, const LlamaTensorRef& w, float eps,
     out[i] = x[i] * scale * wp[i];
 }
 
-// NeoX (split-half) RoPE: pairs (i, i + rotary_dim/2), frequencies from
-// the file's theta. Applied in place to the first rotary_dim lanes.
+// RoPE over interleaved pairs (adjacent (2i, 2i+1)), frequencies from
+// the file's theta -- proven against the llama.cpp CPU oracle on the
+// pinned SmolLM2 file in the F3 gate bisect: with split-half (NeoX)
+// pairing the step-0 top-5 runner-ups were entirely different
+// tokens; with interleaved pairing they match the oracle to ~0.01
+// nats (933 at -2.438 vs oracle -2.449, 637 and 24770 in place). The
+// GGUF Q/K layout for this family is the classic interleaved form;
+// the dossier's NeoX note described Aesir's engine-side convention,
+// not this file's tensor layout. The gate record (F3_RECORD.md)
+// carries the full bisect table.
+//
+// M1: the per-pair angle/scale now comes from LlamaRopeMath, which
+// is plain RoPE for unscaled files (the F3 form above, unchanged)
+// and ggml's YaRN curve for files whose metadata carries it
+// (rule M-1: parameters from the file, curve as the reference
+// implements it).
 void ApplyRope(std::span<float> vec, std::uint32_t rotary_dim, std::uint32_t pos,
-               float theta) {
-  // Pairing: INTERLEAVED (adjacent pairs (2i, 2i+1)), frequencies
-  // theta^(-2i/rotary_dim) per pair i -- proven against the llama.cpp
-  // CPU oracle on the pinned SmolLM2 file in the F3 gate bisect: with
-  // split-half (NeoX) pairing the step-0 top-5 runner-ups were
-  // entirely different tokens; with interleaved pairing they match
-  // the oracle to ~0.01 nats (933 at -2.438 vs oracle -2.449, 637 and
-  // 24770 in place). The GGUF Q/K layout for this family is the
-  // classic interleaved form; the dossier's NeoX note described
-  // Aesir's engine-side convention, not this file's tensor layout.
-  // The gate record (F3_RECORD.md) carries the full bisect table.
+               float theta, const LlamaRopeMath& math) {
   const std::uint32_t half = rotary_dim / 2;
   for (std::uint32_t i = 0; i < half; ++i) {
-    const double freq = std::pow(static_cast<double>(theta),
-                                 -2.0 * static_cast<double>(i) / static_cast<double>(rotary_dim));
-    const double ang = static_cast<double>(pos) * freq;
-    const float c = static_cast<float>(std::cos(ang));
-    const float sn = static_cast<float>(std::sin(ang));
+    float c = 0.0F, sn = 0.0F;
+    math.PairCosSin(i, rotary_dim, static_cast<double>(theta), pos, &c, &sn);
     const float x0 = vec[2 * i];
     const float x1 = vec[2 * i + 1];
     vec[2 * i] = x0 * c - x1 * sn;
@@ -61,6 +63,7 @@ float Silu(float v) {
 LlamaForward::LlamaForward(const LlamaModelWeights& weights,
                            std::uint32_t max_context)
     : weights_(weights),
+      rope_math_(LlamaRopeMath::FromConfig(weights.config)),
       max_context_(max_context == 0 ? weights.config.context_length
                                     : max_context) {
   const auto& cfg = weights_.config;
@@ -157,12 +160,18 @@ bool LlamaForward::RunToken(std::uint32_t token, std::uint32_t pos,
     for (std::uint32_t h = 0; h < cfg.num_attention_heads; ++h) {
       ApplyRope(std::span<float>(q_).subspan(
                     static_cast<std::size_t>(h) * cfg.head_dim, cfg.head_dim),
-                cfg.rotary_dim, pos, cfg.rope_theta);
+                cfg.rotary_dim, pos, cfg.rope_theta, rope_math_);
     }
     for (std::uint32_t h = 0; h < cfg.num_key_value_heads; ++h) {
       ApplyRope(std::span<float>(k_).subspan(
                     static_cast<std::size_t>(h) * cfg.head_dim, cfg.head_dim),
-                cfg.rotary_dim, pos, cfg.rope_theta);
+                cfg.rotary_dim, pos, cfg.rope_theta, rope_math_);
+    }
+    // Attention temperature tuning (mistral3 fact; 1.0 = no-op for
+    // every other file): Q scaled per query position AFTER RoPE,
+    // exactly where llama.cpp applies it.
+    if (const float ts = rope_math_.AttnTempScale(pos); ts != 1.0F) {
+      for (float& v : q_) v *= ts;
     }
     // Store K (post-RoPE) / V at [layer][kv_head][pos].
     for (std::uint32_t h = 0; h < cfg.num_key_value_heads; ++h) {

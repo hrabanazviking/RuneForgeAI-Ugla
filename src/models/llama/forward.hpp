@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "src/families/llama/llama_config/rope_math.hpp"
 #include "src/models/llama/weights.hpp"
 
 namespace gufo::models::llama {
@@ -95,6 +96,7 @@ private:
                 std::span<float> logits_out, std::string* error_msg);
 
   const LlamaModelWeights& weights_;
+  LlamaRopeMath rope_math_;
   std::uint32_t max_context_;
   std::uint32_t length_ = 0;
   // KV cache: [layer][kv_head][pos][head_dim], K post-RoPE.

@@ -1,0 +1,21 @@
+{
+  "campaign": "gufo-vision-2026-11-29",
+  "phase": 1,
+  "date": "2026-11-29",
+  "build": "extension flake .#default, gufo core 4938016 (extension flake.lock pin), result-vision out-link",
+  "serve": "side instance, 127.0.0.1:18101, --mmproj ~/models/gufo-vision/mmproj-BF16.gguf, --context 32768, default cache settings; resident serve on 18100 untouched",
+  "models_endpoint_modalities": ["text", "image"],
+  "request": "POST /v1/chat/completions, test-screen.png (1000x700) as base64 data URI, prompt 'Describe this image in detail.', temperature 0, max_tokens 700, --image-tokens default 280",
+  "result": {
+    "http": 200,
+    "wall_s": 5.82,
+    "ttft_ms": 445.9,
+    "prefill_ms": 432.6,
+    "prompt_tokens": 301,
+    "completion_tokens": 218,
+    "decode_tok_s": 40.6,
+    "description_correct": true,
+    "details_read": ["Sagnaskemma — Settings", "Server address = gungnir:8195", "Model = gemma-4-26B-A4B-it-heretic", "Start on login (checked)", "Save changes", "Cancel (dark grey button)", "Export li... (partially visible, far right)", "Version 2.1.1 — all data stays on this machine"]
+  },
+  "verdict": "Heretic Q8_0 + unsloth BF16 sidecar pairing PROVEN by a real end-to-end image run."
+}

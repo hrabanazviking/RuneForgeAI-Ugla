@@ -141,3 +141,18 @@ and the campaign closes on the GPU proof.
 - Git: fetch + remote-diff before pushing; explicit refspecs;
   ls-remote verification after every push. One writer per worktree.
 - READMEs are hand-edited only, never overwritten.
+
+## Progress
+
+**2026-11-29 — Phase 0 banked** (this note + `artifacts/vision-sidecar-heretic.json`),
+commit on `yrsa/our-gemma4`, ls-remote verified.
+
+**2026-11-29 — Phase 1, first light.** Side serve from the extension
+flake build (core 4938016) on 127.0.0.1:18101 with the staged sidecar;
+`/v1/models` reports `input_modalities: ["text", "image"]`. First image
+request (test screen, default 280 budget): HTTP 200 in 5.82 s, TTFT
+445.9 ms, prefill 432.6 ms / 301 prompt tokens, decode 40.6 tok/s. The
+description was correct in every particular — title, both fields and
+values, the checked box, both buttons, the partially visible Export
+button, the footer. **The heretic + base sidecar pairing is proven by a
+real run.** Record: `artifacts/vision-first-light.json`.

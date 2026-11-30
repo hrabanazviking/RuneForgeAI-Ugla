@@ -89,11 +89,12 @@ struct Session {
 };
 
 std::unique_ptr<Session> MakeSession(const LlamaModelWeights& w, bool force_cpu,
-                                     std::string* err) {
+                                     std::string* err,
+                                     std::uint32_t max_context = 0) {
   auto s = std::make_unique<Session>();
   if (!force_cpu) {
     std::string gerr;
-    auto gpu = std::make_unique<LlamaGpuForward>(w, 0, &gerr);
+    auto gpu = std::make_unique<LlamaGpuForward>(w, max_context, &gerr);
     if (gpu->Valid()) {
       s->gpu = std::move(gpu);
       s->on_gpu = true;
@@ -102,7 +103,7 @@ std::unique_ptr<Session> MakeSession(const LlamaModelWeights& w, bool force_cpu,
     std::cerr << "llama: GPU forward unavailable (" << gerr
               << "); using the CPU forward.\n";
   }
-  s->cpu = std::make_unique<LlamaForward>(w);
+  s->cpu = std::make_unique<LlamaForward>(w, max_context);
   return s;
 }
 
@@ -240,7 +241,9 @@ int RunLlamaBench(const ext::TextBenchOptions& opt,
   for (std::size_t depth : opt.n_depths) {
     for (std::size_t n_prompt : opt.n_prompts) {
       for (std::size_t n_gen : opt.n_gens) {
-        auto session = MakeSession(*weights, false, &err);
+        const auto bench_ctx = static_cast<std::uint32_t>(
+            depth + n_prompt + n_gen + 16);
+        auto session = MakeSession(*weights, false, &err, bench_ctx);
         // Warmup: short prefill + a few decode steps.
         {
           const auto warm = make_tokens(32);
@@ -254,7 +257,7 @@ int RunLlamaBench(const ext::TextBenchOptions& opt,
             t = Argmax(logits);
           }
         }
-        session = MakeSession(*weights, false, &err);
+        session = MakeSession(*weights, false, &err, bench_ctx);
         if (depth > 0) {
           const auto filler = make_tokens(depth);
           if (!session->Prefill(filler, logits, &err)) {

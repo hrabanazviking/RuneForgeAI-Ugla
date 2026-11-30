@@ -52,20 +52,36 @@ __global__ void GemvF32Kernel(const float* __restrict__ w,
   if (threadIdx.x == 0) y[row] = sum;
 }
 
+// Tiled dense GEMM (16x16 output tiles, K in 16-chunks through shared
+// memory): W tile rows are loaded once per token-tile instead of once
+// per token -- the naive per-thread form re-read the whole matrix per
+// token (~137 TB of traffic at T=2048 on the FFN, measured as a
+// multi-minute pp2048; this tiling is the fix).
 __global__ void DenseGemmKernel(const float* __restrict__ w,
                                 const float* __restrict__ x, std::size_t rows,
                                 std::size_t k, std::size_t tokens,
                                 float* __restrict__ y) {
-  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x +
-                          threadIdx.x;
-  if (idx >= rows * tokens) return;
-  const std::size_t r = idx % rows;
-  const std::size_t t = idx / rows;
-  const float* wr = w + r * k;
-  const float* xt = x + t * k;
+  __shared__ float wt[16][17];
+  __shared__ float xt[16][17];
+  const std::size_t r = blockIdx.x * 16 + threadIdx.x;
+  const std::size_t t = blockIdx.y * 16 + threadIdx.y;
   float sum = 0.0F;
-  for (std::size_t i = 0; i < k; ++i) sum += wr[i] * xt[i];
-  y[t * rows + r] = sum;
+  for (std::size_t k0 = 0; k0 < k; k0 += 16) {
+    const std::size_t kr = blockIdx.x * 16 + threadIdx.y;
+    wt[threadIdx.y][threadIdx.x] =
+        (kr < rows && k0 + threadIdx.x < k)
+            ? w[kr * k + k0 + threadIdx.x]
+            : 0.0F;
+    const std::size_t kt = blockIdx.y * 16 + threadIdx.y;
+    xt[threadIdx.y][threadIdx.x] =
+        (kt < tokens && k0 + threadIdx.x < k)
+            ? x[kt * k + k0 + threadIdx.x]
+            : 0.0F;
+    __syncthreads();
+    for (int j = 0; j < 16; ++j) sum += wt[threadIdx.x][j] * xt[threadIdx.y][j];
+    __syncthreads();
+  }
+  if (r < rows && t < tokens) y[t * rows + r] = sum;
 }
 
 __global__ void RmsNormKernel(const float* __restrict__ x,
@@ -277,11 +293,9 @@ bool LaunchLlamaGemv(const void* w, core::GgmlType type, const float* x,
 bool LaunchLlamaDenseGemm(const float* w, const float* x, std::size_t rows,
                           std::size_t k, std::size_t tokens, float* y,
                           hipStream_t stream) {
-  const std::size_t total = rows * tokens;
-  const std::size_t threads = 128;
-  DenseGemmKernel<<<static_cast<unsigned int>((total + threads - 1) / threads),
-                    static_cast<unsigned int>(threads), 0, stream>>>(
-      w, x, rows, k, tokens, y);
+  const dim3 grid(static_cast<unsigned int>((rows + 15) / 16),
+                  static_cast<unsigned int>((tokens + 15) / 16));
+  DenseGemmKernel<<<grid, dim3(16, 16), 0, stream>>>(w, x, rows, k, tokens, y);
   return Ok(hipGetLastError());
 }
 

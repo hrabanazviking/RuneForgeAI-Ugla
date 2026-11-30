@@ -40,3 +40,39 @@ RAW prompts, teacher-forcing on the oracle's greedy history.
 - HTTP gate (part d): TODO -- no llama serve path exists yet
   (driver refuses by name pending the smollm tokenizer parity
   corpus). No HTTP number is claimed.
+
+## F4 serving rows (2026-11-30, this branch; full record: F4_RECORD.md)
+
+- **Tokenizer parity -- PASS.** smollm BPE vs llama.cpp /tokenize
+  (dd6b945, same file): 21/21 corpus rows byte-exact id parity
+  (chat-template text, code, punctuation runs, unicode, byte
+  fallback, long words, digit-split numbers, contractions,
+  whitespace classes) + decode roundtrip byte-exact on every row.
+  Two early divergences were filed and closed as FIXTURE class
+  (C++ hex-escape merging in the generated corpus, not tokenizer
+  divergences); the regenerated fixture is fully byte-escaped.
+- **GPU grading cross-check -- PASS.** GPU forward vs the proven
+  CPU forward on IQ2_M: hidden cosine 1.000000, next-token 7042
+  on both (the F3 oracle's top-1), greedy continuation agreement
+  12/12. Per-layer prefill-vs-decode bisect cosine 1.000000 at
+  all 24 layers (head_dim 64 is a real kernel instantiation;
+  prefix-sensitivity audit max_diff 19.85 -- no no-op).
+- **Serve-path spot-proof -- PASS (driver surface).** Through
+  `gufo prompt` (GPU): P1 reproduces F3's filed free-running
+  greedy exactly (" Paris.\nThe capital of France is Paris." loop);
+  P3 structured-JSON reproduces the F3 token-exact row
+  ` {"city": "Paris", "country": "France"}` + EOS (12 generated +
+  EOS = the filed 13/13). Chat driver renders the file's own
+  ChatML template and answers coherently. A raw (untemplated)
+  "Hello, who are you?" emits EOS immediately on BOTH Gufo and
+  llama-cli -- the file's own raw behaviour, not a defect.
+- **Gate part (d), HTTP leg -- NOT LANDED, named.** The HTTP
+  server refuses this provider by name ("No text provider found
+  for model architecture"): `InferenceBackend::load` requires a
+  `create` runner factory, and llama registers none. The missing
+  piece is a full TextModelRunner (family precedent:
+  qwen/runner.cpp 1542 lines, loom_runner.cpp 1678,
+  inkling2/runner.cpp 2402) with its component-cache state. The
+  in-process bench numbers (BASELINE.md F4 section) are the
+  gate's measured column until the runner lands; no HTTP number
+  is claimed.

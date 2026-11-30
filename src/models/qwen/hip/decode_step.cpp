@@ -43,7 +43,11 @@ void ExecuteDecodeStep(QwenGpuArena& arena,
   const std::size_t attention_size = config.AttentionSize();
   const std::size_t kv_size =
       static_cast<std::size_t>(config.num_key_value_heads) * config.head_dim;
-  const std::size_t q_projection_size = 2 * attention_size;
+  // t1-dense: dense Qwen3 layers project plain queries (attention_size
+  // rows, no interleaved gate half) and run attention with no gate.
+  const bool dense = config.IsDenseQwen();
+  const std::size_t q_projection_size =
+      dense ? attention_size : 2 * attention_size;
   const std::size_t ssm_qkv_size = config.SsmQkvSize();
   const std::size_t ssm_inner_size = config.ssm_inner_size;
   const std::size_t time_step_rank = config.ssm_time_step_rank;
@@ -94,16 +98,23 @@ void ExecuteDecodeStep(QwenGpuArena& arena,
       const std::size_t total_k = arena.GetAttentionKvPlaneElements();
       const std::uint32_t attn_layer_idx = l / config.full_attention_interval;
 
+      // Dense layers write the plain query projection straight into the
+      // attention query buffer; hybrid layers stage it in the shared QKV
+      // scratch and de-interleave the gate half below.
+      float* const q_out = dense ? attention_scratch.q.data()
+                                 : ssm_scratch.qkv.data();
       LaunchFusedQKVProjections(
           layer.attn_q.data, layer.attn_q.type, layer.attn_k.data,
           layer.attn_k.type, layer.attn_v.data, layer.attn_v.type,
-          decode_scratch.normed.data(), ssm_scratch.qkv.data(),
+          decode_scratch.normed.data(), q_out,
           attention_scratch.k.data(), attention_scratch.v.data(),
           q_projection_size, kv_size, hidden_size, arena.stream);
-      // De-interleave Q and Gate from attn_q projection
-      LaunchUnpackQG(ssm_scratch.qkv.data(), attention_scratch.q.data(),
-                     ssm_scratch.gate.data(), config.num_attention_heads,
-                     config.head_dim, arena.stream);
+      if (!dense) {
+        // De-interleave Q and Gate from attn_q projection
+        LaunchUnpackQG(ssm_scratch.qkv.data(), attention_scratch.q.data(),
+                       ssm_scratch.gate.data(), config.num_attention_heads,
+                       config.head_dim, arena.stream);
+      }
 
       // QK-Norm + RoPE + KV-cache write fused into one kernel
       // (opt-c010-qk-rope-kv). The unfused chain stays wired behind the
@@ -153,7 +164,8 @@ void ExecuteDecodeStep(QwenGpuArena& arena,
       if (use_split_k_decode) {
         LaunchAttention(
             attention_scratch.q.data(), attention_scratch.k.data(),
-            attention_scratch.v.data(), ssm_scratch.gate.data(),
+            attention_scratch.v.data(),
+            dense ? nullptr : ssm_scratch.gate.data(),
             arena.d_kv_cache, OffsetIfPresent(arena.d_kv_cache, total_k),
             arena.d_attention_kv_f16,
             OffsetIfPresent(
@@ -165,7 +177,8 @@ void ExecuteDecodeStep(QwenGpuArena& arena,
       } else {
         LaunchAttention(
             attention_scratch.q.data(), attention_scratch.k.data(),
-            attention_scratch.v.data(), ssm_scratch.gate.data(),
+            attention_scratch.v.data(),
+            dense ? nullptr : ssm_scratch.gate.data(),
             arena.d_kv_cache, OffsetIfPresent(arena.d_kv_cache, total_k),
             arena.d_attention_kv_f16,
             OffsetIfPresent(

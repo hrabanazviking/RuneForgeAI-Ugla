@@ -68,6 +68,11 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
   const std::size_t kv_size =
       static_cast<std::size_t>(config.num_key_value_heads) * config.head_dim;
   const std::size_t q_projection_size = 2 * attention_size;
+  // t1-dense: dense Qwen3 layers project plain queries (attention_size
+  // rows, no interleaved gate half) and run attention with no gate.
+  const bool dense = config.IsDenseQwen();
+  const std::size_t q_width = dense ? attention_size : q_projection_size;
+  const float* const attention_gate = dense ? nullptr : arena_.d_ssm_gate;
   const std::size_t ssm_qkv_size = config.SsmQkvSize();
   const std::size_t ssm_inner_size = config.ssm_inner_size;
   const std::size_t time_step_rank = config.ssm_time_step_rank;
@@ -157,7 +162,14 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
             LaunchBatchedQuantGEMM(w.type, w.data, bf16_input, output,
                                    batch_size, m, k, arena_.stream);
           }
-        } else if (batch_size > 1) {
+        } else if (batch_size > 1 || w.type == core::GgmlType::kIQ2_XS ||
+                   w.type == core::GgmlType::kIQ2_S ||
+                   w.type == core::GgmlType::kIQ3_XXS ||
+                   w.type == core::GgmlType::kQ2_K) {
+          // t1-dense: IQ2_XS / IQ2_S / IQ3_XXS / Q2_K have no
+          // LaunchBatchedQuantGEMM instantiation, so they take this
+          // dequantize-to-BF16 path at every batch size (the BF16 GEMM
+          // handles a single row as well).
           LaunchDequantizeToBf16(w.type, w.data, arena_.d_weights_bf16, m * k,
                                  arena_.stream);
           if (arena_.hipblaslt_gemm != nullptr && m >= 1024 && k >= 1024 &&
@@ -267,16 +279,24 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
                                      hidden_size, arena_.stream);
       }
       gemm_weight(layer.attn_q, arena_.d_scratch_bf16, arena_.d_normed,
-                  arena_.d_ssm_qkv, q_projection_size, hidden_size,
+                  arena_.d_ssm_qkv, q_width, hidden_size,
                   arena_.d_scratch_q8_act);
       gemm_weight(layer.attn_k, arena_.d_scratch_bf16, arena_.d_normed,
                   arena_.d_k, kv_size, hidden_size, arena_.d_scratch_q8_act);
       gemm_weight(layer.attn_v, arena_.d_scratch_bf16, arena_.d_normed,
                   arena_.d_v, kv_size, hidden_size, arena_.d_scratch_q8_act);
 
-      LaunchBatchedUnpackQG(arena_.d_ssm_qkv, arena_.d_q, arena_.d_ssm_gate,
-                            batch_size, config.num_attention_heads,
-                            config.head_dim, arena_.stream);
+      if (dense) {
+        // No gate half to de-interleave: the projection rows already are
+        // plain [batch, attention_size] queries.
+        HIP_CHECK(hipMemcpyAsync(arena_.d_q, arena_.d_ssm_qkv,
+                                 batch_size * attention_size * sizeof(float),
+                                 hipMemcpyDeviceToDevice, arena_.stream));
+      } else {
+        LaunchBatchedUnpackQG(arena_.d_ssm_qkv, arena_.d_q, arena_.d_ssm_gate,
+                              batch_size, config.num_attention_heads,
+                              config.head_dim, arena_.stream);
+      }
 
       const std::size_t total_k = arena_.GetAttentionKvPlaneElements();
       const std::uint32_t attn_layer_idx = l / config.full_attention_interval;
@@ -336,7 +356,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
       // still needs the pack.
       const bool kv_already_written = fused_qknorm_rope_kv;
       const bool wmma_attention = LaunchQwenWmmaAttention(
-          arena_.d_q, arena_.d_k, arena_.d_v, arena_.d_ssm_gate,
+          arena_.d_q, arena_.d_k, arena_.d_v, attention_gate,
           arena_.d_kv_cache, OffsetIfPresent(arena_.d_kv_cache, total_k),
           arena_.d_attention_kv_f16,
           OffsetIfPresent(
@@ -357,7 +377,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
             visible_context,
             [&] {
               tiled_attention = LaunchBatchedAttentionTile(
-                  arena_.d_q, arena_.d_k, arena_.d_v, arena_.d_ssm_gate,
+                  arena_.d_q, arena_.d_k, arena_.d_v, attention_gate,
                   arena_.d_kv_cache,
                   OffsetIfPresent(arena_.d_kv_cache, total_k),
                   arena_.d_attention_kv_f16,
@@ -371,7 +391,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
             },
             [&] {
               LaunchBatchedAttention(
-                  arena_.d_q, arena_.d_k, arena_.d_v, arena_.d_ssm_gate,
+                  arena_.d_q, arena_.d_k, arena_.d_v, attention_gate,
                   arena_.d_kv_cache,
                   OffsetIfPresent(arena_.d_kv_cache, total_k),
                   arena_.d_attention_kv_f16,

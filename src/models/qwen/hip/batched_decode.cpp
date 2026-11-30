@@ -216,7 +216,11 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
   const std::size_t attention_size = config.AttentionSize();
   const std::size_t kv_size =
       static_cast<std::size_t>(config.num_key_value_heads) * config.head_dim;
-  const std::size_t q_projection_size = 2 * attention_size;
+  // t1-dense: dense Qwen3 layers project plain queries (attention_size
+  // rows, no interleaved gate half) and run attention with no gate.
+  const bool dense = config.IsDenseQwen();
+  const std::size_t q_projection_size =
+      dense ? attention_size : 2 * attention_size;
   const std::size_t ssm_qkv_size = config.SsmQkvSize();
   const std::size_t ssm_inner_size = config.ssm_inner_size;
   const std::size_t time_step_rank = config.ssm_time_step_rank;
@@ -273,10 +277,27 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
       LaunchProjection(layer.attn_v, scratch.decode.normed.data(),
                        scratch.attention.v.data(), batch_size, kv_size,
                        hidden_size, arena.stream);
-      LaunchBatchedUnpackQG(scratch.ssm.qkv.data(), scratch.attention.q.data(),
-                            scratch.ssm.gate.data(), batch_size,
-                            config.num_attention_heads, config.head_dim,
-                            arena.stream);
+      if (dense) {
+        // No gate half to de-interleave: the projection rows already are
+        // plain [batch, attention_size] queries.
+        HIP_CHECK(hipMemcpyAsync(scratch.attention.q.data(),
+                                 scratch.ssm.qkv.data(),
+                                 batch_size * attention_size * sizeof(float),
+                                 hipMemcpyDeviceToDevice, arena.stream));
+      } else {
+              if (dense) {
+        // No gate half to de-interleave: the projection rows already are
+        // plain [batch, attention_size] queries.
+        HIP_CHECK(hipMemcpyAsync(scratch.attention.q.data(),
+                                 scratch.ssm.qkv.data(),
+                                 batch_size * attention_size * sizeof(float),
+                                 hipMemcpyDeviceToDevice, arena_.stream));
+      } else {
+              LaunchBatchedUnpackQG(scratch.ssm.qkv.data(), scratch.attention.q.data(),
+                                            scratch.ssm.gate.data(), batch_size,
+                                            config.num_attention_heads, config.head_dim,
+                                            arena.stream);
+      }
 
       if (!layer.attn_q_norm.empty()) {
         LaunchBatchedPerHeadRMSNorm(
@@ -301,7 +322,9 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
         float* query = scratch.attention.q.data() + (row * attention_size);
         float* key = scratch.attention.k.data() + (row * kv_size);
         float* value = scratch.attention.v.data() + (row * kv_size);
-        float* gate = scratch.ssm.gate.data() + (row * attention_size);
+        float* gate = dense ? nullptr
+                            : scratch.ssm.gate.data() +
+                                  (row * attention_size);
         float* context = scratch.ssm.out.data() + (row * attention_size);
         const std::uint32_t position = items[row].position;
 
@@ -524,7 +547,11 @@ QwenGpuExecutor::ForwardVerificationBatch(
   const std::size_t attention_size = config.AttentionSize();
   const std::size_t kv_size =
       static_cast<std::size_t>(config.num_key_value_heads) * config.head_dim;
-  const std::size_t q_projection_size = 2 * attention_size;
+  // t1-dense: dense Qwen3 layers project plain queries (attention_size
+  // rows, no interleaved gate half) and run attention with no gate.
+  const bool dense = config.IsDenseQwen();
+  const std::size_t q_projection_size =
+      dense ? attention_size : 2 * attention_size;
   const std::size_t ssm_qkv_size = config.SsmQkvSize();
   const std::size_t ssm_inner_size = config.ssm_inner_size;
   const std::size_t time_step_rank = config.ssm_time_step_rank;
@@ -578,6 +605,7 @@ QwenGpuExecutor::ForwardVerificationBatch(
       weights_.token_embd.data, weights_.token_embd.type,
       scratch.decode.prompt_tokens.data(), scratch.decode.hidden.data(),
       batch_size, hidden_size, arena_.stream);
+      }
   for (std::size_t index = 0; index < items.size(); ++index) {
     items[index].executor->vision_input_.Inject(
         scratch.decode.hidden.data() + offsets[index] * hidden_size,
@@ -689,7 +717,8 @@ QwenGpuExecutor::ForwardVerificationBatch(
           }
           LaunchCausalDecodeAttention(
               (scratch.attention.q.data() + offset * attention_size),
-              (scratch.ssm.gate.data() + offset * attention_size),
+              dense ? nullptr
+                    : (scratch.ssm.gate.data() + offset * attention_size),
               state_arena.d_kv_cache,
               OffsetIfPresent(state_arena.d_kv_cache, total_k),
               state_arena.d_attention_kv_f16,
@@ -716,8 +745,9 @@ QwenGpuExecutor::ForwardVerificationBatch(
             LaunchAttention(
                 query, key,
                 (scratch.attention.v.data() + offset * kv_size) + row * kv_size,
-                (scratch.ssm.gate.data() + offset * attention_size) +
-                    row * attention_size,
+                dense ? nullptr
+                      : (scratch.ssm.gate.data() + offset * attention_size) +
+                            row * attention_size,
                 state_arena.d_kv_cache,
                 OffsetIfPresent(state_arena.d_kv_cache, total_k),
                 state_arena.d_attention_kv_f16,

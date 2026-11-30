@@ -258,4 +258,68 @@ bool LlamaForward::RunToken(std::uint32_t token, std::uint32_t pos,
   return true;
 }
 
+// --- Serve-runner KV transfer surface (slice F5) ---
+// Transfer layout per token row: for each layer, the K block
+// (kv_heads*head_dim fp32, head-major over [kv_head][head_dim] at
+// this position) followed by the V block. The cache itself is
+// [layer][kv_head][pos][head_dim], so one (layer, kv_head) segment
+// of a row range is one contiguous span per position -- the copies
+// below walk position by position within a segment.
+
+std::size_t LlamaForward::KvRowBytes() const noexcept {
+  const auto& cfg = weights_.config;
+  return static_cast<std::size_t>(cfg.num_layers) *
+         cfg.num_key_value_heads * cfg.head_dim * 2 * sizeof(float);
+}
+
+bool LlamaForward::CopyKvRowsOut(std::uint32_t first, std::uint32_t end,
+                                 std::byte* dst) const {
+  if (dst == nullptr || first > end || end > length_) return false;
+  const auto& cfg = weights_.config;
+  const std::size_t seg = static_cast<std::size_t>(cfg.head_dim) * sizeof(float);
+  std::byte* out = dst;
+  for (std::uint32_t pos = first; pos < end; ++pos) {
+    for (std::uint32_t li = 0; li < cfg.num_layers; ++li) {
+      for (int kv = 0; kv < 2; ++kv) {
+        const std::vector<float>& cache = kv == 0 ? k_cache_ : v_cache_;
+        for (std::uint32_t h = 0; h < cfg.num_key_value_heads; ++h) {
+          const std::size_t base =
+              ((static_cast<std::size_t>(li) * cfg.num_key_value_heads + h) *
+                   max_context_ +
+               pos) *
+              cfg.head_dim;
+          std::memcpy(out, &cache[base], seg);
+          out += seg;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool LlamaForward::CopyKvRowsIn(std::uint32_t first, std::uint32_t end,
+                                const std::byte* src) {
+  if (src == nullptr || first > end || end > max_context_) return false;
+  const auto& cfg = weights_.config;
+  const std::size_t seg = static_cast<std::size_t>(cfg.head_dim) * sizeof(float);
+  const std::byte* in = src;
+  for (std::uint32_t pos = first; pos < end; ++pos) {
+    for (std::uint32_t li = 0; li < cfg.num_layers; ++li) {
+      for (int kv = 0; kv < 2; ++kv) {
+        std::vector<float>& cache = kv == 0 ? k_cache_ : v_cache_;
+        for (std::uint32_t h = 0; h < cfg.num_key_value_heads; ++h) {
+          const std::size_t base =
+              ((static_cast<std::size_t>(li) * cfg.num_key_value_heads + h) *
+                   max_context_ +
+               pos) *
+              cfg.head_dim;
+          std::memcpy(&cache[base], in, seg);
+          in += seg;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 }  // namespace gufo::models::llama

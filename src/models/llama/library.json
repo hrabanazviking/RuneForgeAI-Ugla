@@ -3,7 +3,7 @@
   "name": "llama",
   "target": "gufo_llama",
   "kind": "static",
-  "purpose": "Llama-architecture model extension over the Llama family libraries. F1 skeleton: GGUF probe + config claim path; F2: weights binding (LlamaModelWeights) with rule L-5 fail-closed embedding dispatch and full census reconciliation; F3: llama-owned CPU decode route table (routes.cpp) + dense CPU forward (forward.cpp); F4: llama-owned HIP route table + Sub16 decoders (families/llama/hip_common + kernels, bit-exact vs the CPU oracle), GPU forward (gpu_forward.cpp: packed GEMV decode + dequant-fallback prefill, head_dim-64 attention), smollm BPE tokenizer (families/llama/text, llama.cpp parity corpus), text/chat/bench drivers.",
+  "purpose": "Llama-architecture model extension over the Llama family libraries. F1 skeleton: GGUF probe + config claim path; F2: weights binding (LlamaModelWeights) with rule L-5 fail-closed embedding dispatch and full census reconciliation; F3: llama-owned CPU decode route table (routes.cpp) + dense CPU forward (forward.cpp); F4: llama-owned HIP route table + Sub16 decoders (families/llama/hip_common + kernels, bit-exact vs the CPU oracle), GPU forward (gpu_forward.cpp: packed GEMV decode + dequant-fallback prefill, head_dim-64 attention), smollm BPE tokenizer (families/llama/text, llama.cpp parity corpus), text/chat/bench drivers. F5: TextModelRunner + create factory (runner.cpp: per-token Prefill/SelectNext/Advance over the GPU forward, KV append-rows component cache, speculative refused by name at load per gate (e)) -- the HTTP serve path and gate (d) HTTP column land.",
   "consumers": [],
   "checks": [
     "llama_probe_test",
@@ -12,6 +12,7 @@
     "llama_forward_test",
     "llama_tokenizer_test",
     "llama_gpu_forward_test",
-    "llama_hip_quant_ops_test"
+    "llama_hip_quant_ops_test",
+    "llama_runner_test"
   ]
 }

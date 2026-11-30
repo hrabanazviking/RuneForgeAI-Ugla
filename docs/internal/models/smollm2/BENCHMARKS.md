@@ -25,3 +25,23 @@ config only; the forward is F3). Per the admission gate (dossier
 as HTTP pp2048/tg128 with a llama.cpp reference column on the
 same machine; un-runnable = N/A, unfinished = TODO, never a
 number without the reference column.
+
+F5 update (2026-11-30): the TextModelRunner landed and gate (d)'s
+HTTP column is measured (F5_RECORD.md). Side instance, spare port
+18097, -j 2, greedy; pp from TTFT on a 2040-token prompt, tg from
+the following 127 streamed tokens (the dense gate's method,
+stated as such):
+
+| File | HTTP pp2048 (t/s) | HTTP tg128 (t/s) | in-process pp2048/tg128 (F4) |
+|---|---|---|---|
+| IQ2_M | 148.29 | 58.85 | 149.24 / 58.84 |
+| IQ1_S | 146.79 | 62.91 | 144.83 / 61.30 |
+
+Reference columns (same machine, same files, llama-bench build
+dd6b945, backends named per column): IQ2_M -- Vulkan ngl 0
+pp128 2530.30 / tg32 105.65 (F3); CPU 16 threads pp128 1156.32 /
+tg32 107.21 (F5). IQ1_S -- Vulkan ngl 0 pp128 2547.69 / tg32
+131.76 (F5); CPU 16 threads pp128 1151.84 / tg32 127.60 (F5).
+The HTTP and in-process columns agree within noise: the serve
+path adds no measurable overhead at this scale. pp still trails
+the reference columns by the named prefill pocket (BASELINE.md).

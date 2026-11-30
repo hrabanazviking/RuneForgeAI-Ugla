@@ -203,6 +203,101 @@ const std::vector<std::vector<float>>& LlamaGpuForward::LayerHiddens()
   return impl_ ? impl_->layer_hiddens : kEmpty;
 }
 
+std::size_t LlamaGpuForward::KvRowBytes() const noexcept {
+  if (!impl_) return 0;
+  const auto& cfg = impl_->weights.config;
+  return static_cast<std::size_t>(cfg.num_layers) *
+         cfg.num_key_value_heads * cfg.head_dim * 2 * sizeof(float);
+}
+
+bool LlamaGpuForward::CopyKvRowsOut(std::uint32_t first, std::uint32_t end,
+                                    std::byte* dst) const {
+  if (!impl_ || dst == nullptr || first > end || end > impl_->length)
+    return false;
+  Impl& im = *impl_;
+  const auto& cfg = im.weights.config;
+  const std::size_t seg = static_cast<std::size_t>(cfg.head_dim) * sizeof(float);
+  const std::size_t span_floats =
+      static_cast<std::size_t>(end - first) * cfg.head_dim;
+  std::byte* out = dst;
+  // Walk the transfer layout (token, layer, K|V, kv_head) but copy
+  // each (layer, kv_head) segment's whole position range in ONE
+  // device->host transfer into a staging row, then scatter it into
+  // the per-token layout on the host: 2*layers*kv_heads transfers
+  // per call, independent of the range length.
+  std::vector<float> staging(span_floats);
+  for (std::uint32_t li = 0; li < cfg.num_layers; ++li) {
+    const std::size_t layer_cache = static_cast<std::size_t>(
+        cfg.num_key_value_heads) * im.max_context * cfg.head_dim;
+    for (int kv = 0; kv < 2; ++kv) {
+      const float* cache = (kv == 0 ? im.k_cache : im.v_cache) +
+                           static_cast<std::size_t>(li) * layer_cache;
+      for (std::uint32_t h = 0; h < cfg.num_key_value_heads; ++h) {
+        const float* src = cache +
+                           static_cast<std::size_t>(h) * im.max_context *
+                               cfg.head_dim +
+                           static_cast<std::size_t>(first) * cfg.head_dim;
+        if (hipMemcpy(staging.data(), src, span_floats * sizeof(float),
+                      hipMemcpyDeviceToHost) != hipSuccess)
+          return false;
+        for (std::uint32_t i = 0; i < end - first; ++i) {
+          std::byte* at = out +
+              (static_cast<std::size_t>(i) * cfg.num_layers * 2 +
+               static_cast<std::size_t>(li) * 2 + kv) *
+                  static_cast<std::size_t>(cfg.num_key_value_heads) * seg +
+              static_cast<std::size_t>(h) * seg;
+          std::memcpy(at, &staging[static_cast<std::size_t>(i) * cfg.head_dim],
+                      seg);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool LlamaGpuForward::CopyKvRowsIn(std::uint32_t first, std::uint32_t end,
+                                   const std::byte* src) {
+  if (!impl_ || src == nullptr || first > end || end > impl_->max_context)
+    return false;
+  Impl& im = *impl_;
+  const auto& cfg = im.weights.config;
+  const std::size_t seg = static_cast<std::size_t>(cfg.head_dim) * sizeof(float);
+  const std::size_t span_floats =
+      static_cast<std::size_t>(end - first) * cfg.head_dim;
+  std::vector<float> staging(span_floats);
+  for (std::uint32_t li = 0; li < cfg.num_layers; ++li) {
+    const std::size_t layer_cache = static_cast<std::size_t>(
+        cfg.num_key_value_heads) * im.max_context * cfg.head_dim;
+    for (int kv = 0; kv < 2; ++kv) {
+      float* cache = (kv == 0 ? im.k_cache : im.v_cache) +
+                     static_cast<std::size_t>(li) * layer_cache;
+      for (std::uint32_t h = 0; h < cfg.num_key_value_heads; ++h) {
+        for (std::uint32_t i = 0; i < end - first; ++i) {
+          const std::byte* at = src +
+              (static_cast<std::size_t>(i) * cfg.num_layers * 2 +
+               static_cast<std::size_t>(li) * 2 + kv) *
+                  static_cast<std::size_t>(cfg.num_key_value_heads) * seg +
+              static_cast<std::size_t>(h) * seg;
+          std::memcpy(&staging[static_cast<std::size_t>(i) * cfg.head_dim], at,
+                      seg);
+        }
+        float* dst = cache +
+                     static_cast<std::size_t>(h) * im.max_context *
+                         cfg.head_dim +
+                     static_cast<std::size_t>(first) * cfg.head_dim;
+        if (hipMemcpy(dst, staging.data(), span_floats * sizeof(float),
+                      hipMemcpyHostToDevice) != hipSuccess)
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+void LlamaGpuForward::SetLength(std::uint32_t length) noexcept {
+  if (impl_) impl_->length = length;
+}
+
 namespace {
 bool Fail(std::string* e, const std::string& m) {
   if (e) *e = m;
@@ -436,6 +531,16 @@ const std::vector<std::vector<float>>& LlamaGpuForward::LayerHiddens()
   static const std::vector<std::vector<float>> kEmpty;
   return kEmpty;
 }
+std::size_t LlamaGpuForward::KvRowBytes() const noexcept { return 0; }
+bool LlamaGpuForward::CopyKvRowsOut(std::uint32_t, std::uint32_t,
+                                    std::byte*) const {
+  return false;
+}
+bool LlamaGpuForward::CopyKvRowsIn(std::uint32_t, std::uint32_t,
+                                   const std::byte*) {
+  return false;
+}
+void LlamaGpuForward::SetLength(std::uint32_t) noexcept {}
 bool LlamaGpuForward::Prefill(std::span<const std::uint32_t>, std::span<float>,
                               std::string* error_msg) {
   if (error_msg)

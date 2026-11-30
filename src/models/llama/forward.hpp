@@ -1,6 +1,7 @@
 #ifndef GUFO_MODELS_LLAMA_FORWARD_HPP_
 #define GUFO_MODELS_LLAMA_FORWARD_HPP_
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -69,6 +70,25 @@ public:
   [[nodiscard]] std::span<const float> LastHidden() const noexcept {
     return last_hidden_;
   }
+
+  // --- Serve-runner KV transfer surface (slice F5) ---
+  /// Bytes of one token position's KV across all layers, in the
+  /// family's transfer layout: per layer, the K block
+  /// (kv_heads*head_dim fp32, head-major) then the V block.
+  [[nodiscard]] std::size_t KvRowBytes() const noexcept;
+  /// Copies rows [first, end) of the cache into `dst` (KvRowBytes()
+  /// per row, in the layout above). False when the range leaves the
+  /// cache or exceeds Length().
+  bool CopyKvRowsOut(std::uint32_t first, std::uint32_t end,
+                     std::byte* dst) const;
+  /// Loads rows [first, end) from `src` (same layout). Does not move
+  /// Length(); the runner reconciles the frontier explicitly.
+  bool CopyKvRowsIn(std::uint32_t first, std::uint32_t end,
+                    const std::byte* src);
+  /// Sets the frontier without touching cache bytes: after a restore
+  /// the rows below it are the restored ones; rows at or above it are
+  /// dead and will be overwritten before they are read.
+  void SetLength(std::uint32_t length) noexcept { length_ = length; }
 
 private:
   bool RunToken(std::uint32_t token, std::uint32_t pos, bool want_logits,

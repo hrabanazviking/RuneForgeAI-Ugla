@@ -12,11 +12,13 @@ gufo_extension_target(
     gpu_forward.cpp
     extension.cpp
     provider.cpp
+    runner.cpp
   LINK_LIBRARIES
     gufo_ext_runtime
     gufo_core
     gufo_llama_config
     gufo_llama_text
+    gufo_cache
 )
 
 if(TARGET gufo_llama)

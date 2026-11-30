@@ -14,6 +14,7 @@
 #include "src/models/llama/forward.hpp"
 #include "src/models/llama/gpu_forward.hpp"
 #include "src/models/llama/probe.hpp"
+#include "src/models/llama/runner.hpp"
 #include "src/models/llama/weights.hpp"
 
 namespace gufo::models::llama {
@@ -30,8 +31,8 @@ std::uint32_t Argmax(std::span<const float> v) {
 }
 
 // Greedy when temperature <= 0; otherwise temperature + top-k/top-p
-// sampling with a seeded PRNG (the driver's own sampler; the runner
-// surface's shared sampler binds when the serve runner lands).
+// sampling with a seeded PRNG (the driver's own sampler; the serve
+// runner in runner.cpp uses the shared sampler instead).
 std::uint32_t Pick(std::span<const float> logits,
                    const sampling::SamplingConfig& cfg, std::mt19937_64& rng) {
   if (cfg.temperature <= 0.0F) return Argmax(logits);
@@ -308,7 +309,7 @@ void llama_register(gufo::ext::Registry& registry) {
       .id = "llama",
       .probe = &gufo::models::llama::ProbeLlama,
       .probe_gguf = &gufo::models::llama::ProbeLlamaGguf,
-      .create = nullptr,
+      .create = &gufo::models::llama::CreateLlamaTextRunner,
       .bench_driver = &gufo::models::llama::RunLlamaBench,
       .prompt_driver = &gufo::models::llama::RunLlamaPrompt,
       .chat_driver = &gufo::models::llama::RunLlamaChat,

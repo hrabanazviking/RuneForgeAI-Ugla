@@ -76,3 +76,56 @@ RAW prompts, teacher-forcing on the oracle's greedy history.
   in-process bench numbers (BASELINE.md F4 section) are the
   gate's measured column until the runner lands; no HTTP number
   is claimed.
+
+## F5 gate part (d) -- HTTP serve path (2026-11-30; F5_RECORD.md)
+
+The TextModelRunner landed (src/models/llama/runner.cpp), so the
+HTTP column F3/F4 left named is now measured. Side instance of
+`gufo serve llm` on spare port 18097 (resident never touched),
+-j 2, torn down after each rung, port verified clear. Method (the
+dense gate's): pp from time-to-first-token on a 2040-token prompt,
+tg from the following 127 streamed tokens; exact counts from the
+responses' usage. Greedy (temperature 0) throughout.
+
+- **IQ2_M -- HTTP pp2048 148.29 / tg128 58.85 t/s.** Against the
+  in-process GPU bench (149.24 / 58.84): the serve path costs
+  nothing measurable. Reference columns (same machine/file,
+  llama-bench dd6b945): Vulkan ngl 0 pp128 2530.30 / tg32 105.65
+  (F3, filed); CPU (16 threads, Vulkan hidden) pp128 1156.32 /
+  tg32 107.21 (F5). Backends named per column, never blended:
+  Gufo's pp trails both reference pp columns (dequant-fallback
+  prefill, BASELINE.md pocket 1) and its tg-at-depth sits between
+  the reference tg32 figures' class.
+- **IQ1_S -- HTTP pp2048 146.79 / tg128 62.91 t/s** (in-process:
+  144.83 / 61.30). Reference columns (llama-bench dd6b945):
+  Vulkan ngl 0 pp128 2547.69 / tg32 131.76; CPU 16 threads
+  pp128 1151.84 / tg32 127.60 (both F5).
+- **Serve-path fidelity spot-proofs -- PASS (IQ2_M).** P3 through
+  /v1/completions reproduces F3's token-exact row
+  ` {"city": "Paris", "country": "France"}` with finish_reason
+  stop (12 completion tokens + EOS, the filed 13/13 shape).
+  Determinism: P1 greedy twice through HTTP is byte-identical,
+  and the text is F4's filed free-running loop. Chat through
+  /v1/chat/completions (the file's ChatML template): "The capital
+  of France is Paris.", finish stop. Usage counters report
+  draft_tokens 0 / draft_tokens_accepted 0 -- no speculation ran
+  and none is implied.
+- **IQ1_S spot-proofs -- coherence class, as graded in F3.** P1
+  through HTTP opens with F3's filed reference sample verbatim
+  (" theâteau, but the same as above." + EOS) and is
+  byte-identical across repeats. P3 and chat on this 1-bit file
+  are degenerate ("Big Big..." to the token limit; "smile|smile|
+  smile") -- the file's own behaviour class at this rung,
+  recorded as measured, not dressed as a pass: token-exactness
+  was never this rung's claim (D-01).
+- **Gate part (e) -- CLOSED with the fixed verdict, now enforced
+  at load.** `gufo serve llm --speculative mtp` on IQ2_M refuses
+  verbatim: "llama speculative backend 'mtp' is unavailable for
+  this model: the artifact carries no MTP/nextn or draft tensors
+  (llama family gate part (e) verdict) and no draft model exists
+  for it". Prompt lookup is not wired in this runner either:
+  DecodeStep is the shared SelectNext/Advance path and reports
+  zero draft/lookup counters by construction.
+- **The family's five-part gate is now CLOSED: (a) census (F3),
+  (b) grading (F3), (c) this file (F3+F4+F5), (d) HTTP (F5),
+  (e) speculative fixed verdict (F3, load-enforced F5).**

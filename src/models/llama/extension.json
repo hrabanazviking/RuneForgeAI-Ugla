@@ -135,6 +135,12 @@
       "ctest": "llama_hip_quant_ops_test",
       "check_pr": true,
       "windows_build": false
+    },
+    {
+      "target": "llama_runner_test",
+      "ctest": "llama_runner_test",
+      "check_pr": true,
+      "windows_build": false
     }
   ],
   "test_labels": [

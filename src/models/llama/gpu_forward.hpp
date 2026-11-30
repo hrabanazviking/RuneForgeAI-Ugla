@@ -1,6 +1,7 @@
 #ifndef GUFO_MODELS_LLAMA_GPU_FORWARD_HPP_
 #define GUFO_MODELS_LLAMA_GPU_FORWARD_HPP_
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -39,6 +40,19 @@ public:
                std::span<float> logits_out, std::string* error_msg = nullptr);
   bool DecodeStep(std::uint32_t token, std::span<float> logits_out,
                   std::string* error_msg = nullptr);
+
+  // --- Serve-runner KV transfer surface (slice F5) ---
+  /// Same transfer layout as LlamaForward::KvRowBytes: per token,
+  /// per layer, the K block (kv_heads*head_dim fp32) then the V
+  /// block. The copies are synchronous device<->host transfers.
+  [[nodiscard]] std::size_t KvRowBytes() const noexcept;
+  bool CopyKvRowsOut(std::uint32_t first, std::uint32_t end,
+                     std::byte* dst) const;
+  bool CopyKvRowsIn(std::uint32_t first, std::uint32_t end,
+                    const std::byte* src);
+  /// Sets the frontier without touching cache bytes (restore
+  /// reconcile; see LlamaForward::SetLength).
+  void SetLength(std::uint32_t length) noexcept;
 
   /// Post-norm hidden of the last processed token (host copy).
   [[nodiscard]] std::span<const float> LastHidden() const noexcept;

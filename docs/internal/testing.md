@@ -484,3 +484,22 @@ A sub-2-bit rung is graded on:
   CONSTRUCTION (the standing D-01 caveat, not a rung failure);
   comparator-stability re-check (carried open with re-open
   criteria, the D-03 pattern). No unexplained rows.
+
+## Divergence court
+
+Every divergence a campaign records gets a written verdict from a
+named class list, or is carried open with named re-open criteria —
+no unexplained rows. The classes: **near-tie** (rank ≤2, sub-logit
+gap — the faithful band), **comparator artifact** (template
+rendering, BOS rendering, backend mismatch, prompt-boundary step-0),
+**file degeneracy** (the reference itself is degenerate, or the
+filename lies about the census), **site contention** (timings under
+contention are not baselines), **engine defect** (fixed in the sweep
+that found it), and **carried open** (with the measurement, artifact
+and outcome that would settle it). Standing rules: never grade
+against a template-rendered comparator (raw-oracle rule, oracle
+backend recorded per row); census before grading; audit
+shape-specialized kernels for silent no-op fallbacks; record
+verdicts as measured — a revision supersedes by addition, never by
+erasure. Full text, provenance (Aesir's S-048 court, D-01 to D-16)
+and this fork's worked examples: [divergence court](divergence-court.md).

@@ -74,6 +74,35 @@ versus previous-branch 137.93 ms, with every request/phase check passing.
 The outlier's cause is not established. The earlier cache/snapshot timing
 limitations below remain unresolved; no stall-free claim is made.
 
+**Court note (2026-11-30, divergence court T4).** Verdict:
+**site contention** (measurement artifact) — the entry above is
+classified, not left unexplained, under the court adopted in
+[the divergence-court record](../../divergence-court.md). Evidence,
+all from this record as measured: (1) total decode time was
+unchanged — a real decode-path regression moves the total, not only
+the single maximum pause; (2) the spike did not reproduce — a later
+retained-candidate run measured 137.69 ms, below the 138.43 ms
+baseline, and the focused identical-history replay measured
+candidate 137.72 ms versus previous-branch 137.93 ms with every
+request/phase check passing; (3) the same record shows the
+pause-class noise on both sides — admission pauses of about
+189–206 ms on main and candidate alike, and unchanged main itself
+reaching a 219.75 ms width-one token gap in the October 21 review
+below — so a lone 155.87 ms maximum follows the measurement
+occasion, not the code; an earlier two-kernel candidate reaching
+157.92 ms is the same pattern, not corroboration. The retained raw
+reports under `/tmp/gufo-qwen27b-dflash2-20261021` are no longer on
+the test host (checked 2026-11-30), so no load record survives to
+name the contender; the classification rests on the
+non-reproduction and both-sides evidence above, and the original
+"cause is not established" text stands as measured. Re-open
+criterion: if a maximum-token-pause regression above 10% against
+the matched previous-branch control reproduces in at least two of
+three back-to-back identical-history replays on an otherwise idle
+host, with total decode time also elevated, this row re-opens as
+an engine defect. Until then no stall-free claim is made — and no
+regression claim either.
+
 Standard mixed d0/32K pp2048/tg128 controls preserve original main's complete
 output and prompt/cache/draft counts. Q8 serving and full benchmark sweeps
 were not repeated. Reports, commands, inputs and rejected experiments remain

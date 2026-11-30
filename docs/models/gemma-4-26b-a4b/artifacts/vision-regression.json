@@ -1,0 +1,17 @@
+{
+  "campaign": "gufo-vision-2026-11-29",
+  "phase": 4,
+  "date": "2026-11-29",
+  "bench": "~/gufo-bench/bench.py copied to the campaign dir, pointed at the side build (127.0.0.1:18101); original untouched",
+  "results": {
+    "short_code_decode_tok_s": [41.1, 41.2, 40.9],
+    "short_code_baseline": [41.1, 40.9, 40.4],
+    "long_context_total_s": 10.83, "long_context_baseline_s": 10.87,
+    "long_context_prompt_tokens": 21748,
+    "agent_chain_total_s": 26.25, "agent_chain_baseline_s": 26.25,
+    "agent_chain_decode_tok_s": [40.5, 40.5, 40.1, 39.9, 40.0, 39.9]
+  },
+  "gate": "decode >= 38 tok/s: PASS (40.9-41.2). Chain in ~26 s band: PASS (26.25 s, identical to baseline). Text path unaffected by the vision work.",
+  "integration_battery": "Phase 2 matrix 12/12 + graduated sizes 4/4 on the same binary",
+  "unit_tests_note": "The extension's C++ vision tests (gemma4_vision_*) exist in extension.json but the flake exposes no checks output and the package build does not build them; they were not run. Vision behavior is proven end-to-end by the matrix, sizes, first-light and acceptance runs instead. Named as an open item."
+}

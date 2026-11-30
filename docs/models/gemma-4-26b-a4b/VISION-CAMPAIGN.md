@@ -190,3 +190,14 @@ question about the same image in a new conversation re-encodes
 image span across questions — recorded as a named future slice, not
 built here; 0.4 s is well inside audit-loop tolerance. Full numbers:
 `artifacts/vision-measurements.json`.
+
+**2026-11-29 — Phase 4, battery + regression.** `bench.py` (campaign
+copy pointed at the side build; the original untouched): short-code
+decode 41.1/41.2/40.9 tok/s (baseline 41.1/40.9/40.4), long-context
+10.83 s (baseline 10.87), **agent chain 26.25 s — identical to the
+resident baseline**. The text path is untouched by the vision work.
+Integration battery: the Phase 2 matrix (12/12) and graduated sizes
+(4/4) on the same binary. The extension's C++ vision unit tests are
+not exposed by the flake (no checks output) and were not run; the
+vision path is proven end-to-end instead — named openly in
+`artifacts/vision-regression.json`.

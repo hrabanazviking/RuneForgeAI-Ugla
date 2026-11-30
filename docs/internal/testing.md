@@ -503,3 +503,37 @@ shape-specialized kernels for silent no-op fallbacks; record
 verdicts as measured — a revision supersedes by addition, never by
 erasure. Full text, provenance (Aesir's S-048 court, D-01 to D-16)
 and this fork's worked examples: [divergence court](divergence-court.md).
+
+## Allowed ctest failures (battery hardening, 2026-11-30)
+
+A full cpu-test ctest run on this tree is green **except** the
+failures listed below. Each entry is proven pre-existing: it
+reproduces on a tree that does not contain the change under test,
+so it cannot be that change's regression. The base pair was proven
+at base 092494b6 (T1 gate battery, 237/239) and re-confirmed on
+every integrated battery since (230/232 at f8d873f0). The four
+extension-gate failures were proven by the Llama F5 leg
+(`docs/internal/models/smollm2/F5_RECORD.md`, commit 90af6be9):
+they reproduce on the pristine F4 tree 288a597d, which predates
+the F5 change entirely. Post-fix F5 standing was 241/247 with only
+these pre-existing/expected failures.
+
+| Test | Why it fails | Pre-existing evidence |
+| --- | --- | --- |
+| `http_server_test` | Subprocess abort: assertion at `tests/cli/http_server_test_support.hpp:435`, exit 134. | Identical abort re-run at base 092494b6 (coordinator); carried as a known base failure in every campaign battery since. |
+| `qwen_chat_template_test` | Fails identically with the change under test stashed — independent of the probe change it was first measured beside. | Re-run at base 092494b6 with the probe change stashed (Worker A); same standing at f8d873f0. |
+| `check_extension_isolation_test` | The llama family library names (hip_common / kernels / text) collide with another family's manifests — an F4-era manifest naming matter. | Verified failing on the pristine F4 tree 288a597d (gpu profile), per F5_RECORD.md @ 90af6be9. |
+| `extension_target_ownership_gate` | Same F4-era manifest naming collision as `check_extension_isolation_test`. | Verified failing on the pristine F4 tree 288a597d (gpu profile), per F5_RECORD.md @ 90af6be9. |
+| `extension_link_graph_gate` | On the HIP-off (cpu-test) profile there is no kernels target: "protected target gufo_llama_kernels cannot be absent in this configuration". Passes on the gpu profile. | Verified failing on the pristine 288a597d cpu-test profile, per F5_RECORD.md @ 90af6be9. |
+| `check_target_graph_test` | Same HIP-off profile cause as `extension_link_graph_gate`: the protected kernels target is absent when HIP is off. Passes on the gpu profile. | Verified failing on the pristine 288a597d cpu-test profile, per F5_RECORD.md @ 90af6be9. |
+
+Standing rules:
+
+- **Any ctest failure outside this list is a regression and
+  blocks banking** until it is fixed or proven pre-existing by
+  the same standard (reproduction on a pristine tree that
+  predates the change) and added here with its evidence.
+- **Removing an entry requires fixing the test** and citing the
+  green run (commit + battery) in the commit that removes it.
+  An entry is never removed merely because it is old or
+  inconvenient.

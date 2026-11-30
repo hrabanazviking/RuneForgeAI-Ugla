@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "models": {
+    "smollm2-1.7b-iq2m": {
+      "weights": {
+        "source": {
+          "hf": "mradermacher/SmolLM2-1.7B-Instruct-heretic-i1-GGUF",
+          "revision": "a8f47ee57219692c133d28e1dfccc9d9168c8494"
+        },
+        "include": [
+          "SmolLM2-1.7B-Instruct-heretic.i1-IQ2_M.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "SmolLM2-1.7B-Instruct-heretic.i1-IQ2_M.gguf",
+            "size": 614815872,
+            "sha256": "71b43b8bdfa92496df78834484393ade3199d8ec0c74a38849a593a27cddad9d"
+          }
+        ]
+      }
+    },
+    "smollm2-1.7b-iq1s": {
+      "weights": {
+        "source": {
+          "hf": "mradermacher/SmolLM2-1.7B-Instruct-heretic-i1-GGUF",
+          "revision": "a8f47ee57219692c133d28e1dfccc9d9168c8494"
+        },
+        "include": [
+          "SmolLM2-1.7B-Instruct-heretic.i1-IQ1_S.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "SmolLM2-1.7B-Instruct-heretic.i1-IQ1_S.gguf",
+            "size": 412309632,
+            "sha256": "ba83f02cffb22ff1d7f93d57b4276d187e8159f3e54e2154fc03ca2864e16559"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "llama_config",
+  "target": "gufo_llama_config",
+  "kind": "static",
+  "purpose": "CPU-only Llama GGUF configuration extraction (ExtractLlamaConfig) with the dense all-attention structural validity rules stated in LlamaConfig::IsValid.",
+  "depends": []
+}

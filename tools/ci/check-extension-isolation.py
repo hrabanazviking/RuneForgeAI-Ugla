@@ -548,7 +548,7 @@ def library_manifests(root):
     names = Counter(entry["name"] for entry in libraries.values())
     for duplicate in sorted(name for name, count in names.items() if count > 1):
         violations.append(f"library name {duplicate} is declared by "
-                          f"{count} manifests (names are repository-wide)")
+                          f"{names[duplicate]} manifests (names are repository-wide)")
     return libraries, violations
 
 

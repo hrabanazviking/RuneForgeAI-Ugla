@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "name": "llama",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.0",
+  "entry": "llama_register",
+  "registration_target": "gufo_llama",
+  "depends": [],
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "providers": [
+    {
+      "id": "llama",
+      "capability": "text_generation",
+      "keys": [
+        "gguf:llama"
+      ],
+      "model_ids": [
+        "smollm2-1.7b-iq2m",
+        "smollm2-1.7b-iq1s"
+      ],
+      "speculative": [],
+      "target": "gufo_llama",
+      "entry": "llama_provider_register"
+    }
+  ],
+  "models": [
+    {
+      "id": "smollm2-1.7b-iq2m",
+      "provider": "llama",
+      "license": "apache-2.0",
+      "description": "SmolLM2 1.7B Instruct Heretic, i1-IQ2_M GGUF (llama arch)",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "mradermacher/SmolLM2-1.7B-Instruct-heretic-i1-GGUF",
+            "revision": "a8f47ee57219692c133d28e1dfccc9d9168c8494"
+          },
+          "include": [
+            "SmolLM2-1.7B-Instruct-heretic.i1-IQ2_M.gguf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "smollm2-1.7b-iq1s",
+      "provider": "llama",
+      "license": "apache-2.0",
+      "description": "SmolLM2 1.7B Instruct Heretic, i1-IQ1_S GGUF (llama arch)",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "mradermacher/SmolLM2-1.7B-Instruct-heretic-i1-GGUF",
+            "revision": "a8f47ee57219692c133d28e1dfccc9d9168c8494"
+          },
+          "include": [
+            "SmolLM2-1.7B-Instruct-heretic.i1-IQ1_S.gguf"
+          ]
+        }
+      ]
+    }
+  ],
+  "options": [],
+  "targets": {
+    "gufo_llama": {
+      "requires": []
+    }
+  },
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp",
+      "extension.*",
+      "models.lock.json"
+    ],
+    "exclude": [
+      "tests/",
+      "functional/",
+      "fixtures/"
+    ]
+  },
+  "docs": {
+    "title": "Llama (SmolLM2 first artifact)",
+    "inputs": "GGUF; text",
+    "guide": "docs/models/smollm2.md"
+  },
+  "tests": [
+    {
+      "target": "llama_probe_test",
+      "ctest": "llama_probe_test",
+      "check_pr": true,
+      "windows_build": true
+    }
+  ],
+  "test_labels": [
+    "llama"
+  ]
+}

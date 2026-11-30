@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "name": "llama",
+  "target": "gufo_llama",
+  "kind": "static",
+  "purpose": "Llama-architecture model extension over the Llama family libraries. F1 skeleton: GGUF probe + config claim path; weights binding (F2) and forward (F3) not yet implemented.",
+  "consumers": [],
+  "checks": [
+    "llama_probe_test"
+  ]
+}

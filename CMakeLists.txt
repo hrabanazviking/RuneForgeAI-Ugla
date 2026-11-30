@@ -429,6 +429,7 @@ target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n
 # Family libraries come before the model that needs them; they may depend on
 # gufo_core and on each other, never on a model directory.
 add_subdirectory(src/families/qwen)
+add_subdirectory(src/families/llama)
 
 find_package(OpenMP)
 if (OpenMP_CXX_FOUND)
@@ -909,6 +910,7 @@ endfunction()
 
   add_subdirectory(tests/families/qwen)
   add_subdirectory(tests/models/qwen)
+  add_subdirectory(tests/models/llama)
   add_subdirectory(tests/models/qwen27b)
   gufo_loom_register_tests()
   gufo_qwen3_asr_register_tests()

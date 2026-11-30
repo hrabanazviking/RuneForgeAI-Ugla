@@ -1,0 +1,261 @@
+{
+  "fixture": "iq2s-regrade-v1",
+  "design": "Longer, non-repetitive, non-attractor reference fixture for the IQ2_S re-grade (re-open criterion of the T1 dense gate, 2026-11-30). 8 prompts across 5 kinds (natural prose, code x2, factual/technical exposition, dialogue x2, instruction-following x2). Each reference continuation is llama.cpp CPU greedy (temp 0) on the RAW prompt (llama-completion -no-cnv, -ngl 0, -n 80). References inspected by eye + a word-4-gram repetition heuristic; any continuation falling into a repetition loop invalidated its prompt (replaced, recorded under rejected_candidates). Trailing newline-only tail of each continuation (post-generation padding print) is trimmed before scoring; the scored span is the generated text.",
+  "oracle_backend": "llama.cpp CPU (llama-completion, -ngl 0, -no-cnv, --temp 0, --no-display-prompt, --simple-io, -n 80)",
+  "artifact": "zen-4b.i1-IQ2_M.gguf",
+  "artifact_sha256": "d5ba2657a99a43003129edd983f76360f5072691d84b73e742d08bb3619f76b1",
+  "census": "398 tensors: IQ2_S x176 + IQ3_S x40 + Q4_K x36 + Q5_K x1 + F32 x145 (gguf-py, re-verified in this run). The file NAMED zen-4b.i1-IQ2_S.gguf holds ZERO IQ2_S (IQ2_XS x176 + IQ3_S x40 + Q4_K x36 + Q5_K x1 + F32 x145).",
+  "flag_note": "-no-cnv added vs the banked harness invocation: without it this llama.cpp build's llama-completion enters conversation mode and echoes the prompt into stdout on short prompts (observed directly); -no-cnv is the build's documented raw text-generation mode (its own --help example). Oracle backend, model, temperature and raw-prompt rule are unchanged.",
+  "prompts": [
+    {
+      "id": "prose-lighthouse",
+      "kind": "natural prose",
+      "prompt": "The lighthouse keeper climbed the iron stairs at dusk, carrying a tin of oil in one hand and a box of matches in the other. Below him, the sea broke white against the rocks, and a fishing boat with a green hull was making for the harbour mouth. When he reached the lamp room, he",
+      "reference_continuation": " opened the door and placed the box of matches on the table. He then lit the lamp and went back to the stairs. The sea was calm now, and the waves were silent. The fishing boat was still far away. The keeper sat down at the table and began to eat his dinner. He was tired and hungry. He ate quickly and drank a glass of water. He was tired and thirsty\n\n",
+      "reference_scored_text": " opened the door and placed the box of matches on the table. He then lit the lamp and went back to the stairs. The sea was calm now, and the waves were silent. The fishing boat was still far away. The keeper sat down at the table and began to eat his dinner. He was tired and hungry. He ate quickly and drank a glass of water. He was tired and thirsty",
+      "max_word_4gram_repeat_in_continuation": 2,
+      "regen_matches_pool": true,
+      "llama_cmd": [
+        "/home/volmarr/llama.cpp-build/build/bin/llama-completion",
+        "-m",
+        "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ2_M.gguf",
+        "-p",
+        "<prompt>",
+        "-n",
+        "80",
+        "--temp",
+        "0",
+        "-ngl",
+        "0",
+        "--no-display-prompt",
+        "--simple-io",
+        "-no-cnv"
+      ],
+      "rc": 0
+    },
+    {
+      "id": "code-merge",
+      "kind": "code",
+      "prompt": "Write a Python function that merges two sorted lists into one sorted list without using the built-in sort. The function should handle empty inputs and duplicate values.\n\ndef merge_sorted(a, b):\n    result = []\n    i = j = 0\n    while i < len(a) and j < len(b):\n        if a[i] <= b[j]:\n            result.append(a[i])\n            i += 1\n        else:\n",
+      "reference_continuation": "            result.append(b[j])\n            j += 1\n    while i < len(a):\n        result.append(a[i])\n        i += 1\n    while j < len(b):\n        result.append(b[j])\n        j += 1\n    return result\n\nprint(merge_sorted([1, 2, 4, 6], [1, 2, 3, \n\n",
+      "reference_scored_text": "            result.append(b[j])\n            j += 1\n    while i < len(a):\n        result.append(a[i])\n        i += 1\n    while j < len(b):\n        result.append(b[j])\n        j += 1\n    return result\n\nprint(merge_sorted([1, 2, 4, 6], [1, 2, 3, ",
+      "max_word_4gram_repeat_in_continuation": 2,
+      "regen_matches_pool": true,
+      "llama_cmd": [
+        "/home/volmarr/llama.cpp-build/build/bin/llama-completion",
+        "-m",
+        "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ2_M.gguf",
+        "-p",
+        "<prompt>",
+        "-n",
+        "80",
+        "--temp",
+        "0",
+        "-ngl",
+        "0",
+        "--no-display-prompt",
+        "--simple-io",
+        "-no-cnv"
+      ],
+      "rc": 0
+    },
+    {
+      "id": "code-stack",
+      "kind": "code",
+      "prompt": "Implement a simple stack in JavaScript with push, pop, and peek methods, backed by an array.\n\nclass Stack {\n  constructor() {\n    this.items = [];\n  }\n  push(value) {\n    this.items.push(value);\n  }\n  pop() {\n    if (this.items.length === 0) {\n      return undefined;\n    }\n    return",
+      "reference_continuation": " this.items.pop();\n  }\n  peek() {\n    if (this.items.length === 0) {\n      return undefined;\n    }\n    return this.items[this.items.length - 1];\n  }\n}\n\nconst stack = new Stack();\nstack.push(1);\nstack.push(2);\nconsole.log(stack.peek()); // Output: 2\nconsole.log(stack.pop()); // Output: 2\nconsole\n\n",
+      "reference_scored_text": " this.items.pop();\n  }\n  peek() {\n    if (this.items.length === 0) {\n      return undefined;\n    }\n    return this.items[this.items.length - 1];\n  }\n}\n\nconst stack = new Stack();\nstack.push(1);\nstack.push(2);\nconsole.log(stack.peek()); // Output: 2\nconsole.log(stack.pop()); // Output: 2\nconsole",
+      "max_word_4gram_repeat_in_continuation": 1,
+      "regen_matches_pool": true,
+      "llama_cmd": [
+        "/home/volmarr/llama.cpp-build/build/bin/llama-completion",
+        "-m",
+        "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ2_M.gguf",
+        "-p",
+        "<prompt>",
+        "-n",
+        "80",
+        "--temp",
+        "0",
+        "-ngl",
+        "0",
+        "--no-display-prompt",
+        "--simple-io",
+        "-no-cnv"
+      ],
+      "rc": 0
+    },
+    {
+      "id": "tech-bridges",
+      "kind": "factual/technical exposition",
+      "prompt": "A suspension bridge carries its roadway from cables that hang in a curve between tall towers. The main cables are anchored in massive concrete blocks at each end of the bridge, and vertical suspender cables connect the deck to the main cables at regular intervals. When a heavy truck crosses the deck, its weight is",
+      "reference_continuation": " transferred to the main cables, which pull down on the concrete blocks at each end of the bridge. The tension in the main cables is equal to the weight of the truck, and the tension in the suspender cables is equal to the tension in the main cables. The main cables are designed to be strong enough to support the weight of the truck and the suspension cables, and the suspender cables are\n\n",
+      "reference_scored_text": " transferred to the main cables, which pull down on the concrete blocks at each end of the bridge. The tension in the main cables is equal to the weight of the truck, and the tension in the suspender cables is equal to the tension in the main cables. The main cables are designed to be strong enough to support the weight of the truck and the suspension cables, and the suspender cables are",
+      "max_word_4gram_repeat_in_continuation": 3,
+      "regen_matches_pool": true,
+      "llama_cmd": [
+        "/home/volmarr/llama.cpp-build/build/bin/llama-completion",
+        "-m",
+        "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ2_M.gguf",
+        "-p",
+        "<prompt>",
+        "-n",
+        "80",
+        "--temp",
+        "0",
+        "-ngl",
+        "0",
+        "--no-display-prompt",
+        "--simple-io",
+        "-no-cnv"
+      ],
+      "rc": 0
+    },
+    {
+      "id": "dialogue-interview",
+      "kind": "dialogue",
+      "prompt": "Interviewer: What made you decide to become a cartographer?\nElena Ruiz: I grew up in a house full of atlases. My father repaired ships, and every chart he brought home ended up on my bedroom wall.\nInterviewer: And your first job in the field?\nElena Ruiz:",
+      "reference_continuation": " My first job was at a small company where I helped map out the routes for delivery trucks. It was a small company, but it was a start.\nInterviewer: What was your biggest challenge as a cartographer?\nElena Ruiz: My biggest challenge was when I had to create a map for a new city that was being built from scratch. It was a huge responsibility, and I had to\n\n",
+      "reference_scored_text": " My first job was at a small company where I helped map out the routes for delivery trucks. It was a small company, but it was a start.\nInterviewer: What was your biggest challenge as a cartographer?\nElena Ruiz: My biggest challenge was when I had to create a map for a new city that was being built from scratch. It was a huge responsibility, and I had to",
+      "max_word_4gram_repeat_in_continuation": 1,
+      "regen_matches_pool": true,
+      "llama_cmd": [
+        "/home/volmarr/llama.cpp-build/build/bin/llama-completion",
+        "-m",
+        "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ2_M.gguf",
+        "-p",
+        "<prompt>",
+        "-n",
+        "80",
+        "--temp",
+        "0",
+        "-ngl",
+        "0",
+        "--no-display-prompt",
+        "--simple-io",
+        "-no-cnv"
+      ],
+      "rc": 0
+    },
+    {
+      "id": "dialogue-doctor",
+      "kind": "dialogue",
+      "prompt": "\"How long has your knee been hurting?\" Dr. Patel asked, looking up from her notes.\n\"About three weeks,\" said Mr. Okafor. \"It started after I carried the wardrobe downstairs.\"\n\"Does it hurt when you climb stairs, or only when you kneel?\"\n\"Mostly on the stairs. By the evening it\"",
+      "reference_continuation": " \"That sounds like a good time to try the exercises,\" said Dr. Patel. \"You should be able to do them without any pain.\"\nDr. Patel was a doctor at the clinic, and she was known for her kind and patient approach. She had been working at the clinic for several years and had built up a good reputation for her ability to diagnose and treat a wide range of medical issues\n\n",
+      "reference_scored_text": " \"That sounds like a good time to try the exercises,\" said Dr. Patel. \"You should be able to do them without any pain.\"\nDr. Patel was a doctor at the clinic, and she was known for her kind and patient approach. She had been working at the clinic for several years and had built up a good reputation for her ability to diagnose and treat a wide range of medical issues",
+      "max_word_4gram_repeat_in_continuation": 1,
+      "regen_matches_pool": true,
+      "llama_cmd": [
+        "/home/volmarr/llama.cpp-build/build/bin/llama-completion",
+        "-m",
+        "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ2_M.gguf",
+        "-p",
+        "<prompt>",
+        "-n",
+        "80",
+        "--temp",
+        "0",
+        "-ngl",
+        "0",
+        "--no-display-prompt",
+        "--simple-io",
+        "-no-cnv"
+      ],
+      "rc": 0
+    },
+    {
+      "id": "instruction-bicycle",
+      "kind": "instruction-following",
+      "prompt": "Explain how to change a bicycle inner tube in clear steps suitable for a beginner. Step 1: Shift the chain onto the smallest rear cog and open the brake quick-release if the wheel has one. Step 2: Open the quick-release lever or loosen the axle nuts, then lift the wheel out of the frame. Step 3:",
+      "reference_continuation": " Remove the inner tube from the wheel and check for any punctures. Step 4: Inflate the new inner tube to the recommended pressure and mount it onto the wheel. Step 5: Reassemble the wheel and tighten the axle nuts or quick-release lever. Step 6: Shift the chain onto the largest rear cog and tighten the brake quick-release if the wheel has one. Step 7:\n\n",
+      "reference_scored_text": " Remove the inner tube from the wheel and check for any punctures. Step 4: Inflate the new inner tube to the recommended pressure and mount it onto the wheel. Step 5: Reassemble the wheel and tighten the axle nuts or quick-release lever. Step 6: Shift the chain onto the largest rear cog and tighten the brake quick-release if the wheel has one. Step 7:",
+      "max_word_4gram_repeat_in_continuation": 1,
+      "regen_matches_pool": true,
+      "llama_cmd": [
+        "/home/volmarr/llama.cpp-build/build/bin/llama-completion",
+        "-m",
+        "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ2_M.gguf",
+        "-p",
+        "<prompt>",
+        "-n",
+        "80",
+        "--temp",
+        "0",
+        "-ngl",
+        "0",
+        "--no-display-prompt",
+        "--simple-io",
+        "-no-cnv"
+      ],
+      "rc": 0
+    },
+    {
+      "id": "instruction-tea",
+      "kind": "instruction-following",
+      "prompt": "Give clear instructions for planting tomato seedlings outdoors after the last frost. First, choose a sunny spot with well-drained soil and dig a hole deeper than the seedling's root ball. Next, pinch off the lowest set of leaves and",
+      "reference_continuation": " place the seedling in the hole with the root ball facing the direction you want the plant to grow. Gently fill in the hole with soil, ensuring that the soil is firmly around the roots. Water the soil thoroughly and cover the soil around the roots with a layer of mulch to help retain moisture. Finally, cover the soil around the roots with a layer of compost to help improve soil structure\n\n",
+      "reference_scored_text": " place the seedling in the hole with the root ball facing the direction you want the plant to grow. Gently fill in the hole with soil, ensuring that the soil is firmly around the roots. Water the soil thoroughly and cover the soil around the roots with a layer of mulch to help retain moisture. Finally, cover the soil around the roots with a layer of compost to help improve soil structure",
+      "max_word_4gram_repeat_in_continuation": 2,
+      "regen_matches_pool": true,
+      "llama_cmd": [
+        "/home/volmarr/llama.cpp-build/build/bin/llama-completion",
+        "-m",
+        "/home/volmarr/src/gufo-fixtures-models/zen/zen-4b.i1-IQ2_M.gguf",
+        "-p",
+        "<prompt>",
+        "-n",
+        "80",
+        "--temp",
+        "0",
+        "-ngl",
+        "0",
+        "--no-display-prompt",
+        "--simple-io",
+        "-no-cnv"
+      ],
+      "rc": 0
+    }
+  ],
+  "rejected_candidates": [
+    {
+      "id": "prose-harbour",
+      "kind": "natural prose",
+      "reason": "reference loops verbatim: 'She was tired of the cold and the rain and the wind and the dark.' x3+"
+    },
+    {
+      "id": "prose-market",
+      "kind": "natural prose",
+      "reason": "reference repeats the sentence 'The vendors were all dressed in their finest clothes, and the market was a vibrant hub of activity.' verbatim"
+    },
+    {
+      "id": "prose-river",
+      "kind": "natural prose",
+      "reason": "reference degenerates into 'It is a reminder of the importance of ...' sentence loop"
+    },
+    {
+      "id": "prose-workshop",
+      "kind": "natural prose",
+      "reason": "reference loops verbatim: 'He was so absorbed in his work that he did not notice the noise of the workshop until he had finished.' x3"
+    },
+    {
+      "id": "tech-photosynthesis",
+      "kind": "factual/technical exposition",
+      "reason": "reference degenerates into repetitive 'The Calvin cycle uses/produces ...' sentences"
+    },
+    {
+      "id": "tech-bees",
+      "kind": "factual/technical exposition",
+      "reason": "reference loops verbatim: 'The dance is performed in a different direction if the flowers are located in a different direction.' x3"
+    },
+    {
+      "id": "dialogue-station",
+      "kind": "dialogue",
+      "reason": "reference falls into a two-line alternating loop ('Then we'll be lucky to get a train.' / 'Six twenty is the earliest train...')"
+    },
+    {
+      "id": "dialogue-bakery",
+      "kind": "dialogue",
+      "reason": "reference tail repeats 'She turned to the oven door and ...' phrasing consecutively; rejected conservatively"
+    }
+  ]
+}

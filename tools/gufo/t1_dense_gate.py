@@ -208,9 +208,90 @@ def dry_run(args):
     ok = all(v.get("blk0_refusal_seen") for k, v in rec.items() if k in RUNGS)
     print("dry-run:", "expected blk.0 refusal on all rungs" if ok else "UNEXPECTED result - inspect dry-run.json"); return 0 if ok else 1
 
+
+# ---------------------------------------------------------------------------
+# IQ2_S re-grade (2026-11-30, forward-work campaign, Worker R)
+# Re-open criterion of the T1 dense gate: re-grade genuine IQ2_S on a
+# longer, non-attractor reference fixture; if the in-band share recovers
+# >= 95% with the same candidate build, the NOT FAITHFUL verdict revises.
+# Method is the banked gate's teacher-forced method, now in code (the
+# original run's teacher-forced table was a post-hoc analysis recorded
+# in the grade JSON): per position, POST prompt+reference-prefix with
+# max_tokens=1, logprobs=20; the reference token is the longest top-20
+# token that prefixes the remaining reference text (server
+# tokenization); rank = its 1-based position in the logprob-sorted
+# top-20; gap = top1 logprob - reference-token logprob (logprob gap =
+# logit gap, softmax shift-invariant). No prefixing token in the top-20
+# is recorded as rank >20 and scoring of that prompt stops there (the
+# banked run's convention). In-band: rank <= 2 AND |gap| < 1.0.
+# The old single-prompt fixture path (grade/bench-http/spec-check/
+# reference-ppl/dry-run) is unchanged.
+# ---------------------------------------------------------------------------
+
+def _tf_score_prompt(sv, prompt_text, ref_text):
+    rows, remaining, prefix = [], ref_text, prompt_text
+    pos = 0
+    while remaining:
+        with sv.post("/v1/completions", {"prompt": prefix, "max_tokens": 1,
+                                         "temperature": 0, "logprobs": 20}) as r:
+            got = json.loads(r.read())
+        lp = (got["choices"][0].get("logprobs") or {})
+        tops = lp.get("top_logprobs") or []
+        if not tops:
+            rows.append({"pos": pos, "token": None, "rank": ">20", "gap": None,
+                         "note": "no top_logprobs returned"})
+            break
+        top = tops[0]
+        ordered = sorted(top.items(), key=lambda kv: -kv[1])
+        cands = [(tok, lpv) for tok, lpv in ordered if tok and remaining.startswith(tok)]
+        if not cands:
+            rows.append({"pos": pos, "token": None, "rank": ">20", "gap": None,
+                         "ref_next": remaining[:24], "top1": ordered[0][0]})
+            break
+        tok, lpv = max(cands, key=lambda c: len(c[0]))
+        rank = [t for t, _ in ordered].index(tok) + 1
+        gap = round(abs(ordered[0][1] - lpv), 4)
+        rows.append({"pos": pos, "token": tok, "rank": rank, "gap": gap})
+        prefix += tok; remaining = remaining[len(tok):]; pos += 1
+    return rows
+
+def regrade(args):
+    """IQ2_S re-grade on the multi-prompt non-attractor fixture."""
+    fx = json.loads(Path(args.fixture).read_text())
+    rec = {"gate": "iq2s-regrade", "rung": "IQ2_S", "artifact": RUNGS["IQ2_S"],
+           "census": fx.get("census", CENSUS["IQ2_S"]),
+           "artifact_sha256": fx.get("artifact_sha256"),
+           "oracle_backend": "reference: llama.cpp CPU (llama-completion, -ngl 0, -no-cnv, temp 0, raw prompts); candidate: Gufo GPU serve (HTTP logprobs, top_logprobs=20), build = fork yrsa/our-gufo @ f8d873f0 + this harness extension (Python only; candidate C++ unchanged)",
+           "criterion": "FAITHFUL iff >= 95% of scored positions are rank <= 2 AND |gap| < 1.0 (sub-logit), the banked dense-gate band",
+           "fixture_design": fx.get("design"), "fixture_flag_note": fx.get("flag_note"),
+           "rejected_candidates": fx.get("rejected_candidates"), "per_prompt": []}
+    total = inband = 0
+    gaps = []
+    with Serve(args, "IQ2_S") as sv:
+        for p in fx["prompts"]:
+            rows = _tf_score_prompt(sv, p["prompt"], p["reference_scored_text"])
+            pin = sum(1 for r in rows if isinstance(r["rank"], int) and r["rank"] <= 2 and r["gap"] is not None and r["gap"] < 1.0)
+            gaps += [r["gap"] for r in rows if r["gap"] is not None]
+            total += len(rows); inband += pin
+            rec["per_prompt"].append({"id": p["id"], "kind": p["kind"], "prompt": p["prompt"],
+                "reference_scored_text": p["reference_scored_text"],
+                "scored_positions": len(rows), "in_band": pin,
+                "pct_in_band": round(100.0 * pin / len(rows), 1) if rows else None, "rows": rows})
+            print(p["id"], len(rows), pin)
+    gaps.sort()
+    rec["scored_positions"] = total; rec["in_band"] = inband
+    rec["pct_in_band"] = round(100.0 * inband / total, 1) if total else None
+    rec["median_abs_gap"] = gaps[len(gaps) // 2] if gaps else None
+    rec["max_abs_gap"] = gaps[-1] if gaps else None
+    rec["verdict"] = ("FAITHFUL (verdict revises)" if total and inband * 100 >= 95 * total
+                       else "NOT FAITHFUL (verdict stands)")
+    save(args.out, "regrade-IQ2_S.json", rec)
+    print(json.dumps({k: rec[k] for k in ("scored_positions", "in_band", "pct_in_band", "median_abs_gap", "max_abs_gap", "verdict")}, indent=1))
+    return 0
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("cmd", choices=["reference-ppl", "grade", "bench-http", "spec-check", "dry-run"])
+    ap.add_argument("cmd", choices=["reference-ppl", "grade", "bench-http", "spec-check", "dry-run", "regrade"])
     ap.add_argument("--rung", choices=list(RUNGS), default="IQ2_XS")
     ap.add_argument("--model-dir", default=os.environ.get("GUFO_GATE_MODEL_DIR", str(Path.home()/"src/gufo-fixtures-models/zen")))
     ap.add_argument("--gufo", default=os.environ.get("GUFO_GATE_GUFO", "gufo"))
@@ -218,7 +299,8 @@ def main():
     ap.add_argument("--llama-perplexity", default=os.environ.get("GUFO_GATE_LLAMA_PPL", str(Path.home()/"llama.cpp-build/build/bin/llama-perplexity")))
     ap.add_argument("--host", default=os.environ.get("GUFO_GATE_HOST", "localhost"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("GUFO_GATE_PORT", "18399")))
+    ap.add_argument("--fixture", default=os.environ.get("GUFO_GATE_FIXTURE", "artifacts/iq2s-regrade/fixture.json"))
     ap.add_argument("--out", default=os.environ.get("GUFO_GATE_OUT", "artifacts/t1-dense-gate"))
     a = ap.parse_args()
-    return {"reference-ppl": ref_ppl, "grade": grade, "bench-http": bench_http, "spec-check": spec_check, "dry-run": dry_run}[a.cmd](a)
+    return {"reference-ppl": ref_ppl, "grade": grade, "bench-http": bench_http, "spec-check": spec_check, "dry-run": dry_run, "regrade": regrade}[a.cmd](a)
 if __name__ == "__main__": sys.exit(main())

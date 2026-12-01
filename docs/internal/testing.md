@@ -527,6 +527,40 @@ these pre-existing/expected failures.
 | `extension_link_graph_gate` | On the HIP-off (cpu-test) profile there is no kernels target: "protected target gufo_llama_kernels cannot be absent in this configuration". Passes on the gpu profile. | Verified failing on the pristine 288a597d cpu-test profile, per F5_RECORD.md @ 90af6be9. |
 | `check_target_graph_test` | Same HIP-off profile cause as `extension_link_graph_gate`: the protected kernels target is absent when HIP is off. Passes on the gpu profile. | Verified failing on the pristine 288a597d cpu-test profile, per F5_RECORD.md @ 90af6be9. |
 
+### Further pre-existing failures proven at pristine 14216f7f, full-suite runs 2026-11-30
+
+The two full-suite branch runs of the speed + robustness campaign
+(sr1 at 7151cfe8 and sr2 at 476cbab5, both branched off base
+14216f7f) proved further failures that predate this campaign's
+changes. sr2 additionally built a pristine 14216f7f worktree and
+re-ran the suspects against it. These entries are a separate
+group from the six above: they were proven at 14216f7f, not at
+the older bases cited there, and three of them are not failures
+at all but tests that could not run.
+
+| Test | Why it fails | Pre-existing evidence |
+| --- | --- | --- |
+| `kernel_resources_test` | Fails identically at pristine base. It flags scratch usage on other families' kernels — a property of the base tree, not of any change under test. | Identical failure against sr2's pristine 14216f7f worktree; sr1's run agrees. |
+| `persistent_deltanet_test` | Aborts identically from pristine base binaries. The test memcpys into `arena.d_kv_cache`, which is null under the FP16-KV policy. | Identical abort from pristine base binaries in both the sr1 and sr2 runs. |
+| `qwen_ssm_ops_test` | Fails identically at pristine base: it reports "state buffer without rows" after its exact-match checks pass. | Identical failure at pristine base (sr1 and sr2 runs agree); detail from sr2. |
+| `qwen_image_21_weight_upload_test` | **Not run:** the target fails to build at base 14216f7f (stale test target; the error chain is disjoint from the campaign diffs). | Build failure reproduced at base 14216f7f in the sr1/sr2 full-suite runs. |
+| `inference_backend_gpu_test` | **Not run:** the target (the qwen27b serving test) fails to build at base 14216f7f, as above. | Build failure reproduced at base 14216f7f in the sr1/sr2 full-suite runs. |
+| `qwen38_flash_next.in_pass_checkpoints`, `qwen38_flash_next.layered_prefill`, `qwen38_flash_next.stage_seam` | **Not run:** the external model fixtures these tests need are absent from the machine (they are labelled `external-model` and skip without their model variables). | Absent fixtures on the campaign machine during the sr1/sr2 full-suite runs at base 14216f7f. |
+
+### Load-sensitive tests — not allowed failures
+
+Four tests — `strix_prompt_smoke`, `serve_cli_test`,
+`prompt_cli_test`, and `bench_cli_test` — failed under
+full-suite parallel load in sr2's run and **passed on individual
+rerun**. They are **not** allowed failures and do not belong in
+either list above. The rule for them:
+
+- A failure of one of these four counts as a regression **only
+  if it also fails on a solo rerun**.
+- A load-only failure (fails in the full suite, passes solo)
+  must be recorded in the run's notes, with the solo-rerun pass
+  cited; it does not block banking.
+
 Standing rules:
 
 - **Any ctest failure outside this list is a regression and

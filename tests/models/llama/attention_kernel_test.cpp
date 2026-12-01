@@ -4,7 +4,10 @@
 // -- a race invisible at short positions and corrupting from ~pos
 // 100. GPU AttentionKernel vs CPU reference on random Q/K/V at
 // several positions (single KV head group of 4); any position with
-// worst_abs_err above 1e-5 fails the test.
+// worst_abs_err above 1e-5 fails the test. SR1: positions beyond
+// 16384 added -- the old full-score-row kernel could not launch
+// there at all (its dynamic shared request was max_context floats);
+// the online-softmax kernel must stay exact at 24576 and 32768.
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -16,7 +19,7 @@
 static int failures = 0;
 
 int main() {
-  const std::uint32_t kHeads = 32, kKv = 8, kDim = 128, kCtx = 1024;
+  const std::uint32_t kHeads = 32, kKv = 8, kDim = 128, kCtx = 32768;
   std::mt19937 rng(11);
   std::uniform_real_distribution<float> dist(-0.5F, 0.5F);
   std::vector<float> q(kHeads * kDim), kc(kKv * kCtx * kDim), vc(kKv * kCtx * kDim);
@@ -31,7 +34,8 @@ int main() {
   hipMemcpy(dq, q.data(), q.size() * 4, hipMemcpyHostToDevice);
   hipMemcpy(dk, kc.data(), kc.size() * 4, hipMemcpyHostToDevice);
   hipMemcpy(dv, vc.data(), vc.size() * 4, hipMemcpyHostToDevice);
-  for (std::uint32_t pos : {10u, 63u, 100u, 127u, 128u, 191u, 500u}) {
+  for (std::uint32_t pos : {10u, 63u, 100u, 127u, 128u, 191u, 500u, 16383u,
+                            24575u, 32767u}) {
     const bool ok = gufo::llama_hip::LaunchLlamaAttention(
         dq, dk, dv, kHeads, kKv, kDim, pos, kCtx, dout, nullptr);
     hipDeviceSynchronize();

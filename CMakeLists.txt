@@ -1156,6 +1156,12 @@ endfunction()
   add_test(NAME http_server_test COMMAND http_server_test)
   set_tests_properties(http_server_test PROPERTIES LABELS "cpu;server;http" TIMEOUT 30)
 
+  add_executable(http_serve_hardening_test tests/cli/http_serve_hardening_test.cpp)
+  target_link_libraries(http_serve_hardening_test PRIVATE gufo_http)
+  add_test(NAME http_serve_hardening_test COMMAND http_serve_hardening_test)
+  set_tests_properties(http_serve_hardening_test PROPERTIES
+    LABELS "cpu;server;http;correctness" TIMEOUT 60)
+
   add_executable(asr_metrics_test tests/cli/asr_metrics_test.cpp)
   target_link_libraries(asr_metrics_test PRIVATE gufo_http)
   add_test(NAME asr_metrics_test COMMAND asr_metrics_test)

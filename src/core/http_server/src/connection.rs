@@ -587,10 +587,23 @@ async fn read_body(body: Incoming, limit: usize) -> Result<Bytes, u16> {
 async fn drain_body(body: Incoming) {
     const DRAIN_MAX_BYTES: usize = 256 * 1024 * 1024;
     const DRAIN_STALL: Duration = Duration::from_secs(10);
+    // The rejection is already decided, so a client that is waiting for the
+    // response before sending (or finishing) its body must not be waited on:
+    // the first frame gets only a short grace. A client that sent its body
+    // whole before reading -- the case this drain exists for -- has the
+    // first frame already in flight, so the grace costs it nothing, while a
+    // body that never starts no longer holds the connection (and leaves the
+    // client unanswered) for a whole stall timeout.
+    const DRAIN_FIRST_FRAME_GRACE: Duration = Duration::from_millis(500);
     let mut body = body;
     let mut drained: usize = 0;
     while drained < DRAIN_MAX_BYTES {
-        match tokio::time::timeout(DRAIN_STALL, body.frame()).await {
+        let stall = if drained == 0 {
+            DRAIN_FIRST_FRAME_GRACE
+        } else {
+            DRAIN_STALL
+        };
+        match tokio::time::timeout(stall, body.frame()).await {
             Ok(Some(Ok(frame))) => {
                 if let Ok(data) = frame.into_data() {
                     drained += data.len();
@@ -648,8 +661,18 @@ async fn handle_hyper_request(
         // Closing with unread body in the receive buffer answers the
         // rejection with a TCP reset the client cannot tell from a dead
         // server, so drain a bounded remainder first and the refusal
-        // reaches the client as the 4xx it is.
-        drain_body(req.into_body()).await;
+        // reaches the client as the 4xx it is. A client waiting on
+        // `Expect: 100-continue` has sent no body yet, and polling its
+        // body would make hyper send the interim 100 the rejection is
+        // meant to replace, so it is answered without draining.
+        let expects_continue = req
+            .headers()
+            .get(http::header::EXPECT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("100-continue"));
+        if !expects_continue {
+            drain_body(req.into_body()).await;
+        }
         Bytes::new()
     } else {
         match read_body(req.into_body(), options.max_request_body_bytes).await {

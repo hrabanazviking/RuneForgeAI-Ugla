@@ -65,3 +65,81 @@ of its day, not a streaming defect. The residual real gap on the
 integrated tree is ~2.2x at depth ~1755 (bench 34.9 vs serve 15.5),
 growing with depth, and it is a serve-decode problem, not an HTTP
 streaming problem.
+
+## Resolution (sr3 follow-up, 2026-12-01)
+
+### EXP-A: serve context bisection — hypothesis refuted
+
+Serve with `-c 4096` (matching the bench arena) at depth ~1755 gave
+tg 14.05 t/s, the same as serve at the default context (15.3-15.5).
+The max_context / arena-layout hypothesis does not survive: context
+size is not the copying or slowing agent.
+
+### EXP-B: rocprofv3 kernel timings — the penalty is the decode kernel
+
+Kernel traces (rocprofv3, SDK 10.1) of bench and serve at matched
+depths name one kernel: `QwenDecodeOnlineAttentionHalfPtrKernel<128>`,
+launched 36x per generated token (once per layer) on every path.
+Per-launch duration is linear in depth at ~0.95 us per position:
+
+| Run | Depth | Attn kernel median/launch |
+| --- | ---: | ---: |
+| bench tg (depth 0) | ~160 | 37 us |
+| serve SEED x5 | ~195 | 199 us |
+| serve SEED x45 | ~1755 | 1876 us |
+| bench tg @ d2048 | ~2048 | 2180 us |
+
+The bench depth sweep tells the same story as serve (gufo bench
+tg128: 41.0 @ d0, 28.2 @ d512, 19.2 @ d1024, 11.4 @ d2048). The
+original "bench 34.9 vs serve 15.5" contrast was a measurement
+artifact: bench tg rows at depth 0 call Reset() and generate from a
+16-token prompt, so the historical bench figure never measured deep
+decode. There is no serve-specific penalty: serve simply always
+runs at real depth. The earlier candidates stay ruled out (cache-off
+null result; the server's own copy accounting ~0; EXP-A above).
+
+Root cause: the decode attention kernel runs one wavefront per Q
+head and walks the KV cache in a serial position loop with only a
+2-position load window. The online-softmax recurrence is sequential,
+so with almost no loads in flight the loop is bound by exposed
+memory latency (~0.95 us/position), not bandwidth: at depth 1755 the
+kernel alone costs ~51 ms of the ~65 ms per generated token.
+
+### Fix
+
+`src/families/qwen/kernels/attention_decode_graph.hip`
+(`QwenDecodeOnlineAttentionHalfPtrKernel`): widen the load window
+for head_dim <= 128 from 2 to 8 positions. All K/V loads for the
+window are issued before any reduction; the per-position score,
+softmax and accumulation arithmetic and its order are unchanged, so
+results are bit-identical. HeadDim 256 keeps the 2-position window
+(its per-position register footprint is twice as wide; a 16-position
+window at head_dim 128 was also tried and measured worse — register
+spilling: tg @ d2048 fell back to 10.0 t/s).
+
+### Proof (same harness, before = pristine binary, after = fixed)
+
+Serve, SEED prompts, greedy, tg128:
+
+| Depth | Before (t/s) | After (t/s) |
+| --- | ---: | ---: |
+| ~195 (x5) | 43.7-46.9 | 58.3 |
+| ~585 (x15) | 31.5 | 47.3 |
+| ~1755 (x45) | 12.6-15.5 | 30.3 |
+
+Bench tg128 by depth: d0 41.0 -> 68.5; d512 28.2 -> 51.0;
+d1024 19.2 -> 38.6; d2048 11.4 -> 27.4. The depth slope falls from
+~31 us to ~11 us per depth-token.
+
+Fidelity: greedy generation at depth ~1755 is byte-identical
+before/after (sha256 6bf390765c102800... on both binaries), and
+streamed == non-streamed remains byte-identical after the fix.
+
+ctest (gpu-test profile, full build): 364/376 passed. The 12
+failures are exactly the documented allowed/pre-existing set for
+this tree (http_server_test, qwen_chat_template_test,
+check_extension_isolation_test, extension_target_ownership_gate,
+kernel_resources_test, persistent_deltanet_test, qwen_ssm_ops_test,
+the two unbuildable stale targets qwen_image_21_weight_upload_test
+and qwen27b inference_backend_gpu_test, and the three
+fixture-absent qwen38_flash_next tests) — no growth.

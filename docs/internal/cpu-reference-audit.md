@@ -201,3 +201,59 @@ Q8_0 — the type Aesir's pocket was named for — is clean in Gufo, as are
 Q8_K, Q2_K, the legacy quants, and the IQ2/IQ3_XXS grid paths; IQ4_NL was
 already vectorized. Every campaign that grades against this reference
 now pays 3–7× less for the privilege on the K-quant/IQ3_S/IQ4_XS rows.
+
+---
+
+## SR5 follow-on — the IQ4_NL fused-dot asymmetry, closed (2026-11-30)
+
+**Slice:** SR5 of the Gufo speed + robustness campaign, branched off
+mainline `8f946752`. **Site:** purpleraider, same machine as T5.
+
+T5 left one asymmetry carried open: `DequantizeIQ4_NL` is AVX-512
+(`vpermps` codebook decode, 0.04 ns/elem) while `DotProductIQ4_NL`
+stayed scalar through `Iq4NlValue`, which recomputed `Fp16ToFloat(d)`,
+the `index % 16` / `index >= 16` index math, and the codebook lookup
+per element. Re-measured in the T5 harness shape (below), the fused
+dot was not merely unvectorized — at 280.6 ns/row (K=512) it was
+**~28% slower than the dequantize+f32-dot composition** (219.1 ns/row)
+that a fused dot exists to beat.
+
+**Fix** (`ggml_dequant.cpp` only): `DotProductIQ4_NL` now dispatches,
+where AVX-512F is available, to a decode identical to
+`DequantizeIQ4_NLAvx512` (same `vpermps` lookup + single multiply per
+element, into a 32-float stack scratch) followed by scalar
+accumulation in ascending element order. The scalar fallback — and
+the scalar fallback inside `DequantizeIQ4_NL` — received the siblings'
+T5 treatment: `Fp16ToFloat(d)` hoisted once per 32-element block, the
+two nibble halves iterated as lane loops (low nibbles are elements
+0–15, high nibbles 16–31, so order is preserved). `Iq4NlValue` is
+removed, as T5 removed the other per-element helpers. Every element's
+float expression and the accumulation order are unchanged in both
+paths: bit-identical by construction.
+
+**Harness:** T5's `bench2.cpp` did not survive (campaign scratch), so
+a same-shape harness was rebuilt: standalone binary compiling the
+in-tree `ggml_dequant.cpp` at `-O2`, generic baseline, `taskset -c 2`,
+deterministic synthetic IQ4_NL rows (xorshift qs bytes, varied fp16
+scales), K=512 and K=4096, min-of-medians across alternating
+base/fixed windows (the machine was shared; single noisy windows were
+discarded per T5's contention discipline). Its base numbers reproduce
+T5's table (fused 280.6 vs T5 277.5 ns/row; composed 219.1 vs 218.3).
+
+**Bit-identity:** FNV-1a over the full dequantization plus 64 fused-dot
+results per row set, both binaries, every run: identical — K=512
+`16fde88c9036a9d9`, K=4096 `3c7b893ebbb2e4b0`. A scalar-forced probe
+build (AVX dispatch disabled) reproduces the same hashes, proving the
+fallback path too.
+
+**After (min-of-medians, ns/row):** fused dot K=512 280.6 → 212.4
+(**1.32×**), K=4096 2240.9 → 1657.0 (**1.35×**); dequant unchanged
+(21.6 / 156.8). The fused dot now matches the composed path instead
+of losing to it. Honest remainder: the gain is capped by the serial
+ascending accumulation itself (~0.41 ns/elem, the f32-dot control's
+own cost) — going faster would require reassociating the sum, which
+the bit-identity bar forbids on the grading oracle. The pure-scalar
+fallback's gain over the old scalar loop is noise-level (~1.0×): at
+`-O2` the compiler had already hoisted the pure `Fp16ToFloat` call;
+the fallback's value is the removed index math and consistency with
+the siblings, not speed.

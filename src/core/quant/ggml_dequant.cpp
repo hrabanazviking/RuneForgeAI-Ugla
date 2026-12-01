@@ -690,16 +690,6 @@ constexpr std::uint32_t kIq3sGrid[512] = {
 
 constexpr std::uint8_t kSignMaskIq2xs[8] = {1, 2, 4, 8, 16, 32, 64, 128};
 
-float Iq4NlValue(const block_iq4_nl& block, std::size_t index) noexcept {
-  const std::size_t lane = index % 16;
-  const bool high_nibble = index >= 16;
-  const std::uint8_t packed = block.qs[lane];
-  const std::uint8_t code = high_nibble ? (packed >> 4U) : (packed & 0x0FU);
-  return Fp16ToFloat(block.d) * static_cast<float>(kValuesIq4Nl[code]);
-}
-
-
-
 }  // namespace
 
 const std::uint32_t* Iq3sGrid() noexcept {
@@ -730,6 +720,38 @@ __attribute__((target("avx512f"))) void DequantizeIQ4_NLAvx512(
   }
 }
 
+// SR5 fix: fused-dot counterpart of DequantizeIQ4_NLAvx512. The decode is
+// the identical vpermps codebook lookup + single multiply per element, so
+// each decoded value is bit-identical to the scalar form; the accumulation
+// then runs scalar in ascending element order, exactly as the old scalar
+// DotProductIQ4_NL accumulated, so the result is bit-identical too (no
+// vector reduction reordering).
+__attribute__((target("avx512f"))) float DotProductIQ4_NLAvx512(
+    const block_iq4_nl* blocks, const float* vec, std::size_t nb) {
+  const __m512 table = _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(kValuesIq4Nl))));
+  const __m128i nibble_mask = _mm_set1_epi8(0x0F);
+  float sum = 0.0F;
+  for (std::size_t b = 0; b < nb; ++b) {
+    const __m512 scale = _mm512_set1_ps(Fp16ToFloat(blocks[b].d));
+    const __m128i qs =
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(blocks[b].qs));
+    const __m512i lo = _mm512_cvtepu8_epi32(_mm_and_si128(qs, nibble_mask));
+    const __m512i hi =
+        _mm512_cvtepu8_epi32(_mm_and_si128(_mm_srli_epi16(qs, 4), nibble_mask));
+    alignas(64) float decoded[32];
+    _mm512_store_ps(decoded,
+                    _mm512_mul_ps(scale, _mm512_permutexvar_ps(lo, table)));
+    _mm512_store_ps(decoded + 16,
+                    _mm512_mul_ps(scale, _mm512_permutexvar_ps(hi, table)));
+    const float* v = vec + (b * 32);
+    for (std::size_t i = 0; i < 32; ++i) {
+      sum += decoded[i] * v[i];
+    }
+  }
+  return sum;
+}
+
 #endif
 
 void DequantizeIQ4_NL(const void* src, float* dst, std::size_t k) {
@@ -742,9 +764,19 @@ void DequantizeIQ4_NL(const void* src, float* dst, std::size_t k) {
     return;
   }
 #endif
+  // SR5: scale hoisted per block; low nibbles are elements 0-15, high
+  // nibbles 16-31, so the two lane halves keep ascending order and each
+  // element's expression is the old Iq4NlValue one verbatim. Bit-identical.
   for (std::size_t b = 0; b < nb; ++b) {
-    for (std::size_t i = 0; i < 32; ++i) {
-      dst[(b * 32) + i] = Iq4NlValue(blocks[b], i);
+    const float d = Fp16ToFloat(blocks[b].d);
+    float* y = dst + (b * 32);
+    for (std::size_t lane = 0; lane < 16; ++lane) {
+      y[lane] =
+          d * static_cast<float>(kValuesIq4Nl[blocks[b].qs[lane] & 0x0FU]);
+    }
+    for (std::size_t lane = 0; lane < 16; ++lane) {
+      y[lane + 16] =
+          d * static_cast<float>(kValuesIq4Nl[blocks[b].qs[lane] >> 4U]);
     }
   }
 }
@@ -819,13 +851,34 @@ void DequantizeIQ3_S(const void* src, float* dst, std::size_t k) {
 
 float DotProductIQ4_NL(const void* row_data, std::span<const float> vec,
                        std::size_t k) {
+  // SR5 fix (T5 follow-on): this was the one fused dot left asymmetric --
+  // scalar per-element Iq4NlValue (Fp16ToFloat(d) + div/mod index math per
+  // element) while DequantizeIQ4_NL is AVX-512; it timed SLOWER than the
+  // dequantize+f32-dot composition it exists to beat. Now it dispatches to
+  // the AVX-512 decode with scalar ascending accumulation where available,
+  // and the scalar fallback hoists d per block in the siblings' T5 shape.
+  // Both paths preserve every element's float expression and the ascending
+  // accumulation order: bit-identical.
   const auto* blocks = static_cast<const block_iq4_nl*>(row_data);
   const std::size_t nb = k / 32;
+#if defined(__GNUC__) && defined(__x86_64__)
+  static const bool has_avx512f = __builtin_cpu_supports("avx512f");
+  if (has_avx512f) {
+    return DotProductIQ4_NLAvx512(blocks, vec.data(), nb);
+  }
+#endif
   float sum = 0.0F;
   for (std::size_t b = 0; b < nb; ++b) {
+    const float d = Fp16ToFloat(blocks[b].d);
     const float* v = vec.data() + (b * 32);
-    for (std::size_t i = 0; i < 32; ++i) {
-      sum += Iq4NlValue(blocks[b], i) * v[i];
+    for (std::size_t lane = 0; lane < 16; ++lane) {
+      sum += (d * static_cast<float>(
+                  kValuesIq4Nl[blocks[b].qs[lane] & 0x0FU])) *
+             v[lane];
+    }
+    for (std::size_t lane = 0; lane < 16; ++lane) {
+      sum += (d * static_cast<float>(kValuesIq4Nl[blocks[b].qs[lane] >> 4U])) *
+             v[lane + 16];
     }
   }
   return sum;

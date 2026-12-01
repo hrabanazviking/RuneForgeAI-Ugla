@@ -203,8 +203,36 @@ __global__ void RopeYarnKernel(float* __restrict__ vecs,
   }
 }
 
-// One block per query head; two-pass over t in [0, pos] with the score
-// row in shared memory (max_context <= 8192 by config contract).
+// One block per query head; online-softmax (flash-style) streaming
+// over t in [0, pos] in fixed tiles of kTile positions (SR1).
+// Replaces the two-pass design whose full score row lived in dynamic
+// shared memory -- 64 KiB of LDS at max_context 16384, the old GPU
+// context cap (a 24576 score row needs 96 KiB and the launch failed;
+// there is no other admission cap -- ctx flows from the session
+// request / GGUF context_length straight to this launch) -- and
+// whose denominator every thread re-summed redundantly over the
+// whole row. Per tile this kernel keeps the old kernel's two long
+// sweeps, which profiling showed are its speed on gfx1151: every
+// thread strides the tile computing Q.K dots into a shared score
+// buffer, one thread runs the serial max/exp pass over the tile
+// (the M1 race-fix shape, now per tile), and every thread strides
+// the tile again accumulating V into a REGISTER accumulator. The
+// running max / sum / accumulator are rescaled between tiles
+// exactly as in online softmax, so shared use is O(kTile) floats --
+// independent of pos -- and the kernel imposes no context cap
+// (proven to 32768 by the attention kernel test and the S-104 legs).
+// Two measured traps shaped this code (rocprofv3 kernel trace,
+// m1_gate prefill at ctx 2048, average per launch; two-pass base
+// 91.6 us): (1) an output accumulator held in a dynamically indexed
+// local array -- or in shared memory -- costs ~2.2x (186-207 us
+// across four variants): the array spills to local memory and the
+// V sweep loses its register accumulator. The accumulator is a
+// scalar register whenever head_dim <= block width (every launch
+// this family makes today); the array path remains only for wider
+// runtime head dims. (2) Parallel tree reductions + a strided beta
+// pass per tile cost ~110 us more than the serial per-tile pass on
+// this target, so the serial pass stays. Net measured result:
+// 71.8 us per launch vs the two-pass kernel's 91.6 us.
 template <std::uint32_t kHeadDim>
 __global__ void AttentionKernel(const float* __restrict__ q,
                                 const float* __restrict__ k_cache,
@@ -214,7 +242,9 @@ __global__ void AttentionKernel(const float* __restrict__ q,
                                 std::uint32_t max_context,
                                 std::uint32_t head_dim_rt,
                                 float* __restrict__ out) {
-  extern __shared__ float scores[];
+  constexpr std::uint32_t kTile = 2048;
+  __shared__ float scores[kTile];
+  __shared__ float tile_meta[2];  // [0] tile max, [1] tile weight sum
   const std::uint32_t kDim = (kHeadDim == 0) ? head_dim_rt : kHeadDim;
   const std::uint32_t h = blockIdx.x;
   const std::uint32_t kvh = h / group;
@@ -223,46 +253,76 @@ __global__ void AttentionKernel(const float* __restrict__ q,
   const std::size_t cache_stride =
       static_cast<std::size_t>(max_context) * kDim;
   const float* kb = k_cache + static_cast<std::size_t>(kvh) * cache_stride;
-  float mx = -INFINITY;
-  for (std::uint32_t t = threadIdx.x; t <= pos; t += blockDim.x) {
-    const float* kt = kb + static_cast<std::size_t>(t) * kDim;
-    float dot = 0.0F;
-    for (std::uint32_t d = 0; d < kDim; ++d) dot += qh[d] * kt[d];
-    scores[t] = dot * scale;
-  }
-  __syncthreads();
-  // M1 length-leg fix: the softmax pass must be single-writer. The
-  // original code let every thread rewrite scores[t] in place while
-  // other threads were still reading raw scores for the max and the
-  // denominator -- a race that stays hidden at short positions (all
-  // warps march in near-lockstep) and corrupts the distribution as
-  // pos grows (found by the Ministral length bisect: exact to pos 63,
-  // ~4e-2 error by pos 127). One thread runs the serial pass (the
-  // cost was already paid redundantly by every thread), publishes
-  // the denominator through shared memory, and a barrier orders the
-  // exponentiated scores before the V pass reads them.
-  if (threadIdx.x == 0) {
-    for (std::uint32_t t = 0; t <= pos; ++t) mx = fmaxf(mx, scores[t]);
-    for (std::uint32_t t = 0; t <= pos; ++t) {
-      scores[t] = expf(scores[t] - mx);
-    }
-  }
-  __syncthreads();
-  // No extra shared memory for the denominator (the score row alone
-  // fills the 64 KiB LDS budget at max_context 16384): every thread
-  // re-sums the exponentiated scores read-only, as the original code
-  // already did redundantly.
-  float denom = 0.0F;
-  for (std::uint32_t t = 0; t <= pos; ++t) denom += scores[t];
   const float* vb = v_cache + static_cast<std::size_t>(kvh) * cache_stride;
-  float* oh = out + static_cast<std::size_t>(h) * kDim;
-  for (std::uint32_t d = threadIdx.x; d < kDim; d += blockDim.x) {
-    float acc = 0.0F;
-    for (std::uint32_t t = 0; t <= pos; ++t) {
-      acc += (scores[t] / denom) *
-             vb[static_cast<std::size_t>(t) * kDim + d];
+  const std::uint32_t tid = threadIdx.x;
+  const std::uint32_t nth = blockDim.x;
+  const bool scalar_acc = kDim <= nth;
+  float acc0 = 0.0F;
+  float acc[16];
+  std::uint32_t nd = 0;
+  for (std::uint32_t d = tid; d < kDim; d += nth) acc[nd++] = 0.0F;
+  float run_max = -INFINITY;
+  float run_sum = 0.0F;
+  for (std::uint32_t t0 = 0; t0 <= pos; t0 += kTile) {
+    const std::uint32_t tile_n =
+        (kTile < pos + 1 - t0) ? kTile : pos + 1 - t0;
+    for (std::uint32_t i = tid; i < tile_n; i += nth) {
+      const float* kt = kb + static_cast<std::size_t>(t0 + i) * kDim;
+      float dot = 0.0F;
+      for (std::uint32_t d = 0; d < kDim; ++d) dot += qh[d] * kt[d];
+      scores[i] = dot * scale;
     }
-    oh[d] = acc;
+    __syncthreads();
+    // Serial single-writer softmax pass over the tile (the M1 race
+    // fix shape): thread 0 publishes the tile max, then the
+    // exponentiated scores and their sum, ordered by barriers.
+    if (tid == 0) {
+      float mx = -INFINITY;
+      for (std::uint32_t i = 0; i < tile_n; ++i) mx = fmaxf(mx, scores[i]);
+      tile_meta[0] = mx;
+    }
+    __syncthreads();
+    const float new_max = fmaxf(run_max, tile_meta[0]);
+    const float alpha = expf(run_max - new_max);  // expf(-inf)=0 first tile
+    if (tid == 0) {
+      float ts = 0.0F;
+      for (std::uint32_t i = 0; i < tile_n; ++i) {
+        const float b = expf(scores[i] - new_max);
+        scores[i] = b;
+        ts += b;
+      }
+      tile_meta[1] = ts;
+    }
+    __syncthreads();
+    run_sum = run_sum * alpha + tile_meta[1];
+    if (scalar_acc) {
+      float a = acc0 * alpha;
+      if (tid < kDim) {
+        for (std::uint32_t i = 0; i < tile_n; ++i) {
+          a += scores[i] * vb[static_cast<std::size_t>(t0 + i) * kDim + tid];
+        }
+      }
+      acc0 = a;
+    } else {
+      std::uint32_t jj = 0;
+      for (std::uint32_t d = tid; d < kDim; d += nth, ++jj) {
+        float a = acc[jj] * alpha;
+        for (std::uint32_t i = 0; i < tile_n; ++i) {
+          a += scores[i] * vb[static_cast<std::size_t>(t0 + i) * kDim + d];
+        }
+        acc[jj] = a;
+      }
+    }
+    run_max = new_max;
+    __syncthreads();
+  }
+  float* oh = out + static_cast<std::size_t>(h) * kDim;
+  const float inv = 1.0F / run_sum;
+  if (scalar_acc) {
+    if (tid < kDim) oh[tid] = acc0 * inv;
+  } else {
+    std::uint32_t jj = 0;
+    for (std::uint32_t d = tid; d < kDim; d += nth, ++jj) oh[d] = acc[jj] * inv;
   }
 }
 
@@ -408,22 +468,11 @@ bool LaunchLlamaAttention(const float* q, const float* k_cache,
                           std::uint32_t pos, std::uint32_t max_context,
                           float* out, hipStream_t stream) {
   const std::uint32_t group = num_heads / num_kv_heads;
-  const std::size_t shmem = static_cast<std::size_t>(max_context) * sizeof(float);
-  // M1 length leg: the score row is max_context floats of dynamic
-  // shared memory; beyond the 64 KiB default the launch needs the
-  // per-kernel opt-in (gfx1151 LDS admits far more). Set it on every
-  // instantiation we may launch at this size, once per size.
-  if (shmem > 65536) {
-    static std::size_t raised_for = 0;
-    if (raised_for != shmem) {
-      const int bytes = static_cast<int>(shmem);
-      hipFuncSetAttribute(reinterpret_cast<const void*>(&AttentionKernel<64>), hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
-      hipFuncSetAttribute(reinterpret_cast<const void*>(&AttentionKernel<128>), hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
-      hipFuncSetAttribute(reinterpret_cast<const void*>(&AttentionKernel<256>), hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
-      hipFuncSetAttribute(reinterpret_cast<const void*>(&AttentionKernel<0>), hipFuncAttributeMaxDynamicSharedMemorySize, bytes);
-      raised_for = shmem;
-    }
-  }
+  // SR1: the kernel uses no dynamic shared memory at all (fixed
+  // tile buffers + a register accumulator), so LaunchLlamaAttention
+  // admits any max_context the caller's KV cache admits -- the old
+  // max_context-float score row capped launches at 16384 positions.
+  const std::size_t shmem = 0;
   switch (head_dim) {
     case 64:
       AttentionKernel<64><<<num_heads, 64, shmem, stream>>>(

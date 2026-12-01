@@ -13,6 +13,9 @@ inline constexpr std::size_t kOptimizedAttentionMinBatch{1024};
 inline constexpr std::uint32_t kTiledAttentionQueryHeads{24};
 inline constexpr std::uint32_t kTiledAttentionKvHeads{4};
 inline constexpr std::uint32_t kTiledAttentionHeadDim{256};
+inline constexpr std::uint32_t kTiledAttentionZenQueryHeads{32};
+inline constexpr std::uint32_t kTiledAttentionZenKvHeads{8};
+inline constexpr std::uint32_t kTiledAttentionZenHeadDim{128};
 inline constexpr std::size_t kSplitKDecodeAttentionMinContext{128};
 inline constexpr std::uint32_t kSplitKDecodeAttentionMaxSplits{32};
 inline constexpr std::uint32_t kFusedQkNormMaxHeadDim{256};
@@ -81,6 +84,23 @@ struct AttentionSupportParams {
 }
 
 [[nodiscard]] constexpr bool IsTiledAttentionSupported(
+    const AttentionSupportParams& params) noexcept {
+  const bool shape_supported =
+      (params.num_heads == kTiledAttentionQueryHeads &&
+       params.num_kv_heads == kTiledAttentionKvHeads &&
+       params.head_dim == kTiledAttentionHeadDim) ||
+      (params.num_heads == kTiledAttentionZenQueryHeads &&
+       params.num_kv_heads == kTiledAttentionZenKvHeads &&
+       params.head_dim == kTiledAttentionZenHeadDim);
+  return params.batch_size != 0 && shape_supported &&
+         static_cast<std::size_t>(params.start_pos) + params.batch_size <=
+             params.max_context &&
+         params.has_k_cache_f16 && params.has_v_cache_f16;
+}
+
+// WMMA attention stays specialised to the original 24/4/256 shape; the
+// tiled path's wider admission must not leak into it.
+[[nodiscard]] constexpr bool IsWmmaAttentionSupported(
     const AttentionSupportParams& params) noexcept {
   return params.batch_size != 0 &&
          params.num_heads == kTiledAttentionQueryHeads &&

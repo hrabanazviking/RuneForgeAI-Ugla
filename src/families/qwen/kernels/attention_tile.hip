@@ -127,43 +127,88 @@ __global__ void PackTiledAttentionKvKernel(
   }
 }
 
+__global__ void PackTiledAttentionKvKernelRt(
+    const float* __restrict__ k, const float* __restrict__ v,
+    __half* __restrict__ k_cache_f16, __half* __restrict__ v_cache_f16,
+    float* __restrict__ k_cache, float* __restrict__ v_cache,
+    std::uint32_t layer_idx, std::uint32_t start_pos, std::size_t batch_size,
+    std::uint32_t max_context, std::uint32_t kv_width,
+    std::uint32_t head_dim, std::uint32_t num_kv_heads) {
+  const std::size_t token = blockIdx.y;
+  const std::size_t index = (blockIdx.x * blockDim.x) + threadIdx.x;
+  if (token >= batch_size || index >= kv_width) {
+    return;
+  }
+  const std::size_t source_offset = (token * kv_width) + index;
+  const std::size_t position = start_pos + token;
+  const std::size_t kv_head = index / head_dim;
+  const std::size_t dimension = index % head_dim;
+  const std::size_t f16_cache_offset =
+      ((static_cast<std::size_t>(layer_idx) * max_context + position) *
+       kv_width) +
+      index;
+  const std::size_t f32_cache_offset =
+      (((static_cast<std::size_t>(layer_idx) * num_kv_heads + kv_head) *
+            max_context +
+        position) *
+       head_dim) +
+      dimension;
+  const float key = k[source_offset];
+  const float value = v[source_offset];
+  k_cache_f16[f16_cache_offset] = __float2half_rn(key);
+  v_cache_f16[f16_cache_offset] = __float2half_rn(value);
+  if (k_cache != nullptr) {
+    k_cache[f32_cache_offset] = key;
+  }
+  if (v_cache != nullptr) {
+    v_cache[f32_cache_offset] = value;
+  }
+}
+
+template <std::uint32_t HeadDim, std::uint32_t Gqa>
 __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
     const float* __restrict__ q, const float* __restrict__ gate,
     const __half* __restrict__ k_cache_f16,
     const __half* __restrict__ v_cache_f16, float* __restrict__ out_context,
     std::uint32_t start_pos, std::size_t batch_size,
-    float* __restrict__ lse_out, std::uint32_t key_begin) {
+    float* __restrict__ lse_out, std::uint32_t key_begin,
+    std::size_t attention_width, std::size_t kv_half2_stride,
+    float attention_scale) {
+  constexpr std::uint32_t Half2Dim = HeadDim / 2;
+  constexpr std::uint32_t KeyHalf2Dim = Half2Dim / 2;
+  constexpr std::uint32_t KeyRowStride = KeyHalf2Dim + 1;
+  static_assert((KeyRowStride % 2) == 1,
+                "Wave32 key rows require an odd stride across 32 LDS banks");
+  constexpr std::uint32_t kQueryRows = 16;
+  constexpr std::uint32_t kHeadsPerBlock = 2;
+  constexpr std::uint32_t kColumns = kQueryRows * kHeadsPerBlock;
+  constexpr std::uint32_t kKeyRows = 64;
+  constexpr std::uint32_t kValueRows = 32;
   const std::uint32_t lane = threadIdx.x;
   const std::uint32_t wave = threadIdx.y;
-  const std::uint32_t query_start = blockIdx.x * kTileAttentionQueryRows;
+  const std::uint32_t query_start = blockIdx.x * kQueryRows;
   const std::uint32_t head_pair = blockIdx.y;
-  const std::uint32_t kv_head = head_pair / (kTileAttentionGqa / 2);
-  const std::uint32_t pair_in_group = head_pair % (kTileAttentionGqa / 2);
+  const std::uint32_t kv_head = head_pair / (Gqa / 2);
+  const std::uint32_t pair_in_group = head_pair % (Gqa / 2);
   const std::uint32_t first_query_head =
-      (kv_head * kTileAttentionGqa) +
-      (pair_in_group * kTileAttentionHeadsPerBlock);
-  constexpr std::size_t attention_width =
-      kTileAttentionQueryHeads * kTileAttentionHeadDim;
-  constexpr std::size_t kv_width =
-      kTileAttentionKvHeads * kTileAttentionHeadDim;
-  constexpr std::size_t kv_half2_stride = kv_width / 2;
-  constexpr float attention_scale = 1.0F / 16.0F;
+      (kv_head * Gqa) +
+      (pair_in_group * kHeadsPerBlock);
 
-  __shared__ __half2 q_tile[kTileAttentionColumns][kTileAttentionHalf2Dim];
+  __shared__ __half2 q_tile[kColumns][Half2Dim];
   __shared__ __half2
-      kv_tile[kTileAttentionKeyRows * kTileAttentionKeyRowStride];
-  __shared__ __half weights[kTileAttentionColumns][kTileAttentionKeyRows];
+      kv_tile[kKeyRows * KeyRowStride];
+  __shared__ __half weights[kColumns][kKeyRows];
 
-  constexpr std::uint32_t columns_per_wave = kTileAttentionColumns / 8;
+  constexpr std::uint32_t columns_per_wave = kColumns / 8;
   float running_max[columns_per_wave];
   float running_sum[columns_per_wave];
-  float2 output[columns_per_wave][kTileAttentionHalf2Dim / 32];
+  float2 output[columns_per_wave][Half2Dim / 32];
 #pragma unroll
   for (std::uint32_t column = 0; column < columns_per_wave; ++column) {
     running_max[column] = -INFINITY;
     running_sum[column] = 0.0F;
 #pragma unroll
-    for (std::uint32_t slot = 0; slot < kTileAttentionHalf2Dim / 32; ++slot) {
+    for (std::uint32_t slot = 0; slot < Half2Dim / 32; ++slot) {
       output[column][slot] = make_float2(0.0F, 0.0F);
     }
   }
@@ -172,19 +217,19 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
   for (std::uint32_t column = 0; column < columns_per_wave; ++column) {
     const std::uint32_t tiled_column = (wave * columns_per_wave) + column;
     const std::uint32_t query_offset =
-        tiled_column / kTileAttentionHeadsPerBlock;
+        tiled_column / kHeadsPerBlock;
     const std::uint32_t query_head =
-        first_query_head + (tiled_column % kTileAttentionHeadsPerBlock);
+        first_query_head + (tiled_column % kHeadsPerBlock);
     const std::uint32_t local_query_position = query_start + query_offset;
 #pragma unroll
-    for (std::uint32_t half2_index = lane; half2_index < kTileAttentionHalf2Dim;
+    for (std::uint32_t half2_index = lane; half2_index < Half2Dim;
          half2_index += 32) {
       __half2 packed =
           __halves2half2(__float2half_rn(0.0F), __float2half_rn(0.0F));
       if (local_query_position < batch_size) {
         const std::size_t source =
             (static_cast<std::size_t>(local_query_position) * attention_width) +
-            (static_cast<std::size_t>(query_head) * kTileAttentionHeadDim) +
+            (static_cast<std::size_t>(query_head) * HeadDim) +
             (2 * half2_index);
         packed =
             __halves2half2(__float2half_rn(q[source] * attention_scale),
@@ -198,18 +243,18 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
   const std::uint32_t context_end =
       start_pos + static_cast<std::uint32_t>(batch_size);
   const std::uint32_t max_visible =
-      min(context_end, start_pos + query_start + kTileAttentionQueryRows);
+      min(context_end, start_pos + query_start + kQueryRows);
   for (std::uint32_t key_start = key_begin; key_start < max_visible;
-       key_start += kTileAttentionKeyRows) {
+       key_start += kKeyRows) {
     float scores[columns_per_wave][2] = {};
 #pragma unroll
     for (std::uint32_t key_dimension = 0; key_dimension < 2; ++key_dimension) {
-      for (std::uint32_t key_row = wave; key_row < kTileAttentionKeyRows;
+      for (std::uint32_t key_row = wave; key_row < kKeyRows;
            key_row += 8) {
         const std::uint32_t key_position = key_start + key_row;
 #pragma unroll
         for (std::uint32_t half2_index = lane;
-             half2_index < kTileAttentionKeyHalf2Dim; half2_index += 32) {
+             half2_index < KeyHalf2Dim; half2_index += 32) {
           __half2 packed =
               __halves2half2(__float2half_rn(0.0F), __float2half_rn(0.0F));
           if (key_position < context_end) {
@@ -217,10 +262,10 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
                 reinterpret_cast<const __half2*>(k_cache_f16);
             packed = layer_key
                 [(static_cast<std::size_t>(key_position) * kv_half2_stride) +
-                 (static_cast<std::size_t>(kv_head) * kTileAttentionHalf2Dim) +
-                 (key_dimension * kTileAttentionKeyHalf2Dim) + half2_index];
+                 (static_cast<std::size_t>(kv_head) * Half2Dim) +
+                 (key_dimension * KeyHalf2Dim) + half2_index];
           }
-          kv_tile[(key_row * kTileAttentionKeyRowStride) + half2_index] =
+          kv_tile[(key_row * KeyRowStride) + half2_index] =
               packed;
         }
       }
@@ -228,16 +273,16 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
 
 #pragma unroll 4
       for (std::uint32_t half2_index = 0;
-           half2_index < kTileAttentionKeyHalf2Dim; ++half2_index) {
+           half2_index < KeyHalf2Dim; ++half2_index) {
         const __half2 key_values[2] = {
-            kv_tile[(lane * kTileAttentionKeyRowStride) + half2_index],
-            kv_tile[((lane + 32) * kTileAttentionKeyRowStride) + half2_index]};
+            kv_tile[(lane * KeyRowStride) + half2_index],
+            kv_tile[((lane + 32) * KeyRowStride) + half2_index]};
 #pragma unroll
         for (std::uint32_t column = 0; column < columns_per_wave; ++column) {
           const std::uint32_t tiled_column = (wave * columns_per_wave) + column;
           const __half2 query_value =
               q_tile[tiled_column]
-                    [(key_dimension * kTileAttentionKeyHalf2Dim) + half2_index];
+                    [(key_dimension * KeyHalf2Dim) + half2_index];
           TileHalf2Dot(scores[column][0], key_values[0], query_value);
           TileHalf2Dot(scores[column][1], key_values[1], query_value);
         }
@@ -249,7 +294,7 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
     for (std::uint32_t column = 0; column < columns_per_wave; ++column) {
       const std::uint32_t tiled_column = (wave * columns_per_wave) + column;
       const std::uint32_t query_offset =
-          tiled_column / kTileAttentionHeadsPerBlock;
+          tiled_column / kHeadsPerBlock;
       const std::uint32_t local_query_position = query_start + query_offset;
       const std::uint32_t absolute_query_position =
           start_pos + local_query_position;
@@ -276,7 +321,7 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
       running_sum[column] = (running_sum[column] * prior_scale) +
                             weight_values[0] + weight_values[1];
 #pragma unroll
-      for (std::uint32_t slot = 0; slot < kTileAttentionHalf2Dim / 32; ++slot) {
+      for (std::uint32_t slot = 0; slot < Half2Dim / 32; ++slot) {
         output[column][slot].x *= prior_scale;
         output[column][slot].y *= prior_scale;
       }
@@ -286,13 +331,13 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
     __syncthreads();
 
     for (std::uint32_t value_group = 0; value_group < 2; ++value_group) {
-      for (std::uint32_t value_row = wave; value_row < kTileAttentionValueRows;
+      for (std::uint32_t value_row = wave; value_row < kValueRows;
            value_row += 8) {
         const std::uint32_t key_position =
-            key_start + (value_group * kTileAttentionValueRows) + value_row;
+            key_start + (value_group * kValueRows) + value_row;
 #pragma unroll
         for (std::uint32_t half2_index = lane;
-             half2_index < kTileAttentionHalf2Dim; half2_index += 32) {
+             half2_index < Half2Dim; half2_index += 32) {
           __half2 packed =
               __halves2half2(__float2half_rn(0.0F), __float2half_rn(0.0F));
           if (key_position < context_end) {
@@ -300,16 +345,16 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
                 reinterpret_cast<const __half2*>(v_cache_f16);
             packed = layer_value
                 [(static_cast<std::size_t>(key_position) * kv_half2_stride) +
-                 (static_cast<std::size_t>(kv_head) * kTileAttentionHalf2Dim) +
+                 (static_cast<std::size_t>(kv_head) * Half2Dim) +
                  half2_index];
           }
-          kv_tile[(value_row * kTileAttentionHalf2Dim) + half2_index] = packed;
+          kv_tile[(value_row * Half2Dim) + half2_index] = packed;
         }
       }
       __syncthreads();
 
 #pragma unroll
-      for (std::uint32_t value_row = 0; value_row < kTileAttentionValueRows;
+      for (std::uint32_t value_row = 0; value_row < kValueRows;
            value_row += 2) {
         __half2 weight_values[columns_per_wave];
 #pragma unroll
@@ -317,18 +362,18 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
           const std::uint32_t tiled_column = (wave * columns_per_wave) + column;
           weight_values[column] = __halves2half2(
               weights[tiled_column]
-                     [(value_group * kTileAttentionValueRows) + value_row],
+                     [(value_group * kValueRows) + value_row],
               weights[tiled_column]
-                     [(value_group * kTileAttentionValueRows) + value_row + 1]);
+                     [(value_group * kValueRows) + value_row + 1]);
         }
 #pragma unroll
-        for (std::uint32_t slot = 0; slot < kTileAttentionHalf2Dim / 32;
+        for (std::uint32_t slot = 0; slot < Half2Dim / 32;
              ++slot) {
           const std::uint32_t half2_index = lane + (slot * 32);
           const __half2 value0 =
-              kv_tile[(value_row * kTileAttentionHalf2Dim) + half2_index];
+              kv_tile[(value_row * Half2Dim) + half2_index];
           const __half2 value1 =
-              kv_tile[((value_row + 1) * kTileAttentionHalf2Dim) + half2_index];
+              kv_tile[((value_row + 1) * Half2Dim) + half2_index];
           const __half2 values_x =
               __halves2half2(__low2half(value0), __low2half(value1));
           const __half2 values_y =
@@ -350,9 +395,9 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
   for (std::uint32_t column = 0; column < columns_per_wave; ++column) {
     const std::uint32_t tiled_column = (wave * columns_per_wave) + column;
     const std::uint32_t query_offset =
-        tiled_column / kTileAttentionHeadsPerBlock;
+        tiled_column / kHeadsPerBlock;
     const std::uint32_t query_head =
-        first_query_head + (tiled_column % kTileAttentionHeadsPerBlock);
+        first_query_head + (tiled_column % kHeadsPerBlock);
     const std::uint32_t local_query_position = query_start + query_offset;
     const float denominator = TileWaveReduceSum(running_sum[column]);
     if (local_query_position >= batch_size) {
@@ -368,13 +413,13 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
     if (denominator == 0.0F) {
       if (lse_out != nullptr) {
 #pragma unroll
-        for (std::uint32_t slot = 0; slot < kTileAttentionHalf2Dim / 32;
+        for (std::uint32_t slot = 0; slot < Half2Dim / 32;
              ++slot) {
           const std::uint32_t dimension = 2 * (lane + (slot * 32));
           const std::size_t output_offset =
               (static_cast<std::size_t>(local_query_position) *
                attention_width) +
-              (static_cast<std::size_t>(query_head) * kTileAttentionHeadDim) +
+              (static_cast<std::size_t>(query_head) * HeadDim) +
               dimension;
           out_context[output_offset] = 0.0F;
           out_context[output_offset + 1] = 0.0F;
@@ -383,12 +428,12 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
       continue;
     }
 #pragma unroll
-    for (std::uint32_t slot = 0; slot < kTileAttentionHalf2Dim / 32; ++slot) {
+    for (std::uint32_t slot = 0; slot < Half2Dim / 32; ++slot) {
       const std::uint32_t half2_index = lane + (slot * 32);
       const std::uint32_t dimension = 2 * half2_index;
       const std::size_t output_offset =
           (static_cast<std::size_t>(local_query_position) * attention_width) +
-          (static_cast<std::size_t>(query_head) * kTileAttentionHeadDim) +
+          (static_cast<std::size_t>(query_head) * HeadDim) +
           dimension;
       const float2 result = output[column][slot];
       // When this is one half of a split the gate is applied once on the merged
@@ -427,8 +472,13 @@ bool LaunchBatchedAttentionTile(
   }
 
   constexpr std::size_t block_size = 256;
-  constexpr std::size_t kv_width =
-      kTileAttentionKvHeads * kTileAttentionHeadDim;
+  const std::size_t kv_width =
+      static_cast<std::size_t>(num_kv_heads) * head_dim;
+  const std::size_t attention_width =
+      static_cast<std::size_t>(num_heads) * head_dim;
+  const std::size_t kv_half2_stride = kv_width / 2;
+  const std::uint32_t gqa = num_heads / num_kv_heads;
+  const float attention_scale = 1.0F / std::sqrt(static_cast<float>(head_dim));
   const std::size_t layer_cache_offset =
       static_cast<std::size_t>(layer_idx) * max_context * kv_width;
   auto* layer_k = static_cast<__half*>(k_cache_f16) + layer_cache_offset;
@@ -447,21 +497,38 @@ bool LaunchBatchedAttentionTile(
         num_kv_heads, head_dim);
   }
   if (!skip_kv_write) {
-    PackTiledAttentionKvKernel<<<pack_grid, block_size, 0, stream>>>(
-        k, v, static_cast<__half*>(k_cache_f16),
-        static_cast<__half*>(v_cache_f16), k_cache, v_cache, layer_idx,
-        start_pos, batch_size, max_context);
+    if (head_dim == detail::kTiledAttentionHeadDim) {
+      PackTiledAttentionKvKernel<<<pack_grid, block_size, 0, stream>>>(
+          k, v, static_cast<__half*>(k_cache_f16),
+          static_cast<__half*>(v_cache_f16), k_cache, v_cache, layer_idx,
+          start_pos, batch_size, max_context);
+    } else {
+      PackTiledAttentionKvKernelRt<<<pack_grid, block_size, 0, stream>>>(
+          k, v, static_cast<__half*>(k_cache_f16),
+          static_cast<__half*>(v_cache_f16), k_cache, v_cache, layer_idx,
+          start_pos, batch_size, max_context,
+          static_cast<std::uint32_t>(kv_width), head_dim, num_kv_heads);
+    }
   }
 
   const dim3 attention_grid(
       static_cast<unsigned int>((batch_size + kTileAttentionQueryRows - 1) /
                                 kTileAttentionQueryRows),
-      kTileAttentionKvHeads *
-          (kTileAttentionGqa / kTileAttentionHeadsPerBlock));
+      num_kv_heads * (gqa / kTileAttentionHeadsPerBlock));
   const dim3 attention_block(32, 8);
-  QwenTiledAttentionKernel<<<attention_grid, attention_block, 0, stream>>>(
-      q, gate, layer_k, layer_v, out_context, start_pos, batch_size, lse_out,
-      key_begin);
+  if (head_dim == detail::kTiledAttentionHeadDim) {
+    QwenTiledAttentionKernel<256, 6><<<attention_grid, attention_block, 0,
+                                      stream>>>(
+        q, gate, layer_k, layer_v, out_context, start_pos, batch_size,
+        lse_out, key_begin, attention_width, kv_half2_stride,
+        attention_scale);
+  } else {
+    QwenTiledAttentionKernel<128, 4><<<attention_grid, attention_block, 0,
+                                      stream>>>(
+        q, gate, layer_k, layer_v, out_context, start_pos, batch_size,
+        lse_out, key_begin, attention_width, kv_half2_stride,
+        attention_scale);
+  }
   return true;
 }
 

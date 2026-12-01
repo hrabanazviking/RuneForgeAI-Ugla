@@ -174,15 +174,32 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
           // (t1-iq1: IQ1_S / IQ1_M take the same path for the same reason)
           // dequantize-to-BF16 path at every batch size (the BF16 GEMM
           // handles a single row as well).
-          LaunchDequantizeToBf16(w.type, w.data, arena_.d_weights_bf16, m * k,
-                                 arena_.stream);
+          // sr2-bf16-prefill-cache: reuse this tensor's BF16 expansion
+          // across every chunk (and later prompt) of the session instead
+          // of re-dequantizing it per chunk. The expansion is a pure
+          // function of the immutable quantized bytes, so the GEMM reads
+          // bit-identical data either way. First use dequantizes into the
+          // cache entry; a disabled or over-budget cache keeps the
+          // shared-scratch path below, unchanged.
+          hip_bfloat16* bf16_weights = arena_.d_weights_bf16;
+          bool cache_filled = false;
+          if ((m * k) % 256 == 0) {
+            if (hip_bfloat16* cached = arena_.Bf16WeightCacheAcquire(
+                    w.data, w.type, m * k, &cache_filled)) {
+              bf16_weights = cached;
+            }
+          }
+          if (!cache_filled) {
+            LaunchDequantizeToBf16(w.type, w.data, bf16_weights, m * k,
+                                   arena_.stream);
+          }
           if (arena_.hipblaslt_gemm != nullptr && m >= 1024 && k >= 1024 &&
-              arena_.hipblaslt_gemm->RunBf16(arena_.d_weights_bf16, bf16_input,
-                                             output, batch_size, m, k,
+              arena_.hipblaslt_gemm->RunBf16(bf16_weights, bf16_input, output,
+                                             batch_size, m, k,
                                              arena_.stream)) {
             // hipBLASLt executed successfully
           } else {
-            LaunchHipblasGEMMBF16(arena_.hipblas_handle, arena_.d_weights_bf16,
+            LaunchHipblasGEMMBF16(arena_.hipblas_handle, bf16_weights,
                                   bf16_input, output, batch_size, m, k,
                                   arena_.stream);
           }

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <gufo/ext/experimental/hip_utils.hpp>
@@ -792,6 +793,31 @@ QwenGpuArena::QwenGpuArena(const core::ModelConfig& config,
       policy_(policy) {
   try {
     HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+    // sr2-bf16-prefill-cache: bound the session BF16 weight-expansion
+    // cache (Bf16WeightCacheAcquire). Default budget: half the device
+    // memory free at arena creation, capped at 48 GiB -- a 4B-class model
+    // caches its whole expansion (~8 GiB); a 27B-class expansion (~54 GiB)
+    // is admitted only up to the bound and the rest keeps the scratch
+    // path. GUFO_BF16_CACHE_MB overrides the budget in MiB; 0 disables.
+    {
+      std::size_t free_bytes = 0;
+      std::size_t total_bytes = 0;
+      if (hipMemGetInfo(&free_bytes, &total_bytes) == hipSuccess) {
+        bf16_weight_cache_budget_bytes =
+            std::min<std::size_t>(free_bytes / 2, 48ULL << 30);
+      } else {
+        (void)hipGetLastError();
+        bf16_weight_cache_budget_bytes = 8ULL << 30;
+      }
+      if (const char* env = std::getenv("GUFO_BF16_CACHE_MB")) {
+        char* end = nullptr;
+        const unsigned long long mb = std::strtoull(env, &end, 10);
+        if (end != env) {
+          bf16_weight_cache_budget_bytes = static_cast<std::size_t>(mb) << 20;
+        }
+      }
+      bf16_weight_cache_disabled = bf16_weight_cache_budget_bytes == 0;
+    }
     HIPBLAS_CHECK(hipblasCreate(&hipblas_handle));
     HIPBLAS_CHECK(hipblasSetStream(hipblas_handle, stream));
     hipblaslt_gemm = std::make_unique<HipblasLtGemm>();
@@ -1001,6 +1027,41 @@ std::optional<std::size_t> QwenGpuArena::GetTargetLayerCaptureIndex(
       std::distance(target_layer_ids_.begin(), iterator));
 }
 
+hip_bfloat16* QwenGpuArena::Bf16WeightCacheAcquire(const void* source,
+                                                   core::GgmlType type,
+                                                   std::size_t elements,
+                                                   bool* filled) {
+  *filled = false;
+  if (bf16_weight_cache_disabled || source == nullptr || elements == 0) {
+    return nullptr;
+  }
+  const auto existing = bf16_weight_cache.find(source);
+  if (existing != bf16_weight_cache.end()) {
+    if (existing->second.type == type &&
+        existing->second.elements == elements) {
+      *filled = true;
+      return existing->second.data;
+    }
+    // Same pointer bound to a different shape: never alias an expansion.
+    return nullptr;
+  }
+  const std::size_t bytes = elements * sizeof(hip_bfloat16);
+  if (bytes > bf16_weight_cache_budget_bytes ||
+      bf16_weight_cache_bytes >
+          bf16_weight_cache_budget_bytes - bytes) {
+    return nullptr;
+  }
+  hip_bfloat16* buffer = nullptr;
+  if (hipMalloc(&buffer, bytes) != hipSuccess) {
+    (void)hipGetLastError();
+    return nullptr;
+  }
+  bf16_weight_cache.emplace(source,
+                            Bf16WeightCacheEntry{buffer, elements, type});
+  bf16_weight_cache_bytes += bytes;
+  return buffer;
+}
+
 QwenGpuArena::QwenGpuArena(QwenGpuArena&& other) noexcept
     : config_(other.config_),
       max_context_(other.max_context_),
@@ -1009,6 +1070,10 @@ QwenGpuArena::QwenGpuArena(QwenGpuArena&& other) noexcept
       target_layer_ids_(std::move(other.target_layer_ids_)) {
   d_hidden = other.d_hidden;
   d_normed = other.d_normed;
+  bf16_weight_cache = std::move(other.bf16_weight_cache);
+  bf16_weight_cache_bytes = other.bf16_weight_cache_bytes;
+  bf16_weight_cache_budget_bytes = other.bf16_weight_cache_budget_bytes;
+  bf16_weight_cache_disabled = other.bf16_weight_cache_disabled;
   d_q = other.d_q;
   d_k = other.d_k;
   d_v = other.d_v;
@@ -1060,6 +1125,7 @@ QwenGpuArena::QwenGpuArena(QwenGpuArena&& other) noexcept
 
   other.d_hidden = nullptr;
   other.d_normed = nullptr;
+  other.bf16_weight_cache_bytes = 0;
   other.d_q = nullptr;
   other.d_k = nullptr;
   other.d_v = nullptr;
@@ -1116,6 +1182,10 @@ QwenGpuArena& QwenGpuArena::operator=(QwenGpuArena&& other) noexcept {
     target_layer_ids_ = std::move(other.target_layer_ids_);
     d_hidden = other.d_hidden;
     d_normed = other.d_normed;
+    bf16_weight_cache = std::move(other.bf16_weight_cache);
+    bf16_weight_cache_bytes = other.bf16_weight_cache_bytes;
+    bf16_weight_cache_budget_bytes = other.bf16_weight_cache_budget_bytes;
+    bf16_weight_cache_disabled = other.bf16_weight_cache_disabled;
     d_q = other.d_q;
     d_k = other.d_k;
     d_v = other.d_v;
@@ -1167,6 +1237,7 @@ QwenGpuArena& QwenGpuArena::operator=(QwenGpuArena&& other) noexcept {
 
     other.d_hidden = nullptr;
     other.d_normed = nullptr;
+    other.bf16_weight_cache_bytes = 0;
     other.d_q = nullptr;
     other.d_k = nullptr;
     other.d_v = nullptr;
@@ -1323,6 +1394,12 @@ void QwenGpuArena::FreeAll() noexcept {
     LogCleanupError(hipFree(d_scratch_q8_act));
   if (d_split_k_attention != nullptr)
     LogCleanupError(hipFree(d_split_k_attention));
+  for (auto& [source, entry] : bf16_weight_cache) {
+    if (entry.data != nullptr)
+      LogCleanupError(hipFree(entry.data));
+  }
+  bf16_weight_cache.clear();
+  bf16_weight_cache_bytes = 0;
   if (d_weights_bf16 != nullptr)
     LogCleanupError(hipFree(d_weights_bf16));
   if (d_ssm_replay_qkv_ != nullptr)

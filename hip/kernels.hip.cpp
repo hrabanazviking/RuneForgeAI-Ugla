@@ -677,10 +677,43 @@ __device__ inline void AttendKeys(const AttentionArgs& a, const float* q_lane,
                       slot * stride + kvh * D + lane * P;
       const auto* v = reinterpret_cast<const __half*>(a.v_cache) +
                       slot * stride + kvh * D + lane * P;
+      // F16-056: wide-load this lane's KV slice (the single-pass scan
+      // was the last scalar loader in the decode attention family).
+      // The lane's P values are contiguous and every offset above is
+      // a multiple of P, so the slice is 16-byte aligned when P % 8
+      // == 0 and 4-byte aligned otherwise (P is always even: D is a
+      // multiple of 64). Loads only move the same values into the
+      // same kf/vf slots in ascending order; the dot and accumulator
+      // loops below are untouched, so results are byte-identical.
+      if constexpr (P % 8 == 0) {
 #pragma unroll
-      for (int i = 0; i < P; ++i) {
-        kf[i] = __half2float(k[i]);
-        vf[i] = __half2float(v[i]);
+        for (int i = 0; i < P / 8; ++i) {
+          const uint4 kraw = reinterpret_cast<const uint4*>(k)[i];
+          const uint4 vraw = reinterpret_cast<const uint4*>(v)[i];
+          const auto* k2 = reinterpret_cast<const __half2*>(&kraw);
+          const auto* v2 = reinterpret_cast<const __half2*>(&vraw);
+#pragma unroll
+          for (int j = 0; j < 4; ++j) {
+            const float2 fk = __half22float2(k2[j]);
+            const float2 fv = __half22float2(v2[j]);
+            kf[8 * i + 2 * j] = fk.x;
+            kf[8 * i + 2 * j + 1] = fk.y;
+            vf[8 * i + 2 * j] = fv.x;
+            vf[8 * i + 2 * j + 1] = fv.y;
+          }
+        }
+      } else {
+#pragma unroll
+        for (int i = 0; i < P / 2; ++i) {
+          const float2 fk =
+              __half22float2(reinterpret_cast<const __half2*>(k)[i]);
+          const float2 fv =
+              __half22float2(reinterpret_cast<const __half2*>(v)[i]);
+          kf[2 * i] = fk.x;
+          kf[2 * i + 1] = fk.y;
+          vf[2 * i] = fv.x;
+          vf[2 * i + 1] = fv.y;
+        }
       }
     }
     float dot = 0.0F;
@@ -1449,10 +1482,19 @@ __global__ void __launch_bounds__(kThreads* WPH)
       DequantQ8Lane<D>(a.v_cache_q8, static_cast<std::uint32_t>(slot),
                        a.kv_heads, blockIdx.y, lane, vf);
     } else {
+      // F16-056: wide-load the own key/value slice in __half2 pairs
+      // (kk/vk offsets are multiples of P, always even); same values
+      // in the same slots in ascending order, arithmetic untouched.
 #pragma unroll
-      for (int i = 0; i < P; ++i) {
-        kf[i] = __half2float(kk[i]);
-        vf[i] = __half2float(vk[i]);
+      for (int i = 0; i < P / 2; ++i) {
+        const float2 fk =
+            __half22float2(reinterpret_cast<const __half2*>(kk)[i]);
+        const float2 fv =
+            __half22float2(reinterpret_cast<const __half2*>(vk)[i]);
+        kf[2 * i] = fk.x;
+        kf[2 * i + 1] = fk.y;
+        vf[2 * i] = fv.x;
+        vf[2 * i + 1] = fv.y;
       }
     }
     float dot = 0.0F;

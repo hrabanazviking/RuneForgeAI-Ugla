@@ -257,9 +257,78 @@ __global__ void __launch_bounds__(kWave* kWavesPerBlock)
   }
 }
 
+
+/// Short-K specialization (F16-048): when k <= 256 a whole output row is
+/// one 256-value unit, so the generic kernel puts one block on the row and
+/// leaves seven of its eight waves idle (units == 1) -- the ple_proj shape
+/// (2560x256) ran at 19.1% of the read roofline for exactly this reason
+/// (GEMV_MAP.md, F16-047). Here each wave takes a whole row: a lane still
+/// owns the same 8 values (one 128-bit load), contracts them in the same
+/// order, and reduces over the same fixed xor tree; the generic kernel's
+/// slices 1..7 contribute exact zeros at k <= 256, so dropping them keeps
+/// every row's arithmetic bit-identical. Eight rows per block, no shared
+/// memory, no cross-wave reduction.
+template<int kRows>
+__global__ void __launch_bounds__(kWave* kWavesPerBlock)
+    HalfGemvShortKKernel(const __half* __restrict__ w,
+                         const float* __restrict__ x, float* __restrict__ y,
+                         std::uint32_t m, std::uint32_t k) {
+  const int lane = threadIdx.x % kWave;
+  const int wave = threadIdx.x / kWave;
+  const std::uint32_t row = blockIdx.x * kWavesPerBlock + wave;
+  if (row >= m) {
+    return;
+  }
+  const __half* wrow = w + static_cast<std::size_t>(row) * k;
+  const std::uint32_t at = static_cast<std::uint32_t>(lane) * 8;
+  float wv[8] = {0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+  if (at < k) {
+    const uint4 packed = *reinterpret_cast<const uint4*>(wrow + at);
+    const std::uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const __half2 pair = __builtin_bit_cast(__half2, words[i]);
+      wv[2 * i] = __low2float(pair);
+      wv[2 * i + 1] = __high2float(pair);
+    }
+  }
+  float acc[kRows];
+#pragma unroll
+  for (int r = 0; r < kRows; ++r) {
+    acc[r] = 0.0F;
+    if (at < k) {
+      const float* xr = x + static_cast<std::size_t>(r) * k + at;
+      const float4 x0 = *reinterpret_cast<const float4*>(xr);
+      const float4 x1 = *reinterpret_cast<const float4*>(xr + 4);
+      const float xv[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        acc[r] = __builtin_fmaf(wv[i], xv[i], acc[r]);
+      }
+    }
+#pragma unroll
+    for (int offset = kWave / 2; offset > 0; offset >>= 1) {
+      acc[r] += __shfl_xor(acc[r], offset, kWave);
+    }
+  }
+  if (lane == 0) {
+#pragma unroll
+    for (int r = 0; r < kRows; ++r) {
+      y[static_cast<std::size_t>(r) * m + row] = acc[r];
+    }
+  }
+}
+
 template<int kRows>
 void LaunchHalf(const void* w, const float* x, float* y, std::uint32_t m,
                 std::uint32_t k, hipStream_t stream) {
+  if (k <= 256) {
+    HalfGemvShortKKernel<kRows>
+        <<<(m + kWavesPerBlock - 1) / kWavesPerBlock,
+           kWave * kWavesPerBlock, 0, stream>>>(
+            static_cast<const __half*>(w), x, y, m, k);
+    return;
+  }
   HalfGemvKernel<kRows><<<m, kWave * kWavesPerBlock, 0, stream>>>(
       static_cast<const __half*>(w), x, y, m, k);
 }

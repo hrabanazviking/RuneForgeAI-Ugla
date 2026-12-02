@@ -248,6 +248,9 @@ _gemma4_test(target "hip;gpu;gfx1151;quality;external-model;slow" MODEL
 _gemma4_test(continuation "hip;gpu;gfx1151;cache;external-model" MODEL
   SOURCES tests/continuation_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
+_gemma4_test(ple_continuation "hip;gpu;gfx1151;cache;external-model" MODEL
+  SOURCES tests/ple_continuation_test.cpp
+  LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 _gemma4_test(vision_encoder "hip;gpu;gfx1151;vision;external-model" MODEL
   SOURCES tests/vision_encoder_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4_reference gufo_gemma4 gufo_ext_hip)

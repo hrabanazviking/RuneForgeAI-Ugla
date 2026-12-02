@@ -194,6 +194,14 @@ void RegisterBenchOptions(ArgParser& parser, BenchOptions& opt,
                  "generation exceeds the native 262144",
                  "Model", &opt.enable_yarn);
 
+  parser.AddFlag(
+      "", "--depth-curve",
+      "Depth-stated baseline protocol (F16-004): pre-fill to depths "
+      "0,512,2048,8192,24576 before timing decode; tg-only unless -p is "
+      "also given. Overrides -d. See "
+      "docs/internal/depth-stated-baseline-protocol.md",
+      "Workload", &opt.depth_curve);
+
   parser.AddFlag("-v", "--verbose",
                  "Print detailed timing, latency breakdown, and tok/s metrics",
                  "General", &opt.verbose);
@@ -245,6 +253,14 @@ std::optional<BenchOptions> ParseBenchOptions(std::span<const char* const> args,
     opt.n_gens.clear();
   } else if (!explicit_p && explicit_n) {
     opt.n_prompts.clear();
+  }
+
+  if (opt.depth_curve) {
+    // F16-004 protocol depths; --depth-curve overrides -d.
+    opt.n_depths = {0, 512, 2048, 8192, 24576};
+    if (!explicit_p) {
+      opt.n_prompts.clear();
+    }
   }
 
   if (opt.repetitions == 0 || (opt.n_prompts.empty() && opt.n_gens.empty() &&
@@ -324,6 +340,22 @@ int RunBench(std::span<const char* const> args) {
   }
 
   auto& opt = *opt_res;
+  if (opt.depth_curve) {
+    std::cout << "[Depth Curve] protocol: "
+                 "docs/internal/depth-stated-baseline-protocol.md (F16-004)\n"
+              << "[Depth Curve] depths pre-filled before decode timing: "
+                 "0, 512, 2048, 8192, 24576\n"
+              << "[Depth Curve] prompt construction: raw synthetic token "
+                 "ids (bench token pattern), not chat-templated\n"
+              << "[Depth Curve] generation length: ";
+    for (std::size_t i = 0; i < opt.n_gens.size(); ++i) {
+      if (i > 0) std::cout << ", ";
+      std::cout << opt.n_gens[i];
+    }
+    std::cout << " token(s) per tg row\n"
+              << "[Depth Curve] state: warm (post-warmup; model load and "
+                 "depth pre-fill excluded from tg timing)\n";
+  }
   if (opt.model_path.empty()) {
     std::cerr << "Error: --model <PATH> is required\n";
     return 2;

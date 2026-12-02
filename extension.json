@@ -98,6 +98,7 @@
     "gemma4_projection_ops_test":     {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_target_test":             {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_continuation_test":       {"requires": ["hip", "testing"], "role": "test"},
+    "gemma4_ple_continuation_test":   {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_vision_encoder_test":     {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_vision_session_test":     {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_kv13_movekey_test":       {"requires": ["hip", "testing"], "role": "test"},

@@ -189,6 +189,9 @@ endfunction()
 
 _gemma4_test(config "cpu"
   SOURCES tests/config_test.cpp LINK_LIBRARIES gufo_gemma4)
+_gemma4_test(layer_scalar "cpu"
+  SOURCES tests/layer_scalar_test.cpp
+  LINK_LIBRARIES gufo_gemma4_reference gufo_gemma4)
 _gemma4_test(kv_cache_format "cpu"
   SOURCES tests/kv_cache_format_test.cpp LINK_LIBRARIES gufo_gemma4)
 _gemma4_test(cycle_trace "cpu;speculative"

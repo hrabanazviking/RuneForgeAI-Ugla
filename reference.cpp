@@ -1,5 +1,7 @@
 #include "reference.hpp"
 
+#include "layer_scalar.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -388,8 +390,14 @@ void Reference::Forward(std::span<const TokenId> tokens,
     for (std::size_t r = 0; r < n; ++r) {
       RmsNorm(&f[r * d], Vec(w.post_ffn_norm), d, eps, &f[r * d]);
       for (std::size_t i = 0; i < d; ++i) {
-        x[r * d + i] = (x[r * d + i] + f[r * d + i]) * w.output_scale;
+        x[r * d + i] += f[r * d + i];
       }
+      // F16-022: the PLE residual add slots in here, after the FFN
+      // residual add and before the layer output scale (PLE_SPEC.md
+      // sections 5-6).
+      // The block's last operation: the layer output scale multiplies
+      // the whole block output (PLE_SPEC.md section 6).
+      ApplyLayerOutputScale(&x[r * d], d, w.output_scale);
     }
     if (trace_) {
       std::copy(x.begin(), x.end(),

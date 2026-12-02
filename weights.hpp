@@ -48,7 +48,9 @@ struct LayerWeights {
   TensorRef ffn_up;          ///< [hidden -> ffn]
   TensorRef ffn_down;        ///< [ffn -> hidden]
   TensorRef post_ffn_norm;   ///< [hidden]
-  float output_scale{1.0F};  ///< layer_output_scale, applied to the residual.
+  float output_scale{1.0F};  ///< layer_output_scale: multiplies the whole
+  /// block output after all its residual adds, as its last operation
+  /// (PLE_SPEC.md section 6; see layer_scalar.hpp).
   bool has_output_scale{false};  ///< The layer_output_scale tensor was bound.
 
   // Per-layer embedding (PLE) tensors of this block, bound when the target

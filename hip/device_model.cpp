@@ -232,6 +232,10 @@ struct Uploader {
     d.ffn_down = Copy(l.ffn_down);
     d.post_ffn_norm = Copy(l.post_ffn_norm);
     d.output_scale = l.output_scale;
+    // PLE tensors of this block (F16-023); empty copies stay empty.
+    d.ple_inp_gate = Copy(l.ple_inp_gate);
+    d.ple_proj = Copy(l.ple_proj);
+    d.ple_post_norm = Copy(l.ple_post_norm);
     d.router = Copy(l.router);
     d.router_scale = Copy(l.router_scale);
     d.pre_ffn_norm_2 = Copy(l.pre_ffn_norm_2);
@@ -251,11 +255,14 @@ struct Uploader {
     Half(d.ffn_gate, l.ffn_gate.name);
     Half(d.ffn_up, l.ffn_up.name);
     Half(d.ffn_down, l.ffn_down.name);
+    Half(d.ple_inp_gate, l.ple_inp_gate.name);
+    Half(d.ple_proj, l.ple_proj.name);
     Half(d.gate_up_exps, l.gate_up_exps.name);
     Half(d.down_exps, l.down_exps.name);
     for (const DeviceTensor* t :
          {&d.attn_qkv, &d.attn_q, &d.attn_k, &d.attn_v, &d.attn_output,
-          &d.ffn_gate_up, &d.ffn_gate, &d.ffn_up, &d.ffn_down}) {
+          &d.ffn_gate_up, &d.ffn_gate, &d.ffn_up, &d.ffn_down,
+          &d.ple_inp_gate, &d.ple_proj}) {
       if (t->type == core::GgmlType::kF16 && t->experts == 1) {
         max_half_cols = std::max<std::size_t>(max_half_cols, t->cols);
       }
@@ -326,6 +333,19 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
   m->token_embd_ = up.Copy(weights.token_embd);
   m->output_ = weights.TiedOutput() ? m->token_embd_ : up.Copy(weights.output);
   m->output_norm_ = up.Copy(weights.output_norm);
+  if (weights.config.HasPerLayerEmbeddings()) {
+    // PLE globals (F16-023): the token table is placed device-resident
+    // exactly as encoded (the gather reads one row per token from it);
+    // the projection and its norm weight join the ordinary upload.
+    m->per_layer_token_embd_ = up.Copy(weights.per_layer_token_embd);
+    m->per_layer_model_proj_ = up.Copy(weights.per_layer_model_proj);
+    m->per_layer_proj_norm_ = up.Copy(weights.per_layer_proj_norm);
+    m->ple_table_bytes_ = weights.per_layer_token_embd.SizeBytes();
+    up.Half(m->per_layer_model_proj_, weights.per_layer_model_proj.name);
+    if (!up.ok) {
+      return nullptr;
+    }
+  }
   m->rope_factors_ = up.Floats(weights.rope_factors.values, "rope factors");
   {
     // A pair whose angle stays below 1e-12 rad at 2^24 positions rounds to
@@ -377,7 +397,8 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     for (const DeviceLayer& l : m->layers_) {
       for (const DeviceTensor* t :
            {&l.attn_qkv, &l.attn_q, &l.attn_k, &l.attn_v, &l.attn_output,
-            &l.ffn_gate_up, &l.ffn_gate, &l.ffn_up, &l.ffn_down}) {
+            &l.ffn_gate_up, &l.ffn_gate, &l.ffn_up, &l.ffn_down,
+            &l.ple_inp_gate, &l.ple_proj}) {
         if (!t->empty()) {
           all = all && HalfPrefillFormat(t->type);
           widest = std::max<std::size_t>(widest, t->cols);

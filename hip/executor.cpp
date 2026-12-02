@@ -20,6 +20,10 @@
 #include "hip/half_gemm.hpp"
 #include "hip/kernels.hpp"
 #include "hip/moe.hpp"
+#include "hip/ple_gather.hpp"
+#include "hip/ple_inject.hpp"
+#include "hip/ple_proj.hpp"
+#include "ple_proj.hpp"
 #include "hip/wmma_gemv.hpp"
 #include "mtp_sampling.hpp"
 
@@ -42,6 +46,7 @@ struct Layout {
   std::size_t draft_tokens, draft_embed, draft_concat, draft_x, draft_h,
       draft_q, draft_attn, draft_o, draft_gate, draft_up, draft_act,
       draft_logits, draft_next, draft_candidates, draft_candidate_scratch;
+  std::size_t ple_raw, ple_in, ple_scratch;
   std::size_t total;
 };
 
@@ -172,6 +177,12 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
     l.draft_candidates = take(n * candidate_ids * sizeof(std::uint32_t));
     l.draft_candidate_scratch = take(n * candidate_ids * sizeof(std::uint32_t));
   }
+  if (c.HasPerLayerEmbeddings()) {
+    const std::size_t ple_total = c.PerLayerInputTotal();
+    l.ple_raw = take(std::size_t{rows} * ple_total * f);
+    l.ple_in = take(std::size_t{rows} * ple_total * f);
+    l.ple_scratch = take(std::size_t{rows} * ple_total * f);
+  }
   l.total = at;
   return l;
 }
@@ -275,6 +286,29 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
       }
     }
   }
+  if (const Config& c = model.config(); c.HasPerLayerEmbeddings()) {
+    // F16-023 places the F16 rung: the device gather and the device
+    // projection op both read binary16 PLE weights. A quantized PLE
+    // tensor here would be silently misread, so refuse it by name
+    // (the quantized rungs' device PLE rides with F16-029).
+    if (model.per_layer_token_embd().empty() ||
+        model.per_layer_model_proj().empty() ||
+        model.per_layer_proj_norm().empty() ||
+        model.per_layer_token_embd().type != core::GgmlType::kF16 ||
+        model.per_layer_model_proj().type != core::GgmlType::kF16) {
+      throw std::invalid_argument(
+          "gemma4 PLE device path needs the F16 per-layer table and "
+          "projection resident (F16-023)");
+    }
+    for (const DeviceLayer& layer : model.layers()) {
+      if (layer.ple_inp_gate.empty() || layer.ple_proj.empty() ||
+          layer.ple_post_norm.empty()) {
+        throw std::invalid_argument(
+            "gemma4 PLE device path: a layer is missing its PLE tensors "
+            "(F16-023)");
+      }
+    }
+  }
   if (const Config& c = model.config();
       c.HasExperts() &&
       (c.hidden_size % 128 != 0 || c.hidden_size > kMaxRouterHidden ||
@@ -309,6 +343,11 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
   gate_ = reinterpret_cast<float*>(base + l.gate);
   up_ = reinterpret_cast<float*>(base + l.up);
   act_ = reinterpret_cast<float*>(base + l.act);
+  if (model.config().HasPerLayerEmbeddings()) {
+    ple_raw_ = reinterpret_cast<float*>(base + l.ple_raw);
+    ple_in_ = reinterpret_cast<float*>(base + l.ple_in);
+    ple_scratch_ = reinterpret_cast<float*>(base + l.ple_scratch);
+  }
   hsel_ = reinterpret_cast<float*>(base + l.hsel);
   logits_ = reinterpret_cast<float*>(base + l.logits);
   partials_ = reinterpret_cast<float*>(base + l.partials);
@@ -847,6 +886,41 @@ void Executor::Forward(std::span<const Segment> segments,
       reinterpret_cast<const std::uint32_t*>(tokens_), x_, n, d, stream_);
   ScaleRmsNorm(x_, std::sqrt(static_cast<float>(d)), layers[0].attn_norm.f32(),
                h_, n, d, eps, stream_);
+  // PLE steps 0+1 (F16-023, PLE_SPEC.md sections 3.2 and 4): gather this
+  // call's token rows from the device-resident table and build ple_in
+  // once per forward, before the block loop, from x0 (the scaled main
+  // embedding, still untouched in x_). Recomputed from the token ids
+  // on every call; never enters the KV cache (spec section 8). The
+  // device projection op serves at most kMaxHalfGemvRows rows per
+  // call, so wider forwards chunk it -- a row's ple_in is
+  // batch-invariant, so chunking cannot change a row's result.
+  const bool has_ple = c.HasPerLayerEmbeddings();
+  if (has_ple) {
+    if (!rocm::PleGatherPerLayerEmbeddings(
+            model_.per_layer_token_embd().data,
+            model_.per_layer_token_embd().type, tokens_, n,
+            c.PerLayerInputTotal(), ple_raw_, stream_)) {
+      throw std::runtime_error(
+          "gemma4 PLE gather: unsupported per-layer table format");
+    }
+    PleProjDims ple_dims;
+    ple_dims.hidden = c.hidden_size;
+    ple_dims.ple_dim = c.per_layer_input_dim;
+    ple_dims.layers = c.num_layers;
+    const std::size_t ple_total = c.PerLayerInputTotal();
+    for (std::uint32_t begin = 0; begin < n; begin += kMaxHalfGemvRows) {
+      const std::uint32_t chunk =
+          std::min<std::uint32_t>(kMaxHalfGemvRows, n - begin);
+      const std::size_t off = std::size_t{begin} * ple_total;
+      if (!rocm::PleProjectPerLayerInputs(
+              ple_dims, x_ + std::size_t{begin} * d,
+              model_.per_layer_model_proj().data,
+              model_.per_layer_proj_norm().f32(), ple_raw_ + off, eps, chunk,
+              ple_scratch_ + off, ple_in_ + off, stream_)) {
+        throw std::runtime_error("gemma4 PLE projection rejected its shape");
+      }
+    }
+  }
   // Image rows take their embeddings unscaled; each image's rows see all of
   // its keys in sliding layers.
   const std::uint32_t* key_ends = nullptr;
@@ -924,6 +998,18 @@ void Executor::Forward(std::span<const Segment> segments,
                      : half_ready              ? x_half_
                      : prefill && !qkv_fp32(L) ? q8_
                                                : Quantize(h_, n, d);
+    // Shared-KV tail (F16-023, the HIP counterpart of the reference
+    // loop's F16-022 fix): a block with no K/V projections of its own
+    // projects only Q and attends the KV cache of the last non-shared
+    // block of the same layer type (PLE_SPEC.md section 7; llama.cpp
+    // gemma4.cpp:16-18: kv_source = first_shared - (is_swa ? 2 : 1)).
+    const bool shared_kv = L.attn_k.empty() && c.shared_kv_layers > 0 &&
+                           l >= c.num_layers - c.shared_kv_layers;
+    std::uint32_t kv_source = l;
+    if (shared_kv) {
+      const std::uint32_t first_shared = c.num_layers - c.shared_kv_layers;
+      kv_source = first_shared - (sliding ? 2U : 1U);
+    }
     // A fused projection leaves [q | k | v] or [q | k] rows in k_; QkvPost
     // reads them strided and writes packed queries to q_. At WMMA decode
     // widths [q | k] stays split (64 and 32 blocks fit one wave of blocks
@@ -956,11 +1042,15 @@ void Executor::Forward(std::span<const Segment> segments,
     } else {
       Project(L.attn_q, h_, hq, n, q_, h_packed);
       const bool q_packed = h_packed || WmmaProjection(L.attn_q, n);
-      Project(L.attn_k, h_, hq, n, k_, q_packed);
-      if (!L.attn_v.empty()) {
-        Project(L.attn_v, h_, hq, n, v_,
-                q_packed || WmmaProjection(L.attn_k, n));
-        v_source = v_;
+      // A shared-KV block stops here: no K/V projections of its own
+      // (its attention reads the source block's cache, below).
+      if (!shared_kv) {
+        Project(L.attn_k, h_, hq, n, k_, q_packed);
+        if (!L.attn_v.empty()) {
+          Project(L.attn_v, h_, hq, n, v_,
+                  q_packed || WmmaProjection(L.attn_k, n));
+          v_source = v_;
+        }
       }
     }
     const std::size_t q_row = qkv_stride != 0 ? qkv_stride : c.QDim(l);
@@ -973,6 +1063,57 @@ void Executor::Forward(std::span<const Segment> segments,
                                       ? WmmaPackOut{}
                                       : PackFor(L.attn_output, n);
     std::uint32_t row0 = 0;
+    if (shared_kv) {
+      // Query-only post-processing in place on q_ (the draft path's
+      // QueryPost), then attention over the source layer's cache. The
+      // source block ran earlier in this same forward, so its cache
+      // already holds the current positions' keys.
+      for (const Segment& seg : segments) {
+        KvCache& cache = *seg.cache;
+        float* q_seg = q_ + std::size_t{row0} * c.QDim(l);
+        const bool derived = DerivedKeys(kv_source);
+        QueryPost(q_seg, L.attn_q_norm.f32(),
+                  std::pow(c.RopeTheta(l), -2.0F / static_cast<float>(dim)),
+                  sliding ? nullptr : model_.rope_factors(), seg.rows,
+                  c.num_heads, dim, seg.first_position, false, eps,
+                  derived ? layers[kv_source].attn_k_norm.f32() : nullptr,
+                  derived ? model_.global_rope_pairs() : 0, stream_);
+        AttentionArgs att{};
+        att.q = q_seg;
+        att.k_cache = cache.k[kv_source];
+        att.v_cache = cache.v[kv_source];
+        att.out = half_only({&L.attn_output})
+                      ? nullptr
+                      : attn_ + std::size_t{row0} * c.QDim(l);
+        att.partials = partials_;
+        att.rows = seg.rows;
+        att.heads = c.num_heads;
+        att.kv_heads = c.kv_heads[kv_source];
+        att.head_dim = dim;
+        att.first_position = seg.first_position;
+        att.shared_position = false;
+        att.key_limit = std::numeric_limits<std::uint32_t>::max();
+        att.window = sliding ? c.sliding_window : 0;
+        att.ring = sliding ? cache.ring : 0;
+        att.key_ends = sliding ? key_ends : nullptr;
+        att.out_half =
+            half ? static_cast<__half*>(x_half_) + std::size_t{row0} * c.QDim(l)
+                 : nullptr;
+        att.k_cache_q8 = cache.format == KvCacheFormat::kQ8_0
+                             ? reinterpret_cast<std::uint8_t*>(cache.k[kv_source])
+                             : nullptr;
+        att.v_cache_q8 = cache.format == KvCacheFormat::kQ8_0
+                             ? reinterpret_cast<std::uint8_t*>(cache.v[kv_source])
+                             : nullptr;
+        att.siblings = seg.siblings;
+        att.spare_key = seg.first_position + seg.rows - seg.siblings;
+        att.pack = attn_pack;
+        att.pack_row0 = row0;
+        DeriveKeys(att, kv_source);
+        Attention(att, stream_);
+        row0 += seg.rows;
+      }
+    } else {
     for (const Segment& seg : segments) {
       KvCache& cache = *seg.cache;
       QkvPostArgs post{};
@@ -1073,6 +1214,7 @@ void Executor::Forward(std::span<const Segment> segments,
       DeriveKeys(att, l);
       Attention(att, stream_);
       row0 += seg.rows;
+    }
     }
 
     Project(L.attn_output, attn_,
@@ -1183,6 +1325,12 @@ void Executor::Forward(std::span<const Segment> segments,
     // The output-normed rows of the last layer feed the vocabulary head and
     // the drafter in FP32.
     if (moe) {
+      if (has_ple) {
+        throw std::invalid_argument(
+            "gemma4 PLE injection with routed experts is not implemented "
+            "(F16-023 splits the dense finish; no admitted model pairs "
+            "PLE with experts)");
+      }
       if (concurrent) {
         HIP_CHECK(hipStreamWaitEvent(stream_, expert_join_, 0));
       } else {
@@ -1212,11 +1360,44 @@ void Executor::Forward(std::span<const Segment> segments,
       // Binary16 prefill: the norm also writes the next layer's binary16
       // input (and only that when every consumer reads binary16).
       const bool next_half = half && !last;
-      PostFeedForwardNorm(
-          o_, L.post_ffn_norm.f32(), L.output_scale, x_, next,
-          next_half && qkv_half_only(layers[l + 1]) ? nullptr : h_, n, d, eps,
-          stream_, prefill && !last && !qkv_fp32(layers[l + 1]) ? q8_ : nullptr,
-          next_half ? x_half_ : nullptr, next_pack);
+      if (has_ple) {
+        // Finish-kernel fusion, split at the injection point (F16-023,
+        // PLE_SPEC.md section 5): the fused finish applies the layer
+        // output scale itself, so a PLE layer first takes the post-FFN
+        // norm + residual with scale 1 and no next norm, runs the
+        // branch (inp_gate projection of the post-FFN-residual state,
+        // PleGateActivate against this block's ple_in slice, proj),
+        // and then takes the fused finish over the branch output with
+        // ple_post_norm, the real scale and the next norm -- the
+        // branch's RMSNorm + residual add inside the finish kernel,
+        // before its * scale, exactly where F16-019 section 4 named
+        // the insertion point. gate_ is dead FFN scratch here (the
+        // down projection has consumed it); o_ is reused for the
+        // branch output once the first finish consumed the down rows.
+        PostFeedForwardNorm(o_, L.post_ffn_norm.f32(), 1.0F, x_, nullptr,
+                            nullptr, n, d, eps, stream_);
+        Project(L.ple_inp_gate, x_, Quantize(x_, n, d), n, gate_);
+        if (!rocm::PleGateActivate(gate_, ple_in_, l, c.num_layers,
+                                    c.per_layer_input_dim, n, gate_,
+                                    stream_)) {
+          throw std::runtime_error("gemma4 PLE gate-activate rejected");
+        }
+        Project(L.ple_proj, gate_, Quantize(gate_, n, c.per_layer_input_dim),
+                n, o_);
+        PostFeedForwardNorm(
+            o_, L.ple_post_norm.f32(), L.output_scale, x_, next,
+            next_half && qkv_half_only(layers[l + 1]) ? nullptr : h_, n, d,
+            eps, stream_,
+            prefill && !last && !qkv_fp32(layers[l + 1]) ? q8_ : nullptr,
+            next_half ? x_half_ : nullptr, next_pack);
+      } else {
+        PostFeedForwardNorm(
+            o_, L.post_ffn_norm.f32(), L.output_scale, x_, next,
+            next_half && qkv_half_only(layers[l + 1]) ? nullptr : h_, n, d,
+            eps, stream_,
+            prefill && !last && !qkv_fp32(layers[l + 1]) ? q8_ : nullptr,
+            next_half ? x_half_ : nullptr, next_pack);
+      }
       half_ready = next_half;
       next_h_packed = next_pack.hi != nullptr;
     }

@@ -49,6 +49,9 @@ struct DeviceLayer {
   // Routed experts (see LayerWeights); empty on dense models.
   DeviceTensor router, router_scale, pre_ffn_norm_2, post_ffn_norm_1,
       post_ffn_norm_2, gate_up_exps, down_exps, down_exps_scale;
+  // Per-layer embedding (PLE) tensors of this block (F16-023); empty on
+  // plain targets and drafts.
+  DeviceTensor ple_inp_gate, ple_proj, ple_post_norm;
 };
 
 struct DeviceDraft {
@@ -100,6 +103,24 @@ public:
   [[nodiscard]] const std::vector<DeviceLayer>& layers() const noexcept {
     return layers_;
   }
+  /// Global PLE tensors (F16-023), device-resident; empty without PLE.
+  /// The token table stays in its GGUF encoding on the device: the
+  /// gather (hip/ple_gather.hpp) reads one row per token from it.
+  [[nodiscard]] const DeviceTensor& per_layer_token_embd() const noexcept {
+    return per_layer_token_embd_;
+  }
+  [[nodiscard]] const DeviceTensor& per_layer_model_proj() const noexcept {
+    return per_layer_model_proj_;
+  }
+  [[nodiscard]] const DeviceTensor& per_layer_proj_norm() const noexcept {
+    return per_layer_proj_norm_;
+  }
+  /// Encoded bytes of the resident PLE token table (0 without PLE):
+  /// vocab x ple_total x row size (5,637,144,576 B at the E4B F16
+  /// geometry). This is the placement cost F16-023 files.
+  [[nodiscard]] std::size_t ple_table_bytes() const noexcept {
+    return ple_table_bytes_;
+  }
   [[nodiscard]] bool has_draft() const noexcept { return has_draft_; }
   [[nodiscard]] const DeviceDraft& draft() const noexcept { return draft_; }
   /// The token of each drafter head row when Upload stored the rows in the
@@ -136,6 +157,9 @@ private:
   Config config_;
   std::uint32_t vocab_{0};
   DeviceTensor token_embd_, output_, output_norm_;
+  DeviceTensor per_layer_token_embd_, per_layer_model_proj_,
+      per_layer_proj_norm_;
+  std::size_t ple_table_bytes_{0};
   float* rope_factors_{nullptr};
   std::uint32_t global_rope_pairs_{0};
   std::vector<DeviceLayer> layers_;

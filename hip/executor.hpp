@@ -331,6 +331,12 @@ private:
   float* gate_{nullptr};
   float* up_{nullptr};
   float* act_{nullptr};  ///< GeGLU rows of a fused gate/up projection
+  // PLE scratch (F16-023; present on per-layer-embedding models only):
+  // the gathered table rows, the built per-layer inputs and the
+  // projection scratch of hip/ple_proj.hpp, each [max_rows][ple_total].
+  float* ple_raw_{nullptr};
+  float* ple_in_{nullptr};
+  float* ple_scratch_{nullptr};
   float* hsel_{nullptr};
   float* logits_{nullptr};
   float* partials_{nullptr};

@@ -1659,10 +1659,12 @@ __global__ void NarrowKernel(const float* x, __half* out, std::size_t count) {
   }
 }
 
-template<int D>
-void LaunchAttention(const AttentionArgs& a, hipStream_t stream) {
-  // Gemma 4 groups 2 query heads per KV head at hd256, 8 at hd512.
-  constexpr std::uint32_t kGroup = D == 256 ? 2 : 8;
+template<int D, int G>
+void LaunchAttentionGrouped(const AttentionArgs& a, hipStream_t stream) {
+  // The split kernel is generic in the grouping G (query heads per KV
+  // head); the legacy Gemma 4 shapes group 2 at hd256 and 8 at hd512,
+  // the E4B shape groups 4 at both (F16-023 dispatch below).
+  constexpr std::uint32_t kGroup = G;
   if (a.rows > kSplitRows) {
     if (a.k_cache_q8 != nullptr) {
       // KV-12: the WMMA matrix-core prefill takes a q8_0 cache first,
@@ -1724,6 +1726,33 @@ void LaunchAttention(const AttentionArgs& a, hipStream_t stream) {
     // KV-07: the WMMA prefill kernel reads binary16 cache tiles; a
     // shape it declines takes the single-pass kernel instead.
     if (!LaunchWmmaPrefillAttention(a, stream)) {
+      // A non-legacy grouping (F16-023) the WMMA stage declined takes
+      // the KV-11 blocked split road instead: the split kernel is
+      // generic in G and reconstructs derived keys, where the
+      // single-pass kernel cannot. Legacy groupings keep the exact
+      // roads below.
+      if (kGroup != (D == 256 ? 2U : 8U) && !a.shared_position &&
+          a.out != nullptr) {
+        for (std::uint32_t row0 = 0; row0 < a.rows; row0 += kSplitRows) {
+          AttentionArgs sub = a;
+          sub.rows = std::min(kSplitRows, a.rows - row0);
+          sub.q = a.q + std::size_t{row0} * a.heads * D;
+          sub.out = a.out + std::size_t{row0} * a.heads * D;
+          sub.out_half = nullptr;
+          sub.first_position = a.first_position + row0;
+          sub.key_ends = a.key_ends != nullptr ? a.key_ends + row0 : nullptr;
+          sub.pack_row0 = a.pack_row0 + row0;
+          LaunchSplitAttention<D, kGroup>(sub, stream);
+        }
+        if (a.out_half != nullptr) {
+          const std::size_t count = std::size_t{a.rows} * a.heads * D;
+          NarrowKernel<<<static_cast<unsigned>(
+                             (count + kThreads - 1) / kThreads),
+                         kThreads, 0, stream>>>(
+              a.out, static_cast<__half*>(a.out_half), count);
+        }
+        return;
+      }
       if (a.rope_pairs != 0 && a.v_cache_q8 == nullptr) {
         throw std::invalid_argument("derived keys need the WMMA prefill path");
       }
@@ -1744,6 +1773,30 @@ void LaunchAttention(const AttentionArgs& a, hipStream_t stream) {
     throw std::invalid_argument("split attention head grouping unsupported");
   }
   LaunchSplitAttention<D, kGroup>(a, stream);
+}
+
+template<int D>
+void LaunchAttention(const AttentionArgs& a, hipStream_t stream) {
+  // Dispatch on the model's actual grouping (F16-023): the split kernel
+  // is instantiated for the groupings the admitted Gemma 4 shapes use
+  // -- 2 and 8 (31B / 26B-A4B) and 4 (E4B, at both head dims). Any other
+  // grouping stays a loud refusal, never a silent fallback.
+  if (a.kv_heads == 0 || a.heads % a.kv_heads != 0) {
+    throw std::invalid_argument("split attention head grouping unsupported");
+  }
+  switch (a.heads / a.kv_heads) {
+    case 2:
+      LaunchAttentionGrouped<D, 2>(a, stream);
+      return;
+    case 4:
+      LaunchAttentionGrouped<D, 4>(a, stream);
+      return;
+    case 8:
+      LaunchAttentionGrouped<D, 8>(a, stream);
+      return;
+    default:
+      throw std::invalid_argument("split attention head grouping unsupported");
+  }
 }
 
 // ---------------------------------------------------------------------------

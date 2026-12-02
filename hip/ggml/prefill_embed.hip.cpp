@@ -38,6 +38,15 @@ __global__ void BatchedEmbeddingLookupKernel(
   } else if (type == core::GgmlType::kF32) {
     const auto* table_f32 = static_cast<const float*>(table);
     out_row[tid] = table_f32[row_off + tid];
+  } else if (type == core::GgmlType::kF16) {
+    // F16-023 (found by the E4B F16 rung): without this case an F16
+    // table fell into the quant-block branch below, whose block size
+    // for F16 is 0 -- every embedding row silently decoded as zeros
+    // and the whole forward with it. The F16 ladder's token_embd is
+    // F16; the quantized models this excerpt was taken from never
+    // fired the hole.
+    const auto* table_f16 = static_cast<const __half*>(table);
+    out_row[tid] = __half2float(table_f16[row_off + tid]);
   } else if (type != core::GgmlType::kQ8_0) {
     // opt-q4kxl: the UD-Q4_K_XL shard stores token_embd.weight as Q4_K, so the
     // lookup decodes whichever block format the row actually uses instead of

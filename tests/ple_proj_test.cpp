@@ -46,6 +46,27 @@ void CheckClass(const char* name, std::size_t rows, std::uint32_t seed) {
   Require(e.max_rel <= kFiledRel, "max_rel exceeds the F16-007 filed bound");
 }
 
+
+void CheckE2bClass() {
+  // F16-032: E2B-class dims (hidden 1536, ple_dim 256, 35 layers,
+  // ple_total 8960) through the same projection + norm op, graded
+  // against the double reference with the same filed bounds. Guards
+  // against any hidden assumption of the E4B reduction K = 2560 or
+  // the 42-layer stack.
+  const Fixture f = MakeFixture({1536, 256, 35}, 2, 32032);
+  std::vector<float> got(f.rows * f.dims.Total());
+  g4::ProjectPerLayerInputs(f.dims, f.x0.data(), f.weights.data(),
+                            f.norm_weight.data(), f.ple_raw.data(), f.eps,
+                            f.rows, got.data());
+  const Errors e = Measure(got, Reference(f));
+  std::cout << "e2b-class: rows=2 max_abs=" << e.max_abs
+            << " max_rel=" << e.max_rel << " rel_count=" << e.rel_count
+            << '\n';
+  Require(e.rel_count > 1000, "E2B rel gate must cover many outputs");
+  Require(e.max_abs <= kFiledAbs, "E2B max_abs exceeds the filed bound");
+  Require(e.max_rel <= kFiledRel, "E2B max_rel exceeds the filed bound");
+}
+
 void CheckScalePlacement() {
   // Miniature: H=4, P=2, L=2. With zero projection weights the output is
   // exactly the token branch; with zero ple_raw it is the normed
@@ -81,6 +102,7 @@ void CheckScalePlacement() {
 int main() {
   return gemma4_test::Run([] {
     CheckScalePlacement();
+    CheckE2bClass();
     CheckClass("decode", 1, 12345);
     CheckClass("prefill", 8, 777);
   });

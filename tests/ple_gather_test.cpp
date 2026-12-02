@@ -159,6 +159,52 @@ void CheckQ8_0() {
           "Q8_0 gathered value must equal d * q exactly");
 }
 
+
+/// F16-032: E2B-class gather -- 35 layers x 256 (ple_total 8960, the
+/// real E2B stack, not 42 x 256 = 10752) from a Q8_0 table (the real
+/// E2B artifact's table format), exact vs the canonical dequant
+/// reference, every one of the 35 layer slices checked individually.
+void CheckE2bQ8_0() {
+  constexpr std::uint32_t kE2bLayers = 35;
+  constexpr std::size_t kE2bTotal = kE2bLayers * kPleDim;  // 8960
+  constexpr std::uint32_t kE2bVocab = 64;
+  constexpr std::size_t kBlocksPerRow = kE2bTotal / 32;
+  std::vector<std::uint8_t> bytes(kE2bVocab * kBlocksPerRow * 34);
+  std::uint32_t state = 32032;
+  for (std::size_t b = 0; b < kE2bVocab * kBlocksPerRow; ++b) {
+    std::uint8_t* blk = bytes.data() + b * 34;
+    const auto d = static_cast<_Float16>(0.25F + 0.25F * (b % 4));
+    std::memcpy(blk, &d, 2);
+    for (int i = 0; i < 32; ++i) {
+      blk[2 + i] = static_cast<std::uint8_t>(
+          static_cast<std::int8_t>((Lcg(state) >> 16) % 255) - 127);
+    }
+  }
+  const g4::TensorRef table =
+      Ref(GgmlType::kQ8_0, bytes.data(), kE2bTotal, kE2bVocab);
+  Require(table.RowBytes() != 0, "E2B row bytes nonzero");
+  for (std::uint32_t token : {0U, kE2bVocab - 1, 17U}) {
+    std::vector<float> got(kE2bTotal);
+    Require(g4::GatherPerLayerTokenEmbeddings(table, token, got),
+            "E2B gather must succeed");
+    std::vector<float> want(kE2bTotal);
+    Require(gufo::quant::DequantizeRow(
+                GgmlType::kQ8_0,
+                bytes.data() + static_cast<std::size_t>(token) *
+                                   table.RowBytes(),
+                want.data(), kE2bTotal),
+            "E2B reference dequant");
+    Require(BitEqual(got, want), "E2B gathered row must match exactly");
+    for (std::uint32_t layer = 0; layer < kE2bLayers; ++layer) {
+      const auto slice = g4::PerLayerTokenSlice(got, layer, kPleDim);
+      Require(slice.size() == kPleDim &&
+                  std::memcmp(slice.data(), want.data() + layer * kPleDim,
+                              kPleDim * sizeof(float)) == 0,
+              "E2B layer slice must be the row segment for that layer");
+    }
+  }
+}
+
 void CheckQ6_K() {
   constexpr std::size_t kBlocksPerRow = kPleTotal / 256;
   std::vector<std::uint8_t> bytes(kVocab * kBlocksPerRow * 210, 0);
@@ -309,6 +355,7 @@ int main() {
   return gemma4_test::Run([] {
     CheckF16();
     CheckQ8_0();
+    CheckE2bQ8_0();
     CheckQ6_K();
     CheckRejections();
     CheckForwardGather();

@@ -952,18 +952,20 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
     const ext::TextRunnerOptions& options, std::string* error) {
   const auto& speculative = options.speculative;
   const bool mtp = speculative.backend == ext::TextSpeculativeBackend::kMtp;
-  // API 0.3.56 removed TextSpeculativeBackend::kLookup: the serve-side
-  // enum can no longer carry lookup speculation (bench/prompt drivers
-  // take the backend as a string and are unaffected). Whether lookup
-  // returns to the serve path is a semantic decision deferred to
-  // F16-039; until then no serve request can select it here.
+  // F16-039 decision (the F16-038 discovery): API 0.3.56 removed
+  // TextSpeculativeBackend::kLookup, and the core serve driver maps only
+  // off/dflash2/dspark/mtp onto the enum (src/cli/serve/serve.cpp), so
+  // serve-side lookup speculation cannot be restored from the extension:
+  // it is a core-side removal. Lookup stays selectable in the bench,
+  // prompt and chat drivers, which take the backend as a string, and the
+  // provider's lookup speculative default stays declared for them.
   const bool lookup = false;
   if (speculative.backend != ext::TextSpeculativeBackend::kDisabled && !mtp &&
       !lookup) {
     SetError(error,
-             "Gemma 4 HTTP models support only MTP or lookup speculative "
-             "decoding (--speculative mtp --mtp-model, or "
-             "--speculative lookup)");
+             "Gemma 4 HTTP models support only MTP speculative decoding "
+             "on this API (--speculative mtp --mtp-model); lookup "
+             "speculation is served by the bench/prompt/chat drivers");
     return nullptr;
   }
   if (mtp && (speculative.draft_model_path.empty() ||

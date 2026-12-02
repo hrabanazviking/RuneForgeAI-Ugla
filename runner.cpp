@@ -28,6 +28,7 @@
 #include "continuation_adapter.hpp"
 #include "engine.hpp"
 #include "provider_options.hpp"
+#include "scheduling_profile.hpp"
 #include "text_contract.hpp"
 #include "vision/encoder.hpp"
 #include "vision/prompt.hpp"
@@ -264,6 +265,10 @@ public:
                 .in_pass_checkpoint = true,
             },
         .sampling_defaults = SamplingDefaults(),
+        // S1/S2 (F16-039): the host rejects a profile-less runner at
+        // load under API 0.3.56; declare the profile the host used to
+        // assume (see scheduling_profile.hpp).
+        .scheduling = GemmaSchedulingProfile(max_context_),
     };
   }
 

@@ -46,7 +46,7 @@ struct Layout {
   std::size_t draft_tokens, draft_embed, draft_concat, draft_x, draft_h,
       draft_q, draft_attn, draft_o, draft_gate, draft_up, draft_act,
       draft_logits, draft_next, draft_candidates, draft_candidate_scratch;
-  std::size_t ple_raw, ple_in, ple_scratch;
+  std::size_t ple_raw, ple_in, ple_scratch, ple_half;
   std::size_t total;
 };
 
@@ -182,6 +182,7 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
     l.ple_raw = take(std::size_t{rows} * ple_total * f);
     l.ple_in = take(std::size_t{rows} * ple_total * f);
     l.ple_scratch = take(std::size_t{rows} * ple_total * f);
+    l.ple_half = take(std::size_t{rows} * c.hidden_size * 2);
   }
   l.total = at;
   return l;
@@ -347,6 +348,7 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
     ple_raw_ = reinterpret_cast<float*>(base + l.ple_raw);
     ple_in_ = reinterpret_cast<float*>(base + l.ple_in);
     ple_scratch_ = reinterpret_cast<float*>(base + l.ple_scratch);
+    ple_half_ = base + l.ple_half;
   }
   hsel_ = reinterpret_cast<float*>(base + l.hsel);
   logits_ = reinterpret_cast<float*>(base + l.logits);
@@ -891,9 +893,10 @@ void Executor::Forward(std::span<const Segment> segments,
   // once per forward, before the block loop, from x0 (the scaled main
   // embedding, still untouched in x_). Recomputed from the token ids
   // on every call; never enters the KV cache (spec section 8). The
-  // device projection op serves at most kMaxHalfGemvRows rows per
-  // call, so wider forwards chunk it -- a row's ple_in is
-  // batch-invariant, so chunking cannot change a row's result.
+  // sequential device projection op serves at most kMaxHalfGemvRows
+  // rows per call; wider forwards take the F16-024 batched path below
+  // (one weight pass per chunk), with this chunked loop as its fallback
+  // -- a row's ple_in is batch-invariant on the sequential road.
   const bool has_ple = c.HasPerLayerEmbeddings();
   if (has_ple) {
     if (!rocm::PleGatherPerLayerEmbeddings(
@@ -908,7 +911,16 @@ void Executor::Forward(std::span<const Segment> segments,
     ple_dims.ple_dim = c.per_layer_input_dim;
     ple_dims.layers = c.num_layers;
     const std::size_t ple_total = c.PerLayerInputTotal();
-    for (std::uint32_t begin = 0; begin < n; begin += kMaxHalfGemvRows) {
+    // F16-024: one batched pass over the whole chunk (the projection
+    // weight streams once); rows <= kMaxHalfGemvRows delegate inside
+    // to the sequential op unchanged. A declined GEMM shape falls back
+    // to the chunked loop below -- same computation, never a skip.
+    if (rocm::PleProjectPerLayerInputsBatched(
+            ple_dims, x_, model_.per_layer_model_proj().data,
+            model_.per_layer_proj_norm().f32(), ple_raw_, eps, n,
+            ple_scratch_, ple_in_, ple_half_, stream_)) {
+      // Batched path taken.
+    } else for (std::uint32_t begin = 0; begin < n; begin += kMaxHalfGemvRows) {
       const std::uint32_t chunk =
           std::min<std::uint32_t>(kMaxHalfGemvRows, n - begin);
       const std::size_t off = std::size_t{begin} * ple_total;

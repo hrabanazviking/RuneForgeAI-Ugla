@@ -31,6 +31,25 @@ namespace gufo::models::gemma4::rocm {
     std::uint32_t rows, float* proj_scratch, float* ple_in,
     hipStream_t stream);
 
+/// Batched-prefill form (F16-024): the same computation for a whole
+/// prefill chunk in ONE weight pass. Rows at or below kMaxHalfGemvRows
+/// delegate to PleProjectPerLayerInputs unchanged, so decode and
+/// verification rows round exactly like single tokens. Wider forwards
+/// narrow x0 to binary16 (as every binary16 prefill projection in the
+/// executor does), run one UnquantizedF16Gemm over all rows -- the
+/// [ple_total][hidden] projection weight streams once per chunk instead
+/// of once per 16-row GEMV pass (128 passes at the serve chunk of
+/// 2048) -- and finish with the same norm + combine kernel, launched
+/// once over rows x layers slices. `half_scratch` is caller-owned
+/// binary16 scratch of rows x hidden values. Returns false without
+/// launching the GEMM for a shape it declines; the executor then takes
+/// the sequential chunked path, never a silent skip.
+[[nodiscard]] bool PleProjectPerLayerInputsBatched(
+    const PleProjDims& dims, const float* x0, const void* model_proj,
+    const float* norm_weight, const float* ple_raw, float eps,
+    std::uint32_t rows, float* proj_scratch, float* ple_in,
+    void* half_scratch, hipStream_t stream);
+
 }  // namespace gufo::models::gemma4::rocm
 
 #endif  // GUFO_MODELS_GEMMA4_HIP_PLE_PROJ_HPP_

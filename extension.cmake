@@ -215,6 +215,9 @@ _gemma4_test(ple_inject_ops "hip;gpu;gfx1151"
 _gemma4_test(ple_gather_ops "hip;gpu;gfx1151"
   SOURCES tests/ple_gather_ops_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
+_gemma4_test(ple_prefill_ops "hip;gpu;gfx1151"
+  SOURCES tests/ple_prefill_ops_test.cpp
+  LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 _gemma4_test(kv_cache_format "cpu"
   SOURCES tests/kv_cache_format_test.cpp LINK_LIBRARIES gufo_gemma4)
 _gemma4_test(cycle_trace "cpu;speculative"

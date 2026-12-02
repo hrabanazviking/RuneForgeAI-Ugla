@@ -337,6 +337,7 @@ private:
   float* ple_raw_{nullptr};
   float* ple_in_{nullptr};
   float* ple_scratch_{nullptr};
+  void* ple_half_{nullptr};  // F16-024 batched-prefill narrowed x0 rows.
   float* hsel_{nullptr};
   float* logits_{nullptr};
   float* partials_{nullptr};

@@ -85,6 +85,40 @@ struct QkvPostArgs {
 };
 void QkvPost(const QkvPostArgs& args, hipStream_t stream);
 
+/// Fused QKV projection + post-processing (F16-050): one kernel pass
+/// computes a single row's fused binary16 [q | k | v] projection from
+/// the FP32 activation row `x` and applies exactly QkvPost's norm /
+/// rope / cache-store arithmetic to each head from registers and LDS,
+/// so the FP32 [q | k | v] intermediate is never materialized and the
+/// QkvPost launch is gone. The GEMV phase walks each output's
+/// 256-value units in increasing order in one wave (the F16-049 LDS
+/// reassociation of HalfGemvKernel's slice-interleaved order, graded
+/// in the A-111 band) and the post phase is QkvPost's own arithmetic
+/// in QkvPost's own wave mapping, so fused results agree with
+/// LaunchHalfGemv + QkvPost within that band on the same inputs.
+/// Admission is narrow and loud: FusedQkvPost throws
+/// std::invalid_argument naming the failed condition for anything
+/// outside rows == 1, siblings == 0, head_dim 256 or 512,
+/// 256 <= k <= 4096 with k % 256 == 0, and the fused layout below;
+/// the executor only asks for those shapes, and every other shape
+/// keeps the two-kernel path (which still applies the full
+/// post-processing -- admission never silently skips it).
+/// `post` is a QkvPostArgs whose q/k/v pointers are ignored (the
+/// sections are computed in-kernel); q_out must name the packed Q
+/// destination. v_off is the V section's row offset inside the fused
+/// rows: QDim + KvDim when the layer carries its own V projection
+/// rows, QDim when V aliases the K rows (attn_v empty) -- exactly the
+/// offsets the executor's own v_source arithmetic computes.
+struct FusedQkvArgs {
+  const std::uint16_t* w;  ///< binary16 fused rows [stride][k]
+  const float* x;          ///< FP32 activation row [k]
+  std::uint32_t stride;    ///< fused rows per token (attn_qkv.rows)
+  std::uint32_t k;         ///< projection width (attn_qkv.cols)
+  std::uint32_t v_off;     ///< V section row offset (see above)
+  QkvPostArgs post;
+};
+void FusedQkvPost(const FusedQkvArgs& args, hipStream_t stream);
+
 /// Query-only post-processing (MTP draft layers): Q = rope(rms(q) * q_norm)
 /// at `position` (or `position + row` when `!shared_position`); with
 /// `rotated_pairs` > 0 the unrotated dims are multiplied by `key_weight` as

@@ -21,6 +21,7 @@
 
 #include "hip/candidates.hpp"
 #include "hip/ggml/gemm.hpp"
+#include "hip/gemv.hpp"
 #include "hip/kernels.hpp"
 #include "tests/check.hpp"
 
@@ -185,6 +186,192 @@ void CheckQkvPost(std::uint32_t dim, bool global, std::mt19937& rng) {
   }
   if (!global)
     HIP_CHECK(hipFree(dv));
+}
+
+/// F16-050 silent-no-op audit: the fused QKV + RoPE + QK-norm kernel
+/// must reproduce LaunchHalfGemv + QkvPost within the A-111 band on
+/// the E4B section shapes (its GEMV phase is the F16-049 increasing-
+/// unit reassociation, so exact bits are not the contract; norm, rope
+/// and the cache stores must all be applied -- a fused path that
+/// silently skipped any of them would diverge by orders of magnitude
+/// more than the band), on both cache formats and the derived-key
+/// rotated store, and must refuse an unlisted shape loudly, by name,
+/// instead of silently falling back inside the kernel.
+void CheckFusedQkv(std::uint32_t dim, bool global, bool q8, std::mt19937& rng,
+                   std::uint32_t pairs = 0) {
+  const std::uint32_t heads = 4, kv_heads = 2, k = 2560;
+  const std::uint32_t stride = (heads + 2 * kv_heads) * dim;
+  const std::uint32_t ring = global ? 0 : 5;
+  const std::uint32_t first = global ? 1000 : 7;
+  const float theta = global ? 1e6F : 1e4F;
+  std::normal_distribution<float> normal(0.0F, 1.0F);
+  const auto fill = [&](std::size_t n, float scale) {
+    std::vector<float> v(n);
+    for (float& x : v) x = normal(rng) * scale;
+    return v;
+  };
+  const auto halves = [&](const std::vector<float>& v) {
+    std::vector<std::uint16_t> out(v.size());
+    for (std::size_t i = 0; i < v.size(); ++i) {
+      const _Float16 h = static_cast<_Float16>(v[i]);
+      std::memcpy(&out[i], &h, 2);
+    }
+    return out;
+  };
+  const auto w = halves(fill(std::size_t{stride} * k, 0.05F));
+  const auto x = fill(k, 1.0F);
+  const auto qn = fill(dim, 1.0F);
+  const auto kn = fill(dim, 0.2F);
+  std::vector<float> factors(dim / 2, 1e30F);
+  for (std::uint32_t i = 0; i < dim / 8; ++i) factors[i] = 1.0F;
+  const std::uint32_t slots = global ? first + 1 : ring;
+  const std::size_t cache_elems = std::size_t{slots} * kv_heads * dim;
+  const std::size_t q8_row = (std::size_t{kv_heads} * dim / 32) * 34;
+  const std::size_t k8_row = pairs != 0
+      ? (std::size_t{kv_heads} * 2 * pairs / 32) * 34
+      : q8_row;
+  const std::size_t cache_bytes = q8 ? std::size_t{slots} * q8_row : cache_elems * 2;
+  std::vector<std::uint16_t> sentinel_h(cache_elems, kSentinel);
+  std::vector<std::uint8_t> sentinel_8k(slots * k8_row, 0xAB);
+  std::vector<std::uint8_t> sentinel_8(slots * q8_row, 0xAB);
+
+  float* dy = Device(std::vector<float>(stride, 0.0F));
+  float* dx = Device(x);
+  auto* dw = Device(w);
+  float* dqn = Device(qn);
+  float* dkn = Device(kn);
+  float* dff = Device(factors);
+  float* dq_ref = Device(std::vector<float>(heads * dim, -1.0F));
+  float* dq_new = Device(std::vector<float>(heads * dim, -2.0F));
+  std::uint16_t* kc_ref = Device(sentinel_h);
+  std::uint16_t* vc_ref = Device(sentinel_h);
+  std::uint16_t* kc_new = Device(sentinel_h);
+  std::uint16_t* vc_new = Device(sentinel_h);
+  std::uint8_t* k8_ref = Device(sentinel_8k);
+  std::uint8_t* v8_ref = Device(sentinel_8);
+  std::uint8_t* k8_new = Device(sentinel_8k);
+  std::uint8_t* v8_new = Device(sentinel_8);
+
+  Require(k::LaunchHalfGemv(dw, dx, dy, 1, stride, k, nullptr),
+          "fused audit: LaunchHalfGemv refused the section shape");
+  const auto make_post = [&](float* q_out, std::uint16_t* kc, std::uint16_t* vc,
+                             std::uint8_t* k8, std::uint8_t* v8) {
+    k::QkvPostArgs a{};
+    a.q = dy;
+    a.k = dy + heads * dim;
+    a.v = dy + (heads + kv_heads) * dim;
+    a.q_norm = dqn;
+    a.k_norm = dkn;
+    a.theta_scale = std::pow(theta, -2.0F / static_cast<float>(dim));
+    a.freq_factors = global ? dff : nullptr;
+    a.k_cache = kc;
+    a.v_cache = vc;
+    a.k_cache_q8 = q8 ? k8 : nullptr;
+    a.v_cache_q8 = q8 ? v8 : nullptr;
+    a.rows = 1;
+    a.heads = heads;
+    a.kv_heads = kv_heads;
+    a.head_dim = dim;
+    a.first_position = first;
+    a.ring = ring;
+    a.eps = 1e-6F;
+    a.rotated_pairs = pairs;
+    a.row_stride = stride;
+    a.v_stride = stride;
+    a.q_out = q_out;
+    a.siblings = 0;
+    a.spare_key = 0;
+    return a;
+  };
+  k::QkvPost(make_post(dq_ref, kc_ref, vc_ref, k8_ref, v8_ref), nullptr);
+  k::FusedQkvArgs f{};
+  f.w = dw;
+  f.x = dx;
+  f.stride = stride;
+  f.k = k;
+  f.v_off = (heads + kv_heads) * dim;
+  f.post = make_post(dq_new, kc_new, vc_new, k8_new, v8_new);
+  k::FusedQkvPost(f, nullptr);
+  const std::string name =
+      std::string("fused ") + (global ? "global " : "sliding ") + (q8 ? "q8" : "half");
+  const auto q_ref = Host(dq_ref, heads * dim);
+  const auto q_new = Host(dq_new, heads * dim);
+  double worst_q = 0.0;
+  for (std::size_t i = 0; i < q_ref.size(); ++i) {
+    worst_q = std::max(worst_q, std::fabs(double{q_ref[i]} - q_new[i]));
+  }
+  Require(worst_q < 2e-3, name + ": Q error " + std::to_string(worst_q));
+  if (q8) {
+    // Dequantize both stores block by block (code * its own fp16
+    // scale) and compare values: a reassociated amax may move a code
+    // by one step, a skipped norm or rope moves values wholesale.
+    const auto dequant_worst = [&](const std::vector<std::uint8_t>& a,
+                                   const std::vector<std::uint8_t>& b,
+                                   std::size_t row_bytes,
+                                   std::size_t values) {
+      double worst = 0.0;
+      const std::size_t blocks = values / 32;
+      for (std::size_t slot = 0; slot < slots; ++slot) {
+        const std::uint8_t* ra = a.data() + slot * row_bytes;
+        const std::uint8_t* rb = b.data() + slot * row_bytes;
+        for (std::size_t blk = 0; blk < blocks; ++blk) {
+          std::uint16_t sa, sb;
+          std::memcpy(&sa, ra + blocks * 32 + blk * 2, 2);
+          std::memcpy(&sb, rb + blocks * 32 + blk * 2, 2);
+          const float da = FromHalf(sa), db = FromHalf(sb);
+          for (int j = 0; j < 32; ++j) {
+            const float va = static_cast<std::int8_t>(ra[blk * 32 + j]) * da;
+            const float vb = static_cast<std::int8_t>(rb[blk * 32 + j]) * db;
+            worst = std::max(worst, std::fabs(double{va} - vb));
+          }
+        }
+      }
+      return worst;
+    };
+    const std::size_t k_values =
+        pairs != 0 ? std::size_t{kv_heads} * 2 * pairs : std::size_t{kv_heads} * dim;
+    const double wk = dequant_worst(Host(k8_ref, slots * k8_row),
+                                    Host(k8_new, slots * k8_row), k8_row,
+                                    k_values);
+    const double wv = dequant_worst(Host(v8_ref, slots * q8_row),
+                                    Host(v8_new, slots * q8_row), q8_row,
+                                    std::size_t{kv_heads} * dim);
+    Require(wk < 0.05, name + ": K q8 error " + std::to_string(wk));
+    Require(wv < 0.05, name + ": V q8 error " + std::to_string(wv));
+  } else {
+    const auto k_ref = Host(kc_ref, cache_elems);
+    const auto k_new = Host(kc_new, cache_elems);
+    const auto v_ref = Host(vc_ref, cache_elems);
+    const auto v_new = Host(vc_new, cache_elems);
+    double worst_kv = 0.0;
+    for (std::size_t i = 0; i < cache_elems; ++i) {
+      worst_kv = std::max(
+          worst_kv, std::fabs(double{FromHalf(k_ref[i])} - FromHalf(k_new[i])));
+      worst_kv = std::max(
+          worst_kv, std::fabs(double{FromHalf(v_ref[i])} - FromHalf(v_new[i])));
+    }
+    Require(worst_kv < 5e-3, name + ": K/V error " + std::to_string(worst_kv));
+  }
+  // Loud refusal: rows == 2 is outside the admission, by name.
+  k::FusedQkvArgs bad = f;
+  bad.post.rows = 2;
+  bool named = false;
+  try {
+    k::FusedQkvPost(bad, nullptr);
+  } catch (const std::invalid_argument& e) {
+    named = std::string(e.what()).find("FusedQkvPost") != std::string::npos;
+  }
+  Require(named, name + ": rows == 2 not refused by name");
+  for (void* ptr : {static_cast<void*>(dy), static_cast<void*>(dx),
+                    static_cast<void*>(dw), static_cast<void*>(dqn),
+                    static_cast<void*>(dkn), static_cast<void*>(dff),
+                    static_cast<void*>(dq_ref), static_cast<void*>(dq_new),
+                    static_cast<void*>(kc_ref), static_cast<void*>(vc_ref),
+                    static_cast<void*>(kc_new), static_cast<void*>(vc_new),
+                    static_cast<void*>(k8_ref), static_cast<void*>(v8_ref),
+                    static_cast<void*>(k8_new), static_cast<void*>(v8_new)}) {
+    HIP_CHECK(hipFree(ptr));
+  }
 }
 
 void CheckNorms(std::mt19937& rng) {
@@ -604,6 +791,11 @@ int main() {
     std::mt19937 rng(7);
     CheckQkvPost(256, false, rng);
     CheckQkvPost(512, true, rng);
+    CheckFusedQkv(256, false, false, rng);
+    CheckFusedQkv(256, false, true, rng);
+    CheckFusedQkv(512, true, false, rng);
+    CheckFusedQkv(512, true, true, rng);
+    CheckFusedQkv(512, true, true, rng, 64);
     CheckNorms(rng);
     CheckElementwise();
     CheckFusedQuantize(rng);

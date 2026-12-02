@@ -1055,8 +1055,26 @@ void Executor::Forward(std::span<const Segment> segments,
     float* v_source = k_;
     // h_packed: the previous layer's norm left h_'s pack (width d); the
     // first WMMA projection over h_ packs it otherwise, for the rest.
+    // F16-050: a single-row forward on a fused binary16 [q | k | v]
+    // projection takes the fused QKV + RoPE + QK-norm kernel (one pass
+    // over the hidden state; see kernels.hpp FusedQkvArgs) instead of
+    // the projection + QkvPost pair. The admission mirrors
+    // FusedQkvPost's own validation, so an admitted layer is fused
+    // whole -- projection, both norms, rope and the cache stores --
+    // and every other shape keeps the two-kernel path below.
+    const bool fuse_qkv =
+        n == 1 && segments.size() == 1 && segments[0].rows == 1 &&
+        segments[0].siblings == 0 && qkv_stride != 0 && !separate_v &&
+        !shared_kv && !wmma_qkv &&
+        L.attn_qkv.type == core::GgmlType::kF16 &&
+        (dim == 256 || dim == 512) && L.attn_qkv.cols % 256 == 0 &&
+        L.attn_qkv.cols <= 4096 &&
+        L.attn_qkv.rows == c.QDim(l) + c.KvDim(l) +
+                               (L.attn_v.empty() ? 0 : c.KvDim(l));
     if (qkv_stride != 0) {
-      Project(L.attn_qkv, h_, hq, n, k_, h_packed);
+      if (!fuse_qkv) {
+        Project(L.attn_qkv, h_, hq, n, k_, h_packed);
+      }
       q_source = k_;
       k_source = k_ + c.QDim(l);
       if (separate_v) {
@@ -1178,7 +1196,18 @@ void Executor::Forward(std::span<const Segment> segments,
       post.rotated_pairs = DerivedKeys(l) ? model_.global_rope_pairs() : 0;
       post.siblings = seg.siblings;
       post.spare_key = seg.first_position + seg.rows - seg.siblings;
-      QkvPost(post, stream_);
+      if (fuse_qkv) {
+        FusedQkvArgs fused{};
+        fused.w = static_cast<const std::uint16_t*>(L.attn_qkv.data);
+        fused.x = h_;
+        fused.stride = L.attn_qkv.rows;
+        fused.k = L.attn_qkv.cols;
+        fused.v_off = c.QDim(l) + (L.attn_v.empty() ? 0 : c.KvDim(l));
+        fused.post = post;
+        FusedQkvPost(fused, stream_);
+      } else {
+        QkvPost(post, stream_);
+      }
 
       AttentionArgs att{};
       att.q = q_ + std::size_t{row0} * c.QDim(l);

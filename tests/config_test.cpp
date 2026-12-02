@@ -459,6 +459,73 @@ void CheckPleWeights() {
   rejects(wrong, "per_layer_model_proj", "non-F16 PLE model projection accepted");
 }
 
+
+/// F16-032: the E2B-class geometry of the real artifact
+/// /mnt/vault/models/gguf/gemma-4-E2B-it-ultra-uncensored-heretic.Q8_0.gguf
+/// (GGUF header census, /tmp/f16032_out/Q8_0.json): 35 layers, hidden
+/// 1536, PLE dim 256 (ple_total 8960), MQA (one KV head on every layer),
+/// head_dim 512 global / 256 sliding, sliding pattern with a global
+/// layer every fifth block, FFN 6144 on the sliding blocks. Nothing in
+/// the PLE admission or binding path may assume the E4B numbers
+/// (42 layers, hidden 2560, ple_total 10752, 8/2 heads).
+Metadata E2bMetadata() {
+  Metadata m = TargetMetadata();
+  const std::string p = "gemma4.";
+  m[p + "block_count"] = std::uint32_t{35};
+  m[p + "embedding_length"] = std::uint32_t{1536};
+  m[p + "feed_forward_length"] = std::uint32_t{6144};
+  m[p + "attention.head_count"] = std::uint32_t{8};
+  m[p + "attention.head_count_kv"] =
+      I32Array{std::vector<std::int32_t>(35, 1)};
+  std::vector<bool> pattern;
+  for (std::uint32_t l = 0; l < 35; ++l) pattern.push_back(l % 5 != 4);
+  m[p + "attention.sliding_window_pattern"] = BoolArray{pattern};
+  m[p + "attention.key_length"] = std::uint32_t{512};
+  m[p + "attention.value_length"] = std::uint32_t{512};
+  m[p + "attention.key_length_swa"] = std::uint32_t{256};
+  m[p + "attention.value_length_swa"] = std::uint32_t{256};
+  m[p + "rope.dimension_count"] = std::uint32_t{512};
+  m[p + "rope.dimension_count_swa"] = std::uint32_t{256};
+  m[p + "embedding_length_per_layer_input"] = std::uint32_t{256};
+  return m;
+}
+
+void CheckPleE2bGeometry() {
+  const auto c = Parse(E2bMetadata());
+  Require(c.has_value(), "E2B-class PLE config rejected");
+  Require(c->num_layers == 35 && c->hidden_size == 1536 &&
+              c->per_layer_input_dim == 256 &&
+              c->PerLayerInputTotal() == 8960,
+          "E2B PLE width fields");
+  Require(c->kv_heads.size() == 35 && c->kv_heads[0] == 1 &&
+              c->kv_heads[34] == 1,
+          "E2B MQA KV heads");
+  Require(c->HeadDim(0) == 256 && c->HeadDim(4) == 512 &&
+              c->GlobalLayerCount() == 7,
+          "E2B per-layer head dims and global count");
+  const Tensors tensors = PleBindTensors(*c, 96);
+  GgufImage image(E2bMetadata(), tensors);
+  std::string error;
+  const auto w = g4::ModelWeights::Bind(*image.reader(), &error);
+  Require(w.has_value(), "E2B-class PLE weights rejected: " + error);
+  Require(w->ple_tensors_bound == 108,
+          "E2B PLE bound count (3 global + 3 x 35)");
+  Require(w->layer_output_scales_bound == 35, "E2B layer_output_scale count");
+  Require(w->per_layer_model_proj.cols == 1536 &&
+              w->per_layer_model_proj.rows == 8960 &&
+              w->per_layer_proj_norm.cols == 256,
+          "E2B global PLE tensor shapes");
+  Require(w->layers[34].ple_inp_gate.cols == 1536 &&
+              w->layers[34].ple_proj.rows == 1536 &&
+              !w->layers[34].ple_post_norm.empty(),
+          "E2B per-block PLE tensor shapes (last layer)");
+  const std::string report = w->PleBindReport();
+  Require(report.find("ple_bound=108/108") != std::string::npos &&
+              report.find("layer_output_scale=35/35") != std::string::npos &&
+              report.find("census_bound=143/143") != std::string::npos,
+          "E2B PLE bind report: " + report);
+}
+
 void CheckSharedKvWeights() {
   const auto base = Parse(TargetMetadata());
   Tensors tensors = TargetTensors(*base, 96);
@@ -564,6 +631,7 @@ int main() {
     CheckPerLayerConfig();
     CheckSharedKvConfig();
     CheckPleWeights();
+    CheckPleE2bGeometry();
     CheckSharedKvWeights();
   });
 }

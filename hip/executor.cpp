@@ -24,6 +24,7 @@
 #include "hip/ple_inject.hpp"
 #include "hip/ple_proj.hpp"
 #include "ple_proj.hpp"
+#include "ple_telemetry.hpp"
 #include "hip/wmma_gemv.hpp"
 #include "mtp_sampling.hpp"
 
@@ -905,6 +906,10 @@ void Executor::Forward(std::span<const Segment> segments,
   // -- a row's ple_in is batch-invariant on the sequential road.
   const bool has_ple = c.HasPerLayerEmbeddings();
   if (has_ple) {
+    ple_telemetry_.Init(c.num_layers);
+    ple_telemetry_.forwards += 1;
+    ple_telemetry_.token_rows += n;
+    ple_telemetry_.gathers += n;
     if (!rocm::PleGatherPerLayerEmbeddings(
             model_.per_layer_token_embd().data,
             model_.per_layer_token_embd().type, tokens_, n,
@@ -925,8 +930,10 @@ void Executor::Forward(std::span<const Segment> segments,
             ple_dims, x_, model_.per_layer_model_proj().data,
             model_.per_layer_proj_norm().f32(), ple_raw_, eps, n,
             ple_scratch_, ple_in_, ple_half_, stream_)) {
-      // Batched path taken.
-    } else for (std::uint32_t begin = 0; begin < n; begin += kMaxHalfGemvRows) {
+      ple_telemetry_.projections_batched += 1;
+    } else {
+      ple_telemetry_.projections_chunked += 1;
+      for (std::uint32_t begin = 0; begin < n; begin += kMaxHalfGemvRows) {
       const std::uint32_t chunk =
           std::min<std::uint32_t>(kMaxHalfGemvRows, n - begin);
       const std::size_t off = std::size_t{begin} * ple_total;
@@ -936,6 +943,7 @@ void Executor::Forward(std::span<const Segment> segments,
               model_.per_layer_proj_norm().f32(), ple_raw_ + off, eps, chunk,
               ple_scratch_ + off, ple_in_ + off, stream_)) {
         throw std::runtime_error("gemma4 PLE projection rejected its shape");
+      }
       }
     }
   }
@@ -1378,7 +1386,7 @@ void Executor::Forward(std::span<const Segment> segments,
       // Binary16 prefill: the norm also writes the next layer's binary16
       // input (and only that when every consumer reads binary16).
       const bool next_half = half && !last;
-      if (has_ple) {
+      if (has_ple && !PleLayerDisabled(l, c.num_layers)) {
         // Finish-kernel fusion, split at the injection point (F16-023,
         // PLE_SPEC.md section 5): the fused finish applies the layer
         // output scale itself, so a PLE layer first takes the post-FFN
@@ -1408,6 +1416,7 @@ void Executor::Forward(std::span<const Segment> segments,
             eps, stream_,
             prefill && !last && !qkv_fp32(layers[l + 1]) ? q8_ : nullptr,
             next_half ? x_half_ : nullptr, next_pack);
+        ple_telemetry_.CountInjection(l, n);
       } else {
         PostFeedForwardNorm(
             o_, L.post_ffn_norm.f32(), L.output_scale, x_, next,

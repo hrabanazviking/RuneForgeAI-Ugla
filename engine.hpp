@@ -346,16 +346,29 @@ public:
     std::uint64_t siblings_accepted{0};
     /// Cycles whose drafter chain scored the small head (draft_vocab.hpp),
     /// and their MTP drafts and accepted ones.
+    /// PLE telemetry (F16-030), synced from the executor at Statistics()
+    /// time: injections must equal ple_token_rows per layer, i.e.
+    /// ple_injections == ple_layers * ple_token_rows on a correct path.
+    std::uint64_t ple_token_rows{0};
+    std::uint64_t ple_injections{0};
+    std::uint64_t ple_layers{0};
+    std::uint64_t ple_gathers{0};
+    std::uint64_t ple_projections_batched{0};
+    std::uint64_t ple_projections_chunked{0};
     std::uint64_t small_head_cycles{0};
     std::uint64_t small_head_drafted{0};
     std::uint64_t small_head_accepted{0};
   };
   [[nodiscard]] const SpeculativeStats& Statistics() const noexcept {
+    SyncPleStats();
     return stats_;
   }
 
   /// Copies a row greedy decode kept on the device (FinishCycle) first.
   [[nodiscard]] std::span<const float> Logits() const;
+
+  /// F16-030: copies the executor's PLE telemetry totals into stats_.
+  void SyncPleStats() const;
   [[nodiscard]] std::span<const TokenId> Tokens() const noexcept {
     return tokens_;
   }
@@ -524,7 +537,7 @@ private:
   /// restore skips them.
   mutable std::vector<std::weak_ptr<const std::uint8_t>> held_global_;
   mutable std::vector<std::weak_ptr<const std::uint8_t>> held_sliding_;
-  SpeculativeStats stats_;
+  mutable SpeculativeStats stats_;
   /// Calibrated-policy tables of a request-scoped session ([greedy,
   /// sampled] drafts, then their siblings), reset by Sync.
   std::array<DraftCalibration, 4> calibration_;

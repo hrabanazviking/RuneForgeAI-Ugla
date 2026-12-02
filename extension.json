@@ -78,6 +78,7 @@
     "gemma4_ple_proj_ops_test":       {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_ple_gather_test":         {"requires": ["testing"], "role": "test"},
     "gemma4_ple_inject_test":         {"requires": ["testing"], "role": "test"},
+    "gemma4_ple_audit_test":          {"requires": ["testing"], "role": "test"},
     "gemma4_ple_boundaries_test":     {"requires": ["testing"], "role": "test"},
     "gemma4_ple_inject_ops_test":     {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_ple_gather_ops_test":     {"requires": ["hip", "testing"], "role": "test"},

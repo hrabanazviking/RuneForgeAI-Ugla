@@ -17,6 +17,7 @@
 #include "hip/device_model.hpp"
 #include "hip/kernels.hpp"
 #include "kv_cache_format.hpp"
+#include "ple_telemetry.hpp"
 
 namespace gufo::models::gemma4 {
 struct MtpCandidateLogits;
@@ -212,6 +213,12 @@ public:
   using TapSink = std::function<void(std::uint32_t layer, const float* rows,
                                      std::uint32_t count, hipStream_t stream)>;
   void SetTapSink(TapSink sink) { tap_sink_ = std::move(sink); }
+
+  /// PLE telemetry counters (F16-030): gathers, projections (batched
+  /// vs chunked) and per-layer injections over every Forward.
+  [[nodiscard]] const PleTelemetry& ple_telemetry() const noexcept {
+    return ple_telemetry_;
+  }
   /// Told before every call that writes a session's rows or frontier state
   /// (component cache); null otherwise.
   void SetFences(ContinuationFences* fences) noexcept { fences_ = fences; }
@@ -334,6 +341,7 @@ private:
   // PLE scratch (F16-023; present on per-layer-embedding models only):
   // the gathered table rows, the built per-layer inputs and the
   // projection scratch of hip/ple_proj.hpp, each [max_rows][ple_total].
+  PleTelemetry ple_telemetry_;
   float* ple_raw_{nullptr};
   float* ple_in_{nullptr};
   float* ple_scratch_{nullptr};

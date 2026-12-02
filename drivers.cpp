@@ -256,6 +256,22 @@ int Generate(const ext::TextPromptOptions& opt, Model& model, Session& session,
                 << " siblings=" << stats.siblings
                 << " siblings_accepted=" << stats.siblings_accepted << '\n';
     }
+    {
+      const auto& stats = session.Statistics();
+      if (stats.ple_layers > 0) {
+        std::cout << "[PLE]: token_rows=" << stats.ple_token_rows
+                  << " gathers=" << stats.ple_gathers
+                  << " injections=" << stats.ple_injections
+                  << " layers=" << stats.ple_layers
+                  << " injections_per_token="
+                  << (stats.ple_token_rows != 0
+                          ? stats.ple_injections / stats.ple_token_rows
+                          : 0)
+                  << " proj_batched=" << stats.ple_projections_batched
+                  << " proj_chunked=" << stats.ple_projections_chunked
+                  << '\n';
+      }
+    }
   }
   return 0;
 }

@@ -4,6 +4,7 @@
 #include "ple_gather.hpp"
 #include "ple_inject.hpp"
 #include "ple_proj.hpp"
+#include "ple_telemetry.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -311,6 +312,12 @@ void Reference::Forward(std::span<const TokenId> tokens,
             "gemma4 reference: unsupported per-layer embedding type");
     }
   }
+  if (c.HasPerLayerEmbeddings()) {
+    ple_telemetry_.Init(c.num_layers);
+    ple_telemetry_.forwards += 1;
+    ple_telemetry_.token_rows += n;
+    ple_telemetry_.gathers += n;
+  }
   // PLE step 1 (F16-021 + F16-022, PLE_SPEC.md section 4): build the
   // per-layer input once per forward, before the block loop, from x0
   // (the scaled main embedding, still untouched in x at this point) and
@@ -329,6 +336,7 @@ void Reference::Forward(std::span<const TokenId> tokens,
         static_cast<const _Float16*>(weights_.per_layer_model_proj.data),
         Vec(weights_.per_layer_proj_norm), ple_raw_.data(), eps, n,
         ple_in_.data());
+    ple_telemetry_.projections_cpu += 1;
   }
   // Image rows take the encoder output unscaled and, in sliding layers, see
   // their whole image.
@@ -462,7 +470,7 @@ void Reference::Forward(std::span<const TokenId> tokens,
       for (std::size_t i = 0; i < d; ++i) {
         x[r * d + i] += f[r * d + i];
       }
-      if (has_ple) {
+      if (has_ple && !PleLayerDisabled(l, c.num_layers)) {
         // The gated residual injection (F16-022, PLE_SPEC.md section
         // 5): exactly here, exactly once per block -- after the FFN
         // residual add above, as its own residual branch. The gate
@@ -480,6 +488,7 @@ void Reference::Forward(std::span<const TokenId> tokens,
         for (std::size_t i = 0; i < d; ++i) {
           x[r * d + i] += ple_branch[i];
         }
+        ple_telemetry_.CountInjection(l, 1);
       }
       // The block's last operation: the layer output scale multiplies
       // the whole block output (PLE_SPEC.md section 6).

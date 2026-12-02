@@ -206,6 +206,9 @@ _gemma4_test(ple_gather "cpu"
 _gemma4_test(ple_inject "cpu"
   SOURCES tests/ple_inject_test.cpp
   LINK_LIBRARIES gufo_gemma4_reference gufo_gemma4)
+_gemma4_test(ple_audit "cpu"
+  SOURCES tests/ple_audit_test.cpp
+  LINK_LIBRARIES gufo_gemma4_reference gufo_gemma4)
 _gemma4_test(ple_boundaries "cpu"
   SOURCES tests/ple_boundaries_test.cpp
   LINK_LIBRARIES gufo_gemma4_reference gufo_gemma4)

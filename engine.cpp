@@ -1283,6 +1283,19 @@ DraftCalibration& Session::Calibration(bool sampled, bool sibling) {
   return tables[(sampled ? 1 : 0) + (sibling ? 2 : 0)];
 }
 
+void Session::SyncPleStats() const {
+  if (model_ == nullptr || model_->executor_ == nullptr) {
+    return;
+  }
+  const PleTelemetry& ple = model_->executor_->ple_telemetry();
+  stats_.ple_token_rows = ple.token_rows;
+  stats_.ple_injections = ple.TotalInjections();
+  stats_.ple_layers = ple.injections_per_layer.size();
+  stats_.ple_gathers = ple.gathers;
+  stats_.ple_projections_batched = ple.projections_batched;
+  stats_.ple_projections_chunked = ple.projections_chunked;
+}
+
 std::span<const float> Session::Logits() const {
   if (!valid_) {
     return {};

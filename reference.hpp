@@ -5,6 +5,7 @@
 #include <span>
 #include <vector>
 
+#include "ple_telemetry.hpp"
 #include "tokenizer.hpp"
 #include "weights.hpp"
 
@@ -69,6 +70,12 @@ public:
     return ple_raw_;
   }
 
+  /// PLE telemetry counters (F16-030): gathers, projections and
+  /// per-layer injections counted over every Forward of this instance.
+  [[nodiscard]] const PleTelemetry& PleTelemetryCounters() const noexcept {
+    return ple_telemetry_;
+  }
+
   [[nodiscard]] std::uint32_t Position() const noexcept { return position_; }
   void Reset();
 
@@ -96,6 +103,7 @@ private:
   std::vector<float> layer_trace_;
   std::vector<float> ple_raw_;
   std::vector<float> ple_in_;
+  PleTelemetry ple_telemetry_;
 };
 
 }  // namespace gufo::models::gemma4

@@ -16,10 +16,12 @@ namespace gufo::models::gemma4::rocm {
 /// size bytes (21,504 B/token at the E4B F16 geometry, 10752 x 2 B);
 /// the table is never streamed per layer.
 ///
-/// Only the F16 table format is implemented (the F16 rung this slice
-/// places); any other format returns false WITHOUT launching, so the
-/// executor fails loudly instead of gathering zeros (the quantized
-/// rungs' device gather rides with F16-029). `tokens` are device
+/// The table formats the binder admits for this tensor are implemented
+/// (PLE_CENSUS.md section 3): F16 (F16 rung), Q8_0 (Q8_0 rung) and Q6_K
+/// (Q4_K_M rung, F16-029) -- each dequantized with the CPU gather's
+/// DequantizeRow semantics, bit-identical element for element. Any
+/// other format returns false WITHOUT launching, so the executor fails
+/// loudly instead of gathering zeros. `tokens` are device
 /// int32 ids; callers must pass valid ids, as the CPU gather requires
 /// and as the embedding lookup already assumes.
 [[nodiscard]] bool PleGatherPerLayerEmbeddings(

@@ -288,18 +288,24 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
     }
   }
   if (const Config& c = model.config(); c.HasPerLayerEmbeddings()) {
-    // F16-023 places the F16 rung: the device gather and the device
-    // projection op both read binary16 PLE weights. A quantized PLE
-    // tensor here would be silently misread, so refuse it by name
-    // (the quantized rungs' device PLE rides with F16-029).
+    // F16-023 placed the F16 rung; F16-029 extends the device gather
+    // to the quantized per-layer tables the binder admits (Q8_0 for
+    // the Q8_0 rung, Q6_K for the Q4_K_M rung -- PLE_CENSUS.md
+    // section 3). The projection is F16 in every rung and the device
+    // projection op reads binary16, so it stays F16-only here. A PLE
+    // tensor in any other format would be silently misread, so refuse
+    // it by name.
+    const core::GgmlType ple_table_type = model.per_layer_token_embd().type;
     if (model.per_layer_token_embd().empty() ||
         model.per_layer_model_proj().empty() ||
         model.per_layer_proj_norm().empty() ||
-        model.per_layer_token_embd().type != core::GgmlType::kF16 ||
+        (ple_table_type != core::GgmlType::kF16 &&
+         ple_table_type != core::GgmlType::kQ8_0 &&
+         ple_table_type != core::GgmlType::kQ6_K) ||
         model.per_layer_model_proj().type != core::GgmlType::kF16) {
       throw std::invalid_argument(
-          "gemma4 PLE device path needs the F16 per-layer table and "
-          "projection resident (F16-023)");
+          "gemma4 PLE device path needs the per-layer table (F16, Q8_0 "
+          "or Q6_K) and the F16 projection resident (F16-023/F16-029)");
     }
     for (const DeviceLayer& layer : model.layers()) {
       if (layer.ple_inp_gate.empty() || layer.ple_proj.empty() ||

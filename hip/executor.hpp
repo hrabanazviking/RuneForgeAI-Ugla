@@ -406,6 +406,7 @@ private:
   float* hsel_{nullptr};
   float* logits_{nullptr};
   float* partials_{nullptr};
+  std::uint32_t* attn_epi_sync_{nullptr};  ///< F16-055 epilogue block counter
   void* q8_{nullptr};
   /// Activation pack and partial sums of the WMMA projections.
   void* wmma_{nullptr};

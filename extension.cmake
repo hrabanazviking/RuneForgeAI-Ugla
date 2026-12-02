@@ -81,6 +81,7 @@ if(TARGET gufo_gemma4_hip)
       hip/attention_wmma.hip.cpp
       hip/qkv_post.hip.cpp
       hip/swiglu_gemv.hip.cpp
+      hip/attn_epilogue.hip.cpp
       hip/gemv.hip.cpp
       hip/moe.hip.cpp
       hip/ple_proj.hip.cpp

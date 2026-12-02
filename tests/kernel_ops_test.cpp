@@ -24,6 +24,7 @@
 #include "hip/gemv.hpp"
 #include "hip/kernels.hpp"
 #include "hip/swiglu_gemv.hpp"
+#include "hip/attn_epilogue.hpp"
 #include "tests/check.hpp"
 
 namespace k = gufo::models::gemma4::rocm;
@@ -837,6 +838,94 @@ void CheckFusedSwiGlu(std::uint32_t ffn, std::uint32_t k, std::uint32_t rows,
   HIP_CHECK(hipFree(dnew));
 }
 
+
+/// F16-055 audit: the fused attention epilogue must reproduce
+/// LaunchHalfGemv + PostAttentionNorm on the E4B attention-output
+/// shape family (dim 2560 x k 2048 / 4096, plus a small sibling),
+/// across o, the residual-updated x, and the normed h; and must
+/// refuse unadmitted shapes (k = 128, dim past the row cap)
+/// without launching. Both paths share the GEMV accumulation
+/// order and the norm reduction order, so agreement is expected
+/// near the bit level; the band only absorbs cross-TU rounding,
+/// and a skipped epilogue stage would diverge by far more.
+void CheckAttnEpilogue(std::uint32_t dim, std::uint32_t k,
+                       std::mt19937& rng) {
+  std::normal_distribution<float> normal(0.0F, 1.0F);
+  const auto fill = [&](std::size_t n, float scale) {
+    std::vector<float> v(n);
+    for (float& x : v) x = normal(rng) * scale;
+    return v;
+  };
+  const auto halves = [&](const std::vector<float>& v) {
+    std::vector<std::uint16_t> out(v.size());
+    for (std::size_t i = 0; i < v.size(); ++i) {
+      const _Float16 h = static_cast<_Float16>(v[i]);
+      std::memcpy(&out[i], &h, 2);
+    }
+    return out;
+  };
+  const auto w = halves(fill(std::size_t{dim} * k, 0.05F));
+  const auto attn = fill(k, 1.0F);
+  const auto x0 = fill(dim, 1.0F);
+  const auto post_norm = fill(dim, 0.2F);
+  const auto next_norm = fill(dim, 0.2F);
+  auto* dw = Device(w);
+  float* da = Device(attn);
+  float* dpost = Device(post_norm);
+  float* dnext = Device(next_norm);
+  float* doref = Device(std::vector<float>(dim, -1.0F));
+  float* dxref = Device(x0);
+  float* dhref = Device(std::vector<float>(dim, -2.0F));
+  float* donew = Device(std::vector<float>(dim, -3.0F));
+  float* dxnew = Device(x0);
+  float* dhnew = Device(std::vector<float>(dim, -4.0F));
+  std::uint32_t* dcnt = Device(std::vector<std::uint32_t>(1, 0));
+  Require(k::LaunchHalfGemv(dw, da, doref, 1, dim, k, nullptr),
+          "attn-epilogue audit: LaunchHalfGemv refused the shape");
+  k::PostAttentionNorm(doref, dpost, dxref, dnext, dhref, 1, dim, 1e-6F,
+                       nullptr);
+  Require(k::LaunchAttnOutputEpilogue(dw, da, donew, dpost, dxnew, dnext,
+                                       dhnew, dim, k, 1e-6F, dcnt, nullptr),
+          "attn-epilogue audit: fused op refused an admitted shape");
+  Require(!k::LaunchAttnOutputEpilogue(dw, da, donew, dpost, dxnew, dnext,
+                                        dhnew, dim, 128, 1e-6F, dcnt,
+                                        nullptr),
+          "attn-epilogue audit: fused op accepted k=128");
+  Require(!k::LaunchAttnOutputEpilogue(dw, da, donew, dpost, dxnew, dnext,
+                                        dhnew, 8192, k, 1e-6F, dcnt,
+                                        nullptr),
+          "attn-epilogue audit: fused op accepted dim=8192");
+  // The counter must be back at zero for the next launch.
+  Require(Host(dcnt, 1)[0] == 0,
+          "attn-epilogue audit: completion counter not reset");
+  double worst = 0.0;
+  const auto cmp = [&](const float* a, const float* b, const char* what) {
+    const auto va = Host(a, dim);
+    const auto vb = Host(b, dim);
+    for (std::size_t i = 0; i < dim; ++i) {
+      worst = std::max(worst, std::fabs(double{va[i]} - vb[i]));
+    }
+    Require(worst < 1e-4,
+            std::string("attn-epilogue audit: ") + what + " error " +
+                std::to_string(worst) + " dim=" + std::to_string(dim) +
+                " k=" + std::to_string(k));
+  };
+  cmp(doref, donew, "o");
+  cmp(dxref, dxnew, "x");
+  cmp(dhref, dhnew, "h");
+  HIP_CHECK(hipFree(dw));
+  HIP_CHECK(hipFree(da));
+  HIP_CHECK(hipFree(dpost));
+  HIP_CHECK(hipFree(dnext));
+  HIP_CHECK(hipFree(doref));
+  HIP_CHECK(hipFree(dxref));
+  HIP_CHECK(hipFree(dhref));
+  HIP_CHECK(hipFree(donew));
+  HIP_CHECK(hipFree(dxnew));
+  HIP_CHECK(hipFree(dhnew));
+  HIP_CHECK(hipFree(dcnt));
+}
+
 int main() {
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
@@ -852,6 +941,9 @@ int main() {
     CheckFusedQkv(512, true, false, rng);
     CheckFusedQkv(512, true, true, rng);
     CheckFusedQkv(512, true, true, rng, 64);
+    CheckAttnEpilogue(2560, 2048, rng);
+    CheckAttnEpilogue(2560, 4096, rng);
+    CheckAttnEpilogue(512, 512, rng);
     CheckFusedSwiGlu(10240, 2560, 1, rng);
     CheckFusedSwiGlu(10240, 2560, 3, rng);
     CheckFusedSwiGlu(512, 512, 2, rng);

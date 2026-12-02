@@ -16,6 +16,7 @@
 #include "draft_vocab.hpp"
 #include "hip/gemv.hpp"
 #include "hip/swiglu_gemv.hpp"
+#include "hip/attn_epilogue.hpp"
 #include "hip/ggml/gemm.hpp"
 #include "hip/ggml/token.hpp"
 #include "hip/half_gemm.hpp"
@@ -49,6 +50,7 @@ struct Layout {
       draft_q, draft_attn, draft_o, draft_gate, draft_up, draft_act,
       draft_logits, draft_next, draft_candidates, draft_candidate_scratch;
   std::size_t ple_raw, ple_in, ple_scratch, ple_half;
+  std::size_t attn_epi_sync;
   std::size_t total;
 };
 
@@ -115,6 +117,7 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
   l.hsel = take(std::size_t{logit_rows} * c.hidden_size * f);
   l.logits = take(std::size_t{logit_rows} * vocab * f);
   l.partials = take(partial_floats * f);
+  l.attn_epi_sync = take(sizeof(std::uint32_t));
   l.wmma = take(WmmaGemvScratchBytes(static_cast<std::uint32_t>(max_cols)));
   const std::uint32_t q8_rows = std::max(rows, logit_rows);
   l.q8 = take(q8_rows > kSplitRows
@@ -361,6 +364,8 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
   hsel_ = reinterpret_cast<float*>(base + l.hsel);
   logits_ = reinterpret_cast<float*>(base + l.logits);
   partials_ = reinterpret_cast<float*>(base + l.partials);
+  attn_epi_sync_ = reinterpret_cast<std::uint32_t*>(base + l.attn_epi_sync);
+  HIP_CHECK(hipMemset(attn_epi_sync_, 0, sizeof(std::uint32_t)));
   q8_ = base + l.q8;
   wmma_ = base + l.wmma;
   x_half_ = base + l.x_half;
@@ -1453,9 +1458,6 @@ void Executor::ForwardEager(std::span<const Segment> segments,
     }
     }
 
-    Project(L.attn_output, attn_,
-            half ? x_half_ : Quantize(attn_, n, c.QDim(l)), n, o_,
-            attn_pack.hi != nullptr);
     // Expert layers also normalize the attention residual for the experts.
     const bool moe = !L.gate_up_exps.empty();
     const bool dense_half_only = !L.ffn_gate_up.empty()
@@ -1469,13 +1471,34 @@ void Executor::ForwardEager(std::span<const Segment> segments,
         prefill || dense_half_only
             ? WmmaPackOut{}
             : PackFor(!L.ffn_gate_up.empty() ? L.ffn_gate_up : L.ffn_gate, n);
-    PostAttentionNorm(o_, L.post_attn_norm.f32(), x_, L.ffn_norm.f32(),
-                      dense_half_only ? nullptr : h_, n, d, eps, stream_,
-                      prefill && !dense_fp32 ? q8_ : nullptr,
-                      moe ? L.pre_ffn_norm_2.f32() : nullptr,
-                      moe && !experts_half_only ? moe_h_ : nullptr,
-                      half ? x_half_ : nullptr,
-                      half && moe ? moe_x_half_ : nullptr, ffn_pack);
+    // F16-055: a single dense decode row on a binary16 attention
+    // output whose PostAttentionNorm below would run its plain
+    // FP32 form (no Q8_1 prefill rows, no expert second norm, no
+    // binary16 copy, no WMMA pack) takes the fused epilogue -- the
+    // projection GEMV and the residual finish in one launch. Every
+    // other shape keeps the Project + PostAttentionNorm pair; the
+    // fused op itself also refuses by shape without launching.
+    const bool fused_attn_epi =
+        n == 1 && !prefill && !half && !moe && !dense_half_only &&
+        ffn_pack.hi == nullptr && attn_pack.hi == nullptr &&
+        L.attn_output.type == core::GgmlType::kF16 &&
+        L.attn_output.rows == d &&
+        LaunchAttnOutputEpilogue(L.attn_output.data, attn_, o_,
+                                  L.post_attn_norm.f32(), x_,
+                                  L.ffn_norm.f32(), h_, d, c.QDim(l), eps,
+                                  attn_epi_sync_, stream_);
+    if (!fused_attn_epi) {
+      Project(L.attn_output, attn_,
+              half ? x_half_ : Quantize(attn_, n, c.QDim(l)), n, o_,
+              attn_pack.hi != nullptr);
+      PostAttentionNorm(o_, L.post_attn_norm.f32(), x_, L.ffn_norm.f32(),
+                        dense_half_only ? nullptr : h_, n, d, eps, stream_,
+                        prefill && !dense_fp32 ? q8_ : nullptr,
+                        moe ? L.pre_ffn_norm_2.f32() : nullptr,
+                        moe && !experts_half_only ? moe_h_ : nullptr,
+                        half ? x_half_ : nullptr,
+                        half && moe ? moe_x_half_ : nullptr, ffn_pack);
+    }
     const bool ffn_packed = ffn_pack.hi != nullptr;
     const void* fq = prefill && !dense_fp32 ? q8_
                      : half                 ? x_half_

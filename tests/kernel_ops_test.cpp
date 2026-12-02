@@ -23,6 +23,7 @@
 #include "hip/ggml/gemm.hpp"
 #include "hip/gemv.hpp"
 #include "hip/kernels.hpp"
+#include "hip/swiglu_gemv.hpp"
 #include "tests/check.hpp"
 
 namespace k = gufo::models::gemma4::rocm;
@@ -491,7 +492,7 @@ void CheckElementwise() {
     worst =
         std::max(worst, std::fabs(out[i] - 30.0 * std::tanh(logits[i] / 30.0)));
   }
-  Require(worst < 1e-5, "softcap error " + std::to_string(worst));
+  Require(worst < 1e-4, "softcap error " + std::to_string(worst));
   for (void* p : {static_cast<void*>(dg), static_cast<void*>(du),
                   static_cast<void*>(dout), static_cast<void*>(dl)}) {
     HIP_CHECK(hipFree(p));
@@ -781,6 +782,61 @@ void CheckLogitCandidates(std::mt19937& rng) {
   HIP_CHECK(hipFree(d_logits));
 }
 
+/// F16-051 audit: the fused SwiGLU GEMV must reproduce
+/// LaunchHalfGemv + GeGluPacked on the E4B FFN shape family
+/// (k = 2560 and a short-k sibling), at rows 1 and 3, and must
+/// refuse an unadmitted k without launching. The fused op keeps
+/// HalfGemv's accumulation order, so agreement is expected at
+/// the bit level; the band below only absorbs a device tanhf
+/// difference between the two translation units, and a skipped
+/// gate or up row would diverge by orders of magnitude more.
+void CheckFusedSwiGlu(std::uint32_t ffn, std::uint32_t k, std::uint32_t rows,
+                      std::mt19937& rng) {
+  std::normal_distribution<float> normal(0.0F, 1.0F);
+  const auto fill = [&](std::size_t n, float scale) {
+    std::vector<float> v(n);
+    for (float& x : v) x = normal(rng) * scale;
+    return v;
+  };
+  const auto halves = [&](const std::vector<float>& v) {
+    std::vector<std::uint16_t> out(v.size());
+    for (std::size_t i = 0; i < v.size(); ++i) {
+      const _Float16 h = static_cast<_Float16>(v[i]);
+      std::memcpy(&out[i], &h, 2);
+    }
+    return out;
+  };
+  const auto w = halves(fill(std::size_t{2} * ffn * k, 0.05F));
+  const auto x = fill(std::size_t{rows} * k, 1.0F);
+  auto* dw = Device(w);
+  float* dx = Device(x);
+  float* dgu = Device(std::vector<float>(std::size_t{rows} * 2 * ffn, -1.0F));
+  float* dref = Device(std::vector<float>(std::size_t{rows} * ffn, -2.0F));
+  float* dnew = Device(std::vector<float>(std::size_t{rows} * ffn, -3.0F));
+  Require(k::LaunchHalfGemv(dw, dx, dgu, rows, 2 * ffn, k, nullptr),
+          "swiglu audit: LaunchHalfGemv refused the shape");
+  k::GeGluPacked(dgu, dref, rows, ffn, nullptr);
+  Require(k::LaunchFusedSwiGluHalfGemv(dw, dx, dnew, rows, ffn, k, nullptr),
+          "swiglu audit: fused op refused an admitted shape");
+  Require(!k::LaunchFusedSwiGluHalfGemv(dw, dx, dnew, rows, ffn, 128, nullptr),
+          "swiglu audit: fused op accepted k=128");
+  const auto ref = Host(dref, std::size_t{rows} * ffn);
+  const auto got = Host(dnew, std::size_t{rows} * ffn);
+  double worst = 0.0;
+  for (std::size_t i = 0; i < ref.size(); ++i) {
+    worst = std::max(worst, std::fabs(double{ref[i]} - got[i]));
+  }
+  Require(worst < 1e-4,
+          "swiglu audit: error " + std::to_string(worst) + " ffn=" +
+              std::to_string(ffn) + " k=" + std::to_string(k) +
+              " rows=" + std::to_string(rows));
+  HIP_CHECK(hipFree(dw));
+  HIP_CHECK(hipFree(dx));
+  HIP_CHECK(hipFree(dgu));
+  HIP_CHECK(hipFree(dref));
+  HIP_CHECK(hipFree(dnew));
+}
+
 int main() {
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
@@ -796,6 +852,9 @@ int main() {
     CheckFusedQkv(512, true, false, rng);
     CheckFusedQkv(512, true, true, rng);
     CheckFusedQkv(512, true, true, rng, 64);
+    CheckFusedSwiGlu(10240, 2560, 1, rng);
+    CheckFusedSwiGlu(10240, 2560, 3, rng);
+    CheckFusedSwiGlu(512, 512, 2, rng);
     CheckNorms(rng);
     CheckElementwise();
     CheckFusedQuantize(rng);

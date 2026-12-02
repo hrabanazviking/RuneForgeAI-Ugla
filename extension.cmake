@@ -80,6 +80,7 @@ if(TARGET gufo_gemma4_hip)
     SOURCES
       hip/attention_wmma.hip.cpp
       hip/qkv_post.hip.cpp
+      hip/swiglu_gemv.hip.cpp
       hip/gemv.hip.cpp
       hip/moe.hip.cpp
       hip/ple_proj.hip.cpp

@@ -15,6 +15,7 @@
 #include "continuation_hooks.hpp"
 #include "draft_vocab.hpp"
 #include "hip/gemv.hpp"
+#include "hip/swiglu_gemv.hpp"
 #include "hip/ggml/gemm.hpp"
 #include "hip/ggml/token.hpp"
 #include "hip/half_gemm.hpp"
@@ -1342,11 +1343,24 @@ void Executor::Forward(std::span<const Segment> segments,
     } else if (!L.ffn_gate_up.empty() && !prefill) {
       // One projection writes [gate | up] rows; GeGLU packs its rows for a
       // WMMA down projection.
-      Project(L.ffn_gate_up, h_, fq, n, gate_, ffn_packed);
       const bool act_fp32 = !half_only({&L.ffn_down});
       down_pack = act_fp32 ? PackFor(L.ffn_down, n) : WmmaPackOut{};
-      GeGluPacked(gate_, act_fp32 ? act_ : nullptr, n, c.ffn_size, stream_,
-                  half ? x_half_ : nullptr, down_pack);
+      // F16-051: a binary16 gate_up whose down projection takes no
+      // WMMA pack takes the fused SwiGLU GEMV instead -- one pass
+      // computes both rows and applies GeGLU from registers, so
+      // the FP32 [gate | up] intermediate is never materialized.
+      // Shapes the fused op refuses keep the two-pass path below.
+      const bool fused_swiglu =
+          act_fp32 && down_pack.hi == nullptr &&
+          L.ffn_gate_up.type == core::GgmlType::kF16 &&
+          LaunchFusedSwiGluHalfGemv(L.ffn_gate_up.data, h_, act_, n,
+                                    c.ffn_size, L.ffn_gate_up.cols,
+                                    stream_);
+      if (!fused_swiglu) {
+        Project(L.ffn_gate_up, h_, fq, n, gate_, ffn_packed);
+        GeGluPacked(gate_, act_fp32 ? act_ : nullptr, n, c.ffn_size, stream_,
+                    half ? x_half_ : nullptr, down_pack);
+      }
       down_in = act_;
       gq = half ? x_half_ : Quantize(act_, n, c.ffn_size);
     } else {

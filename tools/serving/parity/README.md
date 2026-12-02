@@ -14,7 +14,13 @@ and model at matched depth and diffs them.
   (F16-004 protocol). Rows with a >5% tg delta, a byte mismatch, or a
   depth mismatch are reported as NAMED ROWS; nothing is averaged away.
   The output JSON includes a byte-identity check (sha256 of the
-  generated text from each path) for every row.
+  generated text from each path) for every row. Thinking is pinned
+  OFF on both paths: a thinking model streams reasoning in a
+  separate SSE field (`delta.reasoning_content`) and can spend the
+  whole token budget there, leaving the content stream empty while
+  the in-process path shows final text -- an unmatched construction,
+  not a parity signal. Any reasoning emitted despite think-off is
+  captured and reported as a named row.
 - `run_parity.sh` -- flock-guarded runner: holds
   `~/src/.gufo-sr-gpu.lock`, verifies the resident supervisor pid
   before and after, and prints MemAvailable. Side instances only;

@@ -53,6 +53,15 @@ public:
     return layer_trace_;
   }
 
+  /// Raw PLE rows gathered by the latest Forward call (F16-020,
+  /// ple_gather.hpp): [row][ple_total], one row per token of the call,
+  /// unscaled (PLE_SPEC.md section 3.2). Empty when the model carries no
+  /// per-layer embeddings. F16-021 builds ple_in from these rows.
+  [[nodiscard]] const std::vector<float>& PerLayerTokenEmbeddings()
+      const noexcept {
+    return ple_raw_;
+  }
+
   [[nodiscard]] std::uint32_t Position() const noexcept { return position_; }
   void Reset();
 
@@ -77,6 +86,7 @@ private:
   std::vector<std::vector<float>> values_;
   bool trace_{false};
   std::vector<float> layer_trace_;
+  std::vector<float> ple_raw_;
 };
 
 }  // namespace gufo::models::gemma4

@@ -1,6 +1,7 @@
 #include "reference.hpp"
 
 #include "layer_scalar.hpp"
+#include "ple_gather.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -73,6 +74,7 @@ void Reference::Reset() {
   keys_.assign(weights_.config.num_layers, {});
   values_.assign(weights_.config.num_layers, {});
   layer_trace_.clear();
+  ple_raw_.clear();
 }
 
 /// Q8_1 round trip: per 32 values d = amax / 127 (stored as binary16) and
@@ -282,6 +284,23 @@ void Reference::Forward(std::span<const TokenId> tokens,
           "gemma4 reference: unsupported token embedding type");
     for (std::size_t i = 0; i < d; ++i) {
       x[r * d + i] *= embed_scale;
+    }
+  }
+  // PLE step 0 (F16-020, PLE_SPEC.md section 3.2): gather the raw
+  // per-layer embedding row of every token of this call, from the token
+  // ids themselves -- in decode that is the single newly sampled token.
+  // The rows are recomputed fresh for every call and never enter the KV
+  // cache (PLE_SPEC.md section 8). F16-021 builds ple_in from them.
+  ple_raw_.clear();
+  if (c.HasPerLayerEmbeddings()) {
+    const std::size_t ple_total = c.PerLayerInputTotal();
+    ple_raw_.resize(n * ple_total);
+    for (std::size_t r = 0; r < n; ++r) {
+      if (!GatherPerLayerTokenEmbeddings(
+              weights_.per_layer_token_embd, tokens[r],
+              std::span<float>(ple_raw_.data() + r * ple_total, ple_total)))
+        throw std::invalid_argument(
+            "gemma4 reference: unsupported per-layer embedding type");
     }
   }
   // Image rows take the encoder output unscaled and, in sliding layers, see

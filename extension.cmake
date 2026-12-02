@@ -198,6 +198,9 @@ _gemma4_test(ple_proj "cpu"
 _gemma4_test(ple_proj_ops "hip;gpu;gfx1151"
   SOURCES tests/ple_proj_ops_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
+_gemma4_test(ple_gather "cpu"
+  SOURCES tests/ple_gather_test.cpp
+  LINK_LIBRARIES gufo_gemma4_reference gufo_gemma4)
 _gemma4_test(kv_cache_format "cpu"
   SOURCES tests/kv_cache_format_test.cpp LINK_LIBRARIES gufo_gemma4)
 _gemma4_test(cycle_trace "cpu;speculative"

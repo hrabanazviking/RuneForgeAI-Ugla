@@ -318,6 +318,14 @@ public:
         .prompt_state_bytes_per_token = std::nullopt,
         .prompt_admission_budget_bytes = std::nullopt,
         .prompt_admission_available_bytes = {},
+        // S9/S10 (F16-039): no demand-mapped session state — sessions
+        // allocate their whole context up front and share no pages, so
+        // mem::FitSessions keeps the full-context check; and no expert
+        // cache claim — Gemma 4 streams no experts through the prompt
+        // cache, so AutomaticRetainedBytes returns the measured
+        // snapshot capacity unchanged.
+        .demand_mapped_state_bytes = std::nullopt,
+        .expert_cache = {},
     };
   }
 

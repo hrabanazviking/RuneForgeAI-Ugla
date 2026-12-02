@@ -13,8 +13,8 @@ namespace gufo::models::gemma4 {
 /// MTP drafter. Every value is read from the file; the checks only bound what
 /// this runtime implements: text layers with interleaved sliding-window and
 /// global attention, either dense or with routed experts beside the dense
-/// MLP in every layer (26B-A4B), no per-layer embeddings and no KV sharing
-/// inside the target.
+/// MLP in every layer (26B-A4B), optional per-layer embeddings (PLE, E4B)
+/// and target layers that share KV with an earlier layer (E4B).
 /// Routed experts per token and experts per layer the kernels support.
 inline constexpr std::uint32_t kMaxExpertsUsed = 8;
 inline constexpr std::uint32_t kMaxExperts = 256;
@@ -44,11 +44,25 @@ struct Config {
   std::uint32_t experts_used{0};     ///< 8 routed experts per token.
   std::uint32_t expert_ffn_size{0};  ///< 704 per expert projection.
 
+  // Per-layer embeddings (PLE, E4B targets); zero on plain targets and
+  // drafts. The stacked per-layer width is num_layers * per_layer_input_dim
+  // (42 * 256 = 10752 on the E4B ladder).
+  std::uint32_t per_layer_input_dim{0};  ///< embedding_length_per_layer_input.
+
   // Draft (`gemma4-assistant`) only.
   std::uint32_t target_hidden_size{0};  ///< embedding_length_out, 5376.
-  std::uint32_t shared_kv_layers{0};    ///< Draft layers reading target KV.
+  /// Layers reading another layer's KV: every layer on a draft; the
+  /// trailing shared_kv_layers layers on an E4B target.
+  std::uint32_t shared_kv_layers{0};
 
   [[nodiscard]] bool HasExperts() const noexcept { return num_experts != 0; }
+  [[nodiscard]] bool HasPerLayerEmbeddings() const noexcept {
+    return per_layer_input_dim != 0;
+  }
+  /// Width of the stacked per-layer input (blocks x PLE dim); 0 without PLE.
+  [[nodiscard]] std::uint32_t PerLayerInputTotal() const noexcept {
+    return num_layers * per_layer_input_dim;
+  }
   [[nodiscard]] bool IsSliding(std::uint32_t layer) const noexcept {
     return sliding[layer] != 0;
   }
@@ -74,8 +88,9 @@ struct Config {
       std::uint32_t draft_layer, const Config& target) const noexcept;
 
   /// Reads a `gemma4` target. Rejects variants this runtime does not
-  /// implement (per-layer embeddings, KV-shared target layers, more than
-  /// kMaxExpertsUsed routed experts per token).
+  /// implement (more than kMaxExpertsUsed routed experts per token, a
+  /// per-layer embedding width inconsistent with the PLE tensor shapes,
+  /// or a shared-KV count that leaves no layer owning KV).
   [[nodiscard]] static std::optional<Config> FromGguf(
       const core::GgufReader& reader, std::string* error_msg = nullptr);
 

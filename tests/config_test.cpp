@@ -124,10 +124,6 @@ void CheckRejections() {
   reject("gemma4.attention.key_length_swa", std::uint32_t{48},
          "head dimension not a multiple of 64");
   reject("gemma4.rope.dimension_count", std::uint32_t{64}, "partial rope");
-  reject("gemma4.embedding_length_per_layer_input", std::uint32_t{256},
-         "per-layer embeddings");
-  reject("gemma4.attention.shared_kv_layers", std::uint32_t{1},
-         "KV-shared target layers");
   reject("gemma4.attention.sliding_window", std::uint32_t{0}, "zero window");
   reject("gemma4.rope.freq_base", -1.0F, "negative rope base");
   for (const char* key :
@@ -357,6 +353,115 @@ void CheckWeights() {
   rejects(wrong, "missing output norm accepted");
 }
 
+/// Parses metadata + tensors and also returns the rejection message.
+std::pair<std::optional<g4::Config>, std::string> ParseFull(
+    const Metadata& metadata, const Tensors& tensors) {
+  GgufImage image(metadata, tensors);
+  Require(image.reader() != nullptr,
+          "in-memory GGUF rejected: " + image.error());
+  std::string error;
+  auto config = g4::Config::FromGguf(*image.reader(), &error);
+  Require(config.has_value() == error.empty(),
+          "error message must accompany every rejection");
+  return {config, error};
+}
+
+/// The miniature target widened to a PLE model: PLE dim 16 over 2 layers
+/// stacks to a 32-wide per-layer input (the E4B ladder: 256 over 42 layers
+/// stacks to 10752, hidden 2560, vocab 262144).
+Metadata PleMetadata() {
+  Metadata m = TargetMetadata();
+  m["gemma4.embedding_length_per_layer_input"] = std::uint32_t{16};
+  return m;
+}
+
+Tensors PleTensors(const g4::Config& c, std::uint64_t vocab) {
+  Tensors t = TargetTensors(c, vocab);
+  const std::uint64_t total = c.PerLayerInputTotal();
+  t["per_layer_token_embd.weight"] = {
+      {total, vocab}, GgmlType::kF32, Zeros(total * vocab * 4)};
+  t["per_layer_model_proj.weight"] = {
+      {c.hidden_size, total}, GgmlType::kF32, Zeros(c.hidden_size * total * 4)};
+  t["per_layer_proj_norm.weight"] = F32(c.per_layer_input_dim);
+  return t;
+}
+
+void CheckPerLayerConfig() {
+  const auto base = Parse(TargetMetadata());
+  Require(base.has_value(), "base miniature rejected");
+  Require(!base->HasPerLayerEmbeddings() && base->per_layer_input_dim == 0,
+          "dense miniature must not carry PLE");
+  const auto ple_base = Parse(PleMetadata());
+  Require(ple_base.has_value() && ple_base->PerLayerInputTotal() == 32,
+          "metadata-only PLE miniature rejected");
+  const Tensors tensors = PleTensors(*ple_base, 96);
+  {
+    const auto [c, error] = ParseFull(PleMetadata(), tensors);
+    Require(c.has_value(), "valid PLE miniature rejected: " + error);
+    Require(c->HasPerLayerEmbeddings() && c->per_layer_input_dim == 16 &&
+                c->PerLayerInputTotal() == 32,
+            "PLE width fields");
+  }
+  const auto rejects = [&](const Metadata& meta, const Tensors& wrong,
+                           const char* needle, const char* what) {
+    const auto [c, error] = ParseFull(meta, wrong);
+    Require(!c.has_value() && error.find(needle) != std::string::npos,
+            std::string(what) + " (error: " + error + ")");
+  };
+  // A PLE width that disagrees with the stacked token table fails by name.
+  Metadata wrong_dim = PleMetadata();
+  wrong_dim["gemma4.embedding_length_per_layer_input"] = std::uint32_t{8};
+  rejects(wrong_dim, tensors, "per_layer_token_embd", "PLE dim vs token table");
+  // The projection must be [hidden, blocks x ple].
+  Tensors wrong_proj = tensors;
+  wrong_proj["per_layer_model_proj.weight"] = {
+      {64, 16}, GgmlType::kF32, Zeros(64 * 16 * 4)};
+  rejects(PleMetadata(), wrong_proj, "per_layer_model_proj",
+          "PLE model projection shape");
+  // The projection norm must be exactly the PLE width.
+  Tensors wrong_norm = tensors;
+  wrong_norm["per_layer_proj_norm.weight"] = F32(8);
+  rejects(PleMetadata(), wrong_norm, "per_layer_proj_norm", "PLE norm shape");
+  // PLE declared but its tensors absent from a real (tensor-carrying) file.
+  rejects(PleMetadata(), TargetTensors(*base, 96), "per_layer_token_embd",
+          "PLE declared without its tensors");
+  // PLE tensors present but the width metadata says none.
+  rejects(TargetMetadata(), tensors, "embedding_length_per_layer_input",
+          "PLE tensors without the width metadata");
+  // A partially present PLE surface fails by the missing tensor's name.
+  Tensors partial = tensors;
+  partial.erase("per_layer_model_proj.weight");
+  rejects(PleMetadata(), partial, "per_layer_model_proj", "missing PLE tensor");
+}
+
+void CheckSharedKvConfig() {
+  const auto base = Parse(TargetMetadata());
+  Tensors tensors = TargetTensors(*base, 96);
+  tensors.erase("blk.1.attn_k.weight");
+  Metadata shared = TargetMetadata();
+  shared["gemma4.attention.shared_kv_layers"] = std::uint32_t{1};
+  {
+    const auto [c, error] = ParseFull(shared, tensors);
+    Require(c.has_value(), "shared-KV miniature rejected: " + error);
+    Require(c->shared_kv_layers == 1, "shared-KV count recorded");
+  }
+  // The count must agree with which layers actually carry attn_k.
+  {
+    const auto [c, error] =
+        ParseFull(shared, TargetTensors(*base, 96));
+    Require(!c.has_value() &&
+                error.find("shared_kv_layers") != std::string::npos,
+            "shared-KV count vs attn_k tensors (error: " + error + ")");
+  }
+  // Sharing in every layer leaves no KV source.
+  Metadata all_shared = TargetMetadata();
+  all_shared["gemma4.attention.shared_kv_layers"] = std::uint32_t{2};
+  const auto [c, error] = ParseFull(all_shared, tensors);
+  Require(!c.has_value() &&
+              error.find("shared_kv_layers") != std::string::npos,
+          "all layers sharing KV (error: " + error + ")");
+}
+
 }  // namespace
 
 int main() {
@@ -366,5 +471,7 @@ int main() {
     CheckExpertConfig();
     CheckWeights();
     CheckExpertWeights();
+    CheckPerLayerConfig();
+    CheckSharedKvConfig();
   });
 }

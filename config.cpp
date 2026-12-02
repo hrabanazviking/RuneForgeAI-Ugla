@@ -112,6 +112,87 @@ struct Reader {
   }
 };
 
+/// Validates a nonzero PLE width against the global PLE tensor shapes
+/// (PLE census: per_layer_token_embd [blocks*ple, vocab],
+/// per_layer_model_proj [hidden, blocks*ple], per_layer_proj_norm [ple]).
+/// Tensor headers are all the config stage may judge: when an image carries
+/// no PLE tensors at all (a metadata-only fixture), presence is left for
+/// the binding stage; when it carries any of them, all three must be
+/// present with exactly the shapes the width implies.
+void ValidatePerLayerInputs(Reader& r, const Config& c) {
+  const std::uint64_t total =
+      static_cast<std::uint64_t>(c.num_layers) * c.per_layer_input_dim;
+  if (total > 0xffffffffULL) {
+    r.Fail("gemma4 per-layer input width (block_count x "
+           "embedding_length_per_layer_input) overflows");
+    return;
+  }
+  const auto* token_embd = r.gguf.FindTensor("per_layer_token_embd.weight");
+  const auto* model_proj = r.gguf.FindTensor("per_layer_model_proj.weight");
+  const auto* proj_norm = r.gguf.FindTensor("per_layer_proj_norm.weight");
+  if (token_embd == nullptr && model_proj == nullptr && proj_norm == nullptr) {
+    // A PLE width with no PLE tensors anywhere in the image is inconsistent
+    // only when the image does carry tensors (a real file); a header-only
+    // image defers presence to binding. The census files carry all three.
+    if (r.gguf.GetTensorCount() != 0) {
+      r.Fail("gemma4 per-layer embeddings declared by "
+             "embedding_length_per_layer_input but per_layer_token_embd.weight "
+             "is missing");
+    }
+    return;
+  }
+  const auto shape = [](const core::GgufTensorInfo* info) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < info->dimensions.size(); ++i) {
+      out += (i == 0 ? "" : ", ") + std::to_string(info->dimensions[i]);
+    }
+    return out + "]";
+  };
+  if (token_embd == nullptr) {
+    r.Fail("gemma4 per_layer_token_embd.weight is missing");
+    return;
+  }
+  if (model_proj == nullptr) {
+    r.Fail("gemma4 per_layer_model_proj.weight is missing");
+    return;
+  }
+  if (proj_norm == nullptr) {
+    r.Fail("gemma4 per_layer_proj_norm.weight is missing");
+    return;
+  }
+  std::uint64_t vocab = 0;
+  if (const auto* embd = r.gguf.FindTensor("token_embd.weight");
+      embd != nullptr && embd->dimensions.size() == 2) {
+    vocab = embd->dimensions[1];
+  }
+  if (token_embd->dimensions.size() != 2 || token_embd->dimensions[0] != total ||
+      (vocab != 0 && token_embd->dimensions[1] != vocab)) {
+    r.Fail("gemma4 per_layer_token_embd.weight has shape " + shape(token_embd) +
+           ", expected [" + std::to_string(total) + ", " +
+           (vocab != 0 ? std::to_string(vocab) : std::string("vocab")) +
+           "] for embedding_length_per_layer_input=" +
+           std::to_string(c.per_layer_input_dim));
+    return;
+  }
+  if (model_proj->dimensions.size() != 2 ||
+      model_proj->dimensions[0] != c.hidden_size ||
+      model_proj->dimensions[1] != total) {
+    r.Fail("gemma4 per_layer_model_proj.weight has shape " + shape(model_proj) +
+           ", expected [" + std::to_string(c.hidden_size) + ", " +
+           std::to_string(total) +
+           "] for embedding_length_per_layer_input=" +
+           std::to_string(c.per_layer_input_dim));
+    return;
+  }
+  if (proj_norm->dimensions.size() != 1 ||
+      proj_norm->dimensions[0] != c.per_layer_input_dim) {
+    r.Fail("gemma4 per_layer_proj_norm.weight has shape " + shape(proj_norm) +
+           ", expected [" + std::to_string(c.per_layer_input_dim) +
+           "] for embedding_length_per_layer_input=" +
+           std::to_string(c.per_layer_input_dim));
+  }
+}
+
 /// Fields shared by the target and the drafter; `r.prefix` selects the
 /// architecture namespace.
 Config ReadCommon(Reader& r) {
@@ -197,8 +278,17 @@ Config ReadCommon(Reader& r) {
       return c;
     }
   }
-  if (r.U32("embedding_length_per_layer_input", false, 0) != 0) {
-    r.Fail("gemma4 per-layer embeddings are not supported");
+  c.per_layer_input_dim = r.U32("embedding_length_per_layer_input", false, 0);
+  if (!r.ok) {
+    return c;
+  }
+  if (c.per_layer_input_dim != 0) {
+    ValidatePerLayerInputs(r, c);
+  } else if (r.gguf.FindTensor("per_layer_token_embd.weight") != nullptr ||
+             r.gguf.FindTensor("per_layer_model_proj.weight") != nullptr ||
+             r.gguf.FindTensor("per_layer_proj_norm.weight") != nullptr) {
+    r.Fail("gemma4 per-layer embedding tensors present but "
+           "gemma4.embedding_length_per_layer_input is 0 or missing");
   }
   return c;
 }
@@ -236,8 +326,31 @@ std::optional<Config> Config::FromGguf(const core::GgufReader& gguf,
     return std::nullopt;
   }
   c.final_logit_softcap = r.F32("final_logit_softcapping", false, 0.0F);
-  if (r.U32("attention.shared_kv_layers", false, 0) != 0) {
-    r.Fail("gemma4 targets with shared KV layers are not supported");
+  // E4B targets share KV in their trailing layers (18 of 42 on the ladder:
+  // blocks 24..41 read an earlier layer's KV). Admit and record the count;
+  // it must leave at least one layer owning KV, and when the image carries
+  // tensors the own-KV prefix must match it exactly (attn_k present on the
+  // first num_layers - shared layers, absent on the shared tail).
+  c.shared_kv_layers = r.U32("attention.shared_kv_layers", false, 0);
+  if (r.ok && c.shared_kv_layers >= c.num_layers) {
+    r.Fail("gemma4 attention.shared_kv_layers must leave at least one "
+           "layer owning KV");
+  }
+  if (r.ok && c.shared_kv_layers != 0 &&
+      gguf.FindTensor("blk.0.attn_k.weight") != nullptr) {
+    const std::uint32_t own = c.num_layers - c.shared_kv_layers;
+    for (std::uint32_t l = 0; l < c.num_layers; ++l) {
+      const bool has_k =
+          gguf.FindTensor("blk." + std::to_string(l) + ".attn_k.weight") !=
+          nullptr;
+      if (has_k != (l < own)) {
+        r.Fail("gemma4 attention.shared_kv_layers=" +
+               std::to_string(c.shared_kv_layers) +
+               " disagrees with the attn_k tensors at layer " +
+               std::to_string(l));
+        break;
+      }
+    }
   }
   c.num_experts = r.U32("expert_count", false, 0);
   if (r.ok && c.num_experts != 0) {
@@ -285,6 +398,10 @@ std::optional<Config> Config::DraftFromGguf(const core::GgufReader& gguf,
   }
   Config c = ReadCommon(r);
   if (!r.ok) {
+    return std::nullopt;
+  }
+  if (c.per_layer_input_dim != 0) {
+    r.Fail("gemma4-assistant drafts do not carry per-layer embeddings");
     return std::nullopt;
   }
   c.target_hidden_size = r.U32("embedding_length_out");

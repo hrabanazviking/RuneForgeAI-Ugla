@@ -660,7 +660,7 @@ bool LaunchQwenWmmaAttention(
       .has_k_cache_f16 = k_cache_f16 != nullptr,
       .has_v_cache_f16 = v_cache_f16 != nullptr,
   };
-  if (!detail::IsTiledAttentionSupported(support_params) ||
+  if (!detail::IsWmmaAttentionSupported(support_params) ||
       first_query >= batch_size || first_query % kWmmaQueryRows != 0) {
     return false;
   }

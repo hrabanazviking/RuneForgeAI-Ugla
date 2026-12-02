@@ -84,6 +84,28 @@ void TestBackendSupportPredicates() {
   params = valid;
   params.has_v_cache_f16 = false;
   Check(!IsTiledAttentionSupported(params), "missing V cache is rejected");
+
+  using gufo::hip::detail::IsWmmaAttentionSupported;
+  Check(IsWmmaAttentionSupported(valid), "WMMA keeps the native geometry");
+  const AttentionSupportParams zen{.batch_size = 1024,
+                                   .start_pos = 0,
+                                   .max_context = 4096,
+                                   .num_heads = 32,
+                                   .num_kv_heads = 8,
+                                   .head_dim = 128,
+                                   .has_k_cache_f16 = true,
+                                   .has_v_cache_f16 = true};
+  Check(IsTiledAttentionSupported(zen), "dense-Qwen3 geometry admitted");
+  Check(!IsWmmaAttentionSupported(zen), "WMMA rejects the 128 geometry");
+  params = zen;
+  params.num_heads = 24;
+  Check(!IsTiledAttentionSupported(params), "cross-mutation heads rejected");
+  params = zen;
+  params.num_kv_heads = 4;
+  Check(!IsTiledAttentionSupported(params), "cross-mutation KV heads rejected");
+  params = zen;
+  params.head_dim = 256;
+  Check(!IsTiledAttentionSupported(params), "cross-mutation head dim rejected");
 }
 
 void TestDecodeSplitPolicy() {

@@ -464,8 +464,21 @@ public:
     resources->allocate =
         [&ledger](const cache::PayloadRequest& request)
         -> cache::ComponentCaptureBuffer {
+      // Full append-row chunks arrive as kBackingAssigned. The ledger's
+      // Reserve() refuses that category (and kBackingMaterialized): its
+      // committed form is kBackingMaterialized, reached in the pooled
+      // providers by ReserveBacking + Convert(). This allocator owns no
+      // backing pool, so admit chunk payloads through ReserveShared --
+      // the ledger's outside-the-pool committed charge, whose category
+      // after Convert() is exactly the kBackingMaterialized that
+      // Payload::Committed and ValidatePayload require for a
+      // kBackingAssigned request. (Without this, every capture covering
+      // a full 64-row chunk threw "ledger reserve requires a nonzero
+      // allocation category" and prefix reuse never happened.)
       auto reservation = std::make_shared<cache::ResourceReservation>(
-          ledger.Reserve(request.category, request.bytes));
+          request.category == cache::ResourceCategory::kBackingAssigned
+              ? ledger.ReserveShared(request.bytes)
+              : ledger.Reserve(request.category, request.bytes));
       auto data = std::make_shared<std::vector<std::byte>>(request.bytes);
       const std::span<std::byte> bytes(*data);
       return {bytes,

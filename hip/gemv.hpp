@@ -27,7 +27,12 @@ inline constexpr std::uint32_t kMaxHalfGemvRows = 16;
 /// y[r][m] = W x[r] for binary16 W ([m][k], k % 8 == 0) and `rows` (1 to
 /// kMaxHalfGemvRows) FP32 activation rows: decode, verification and drafter
 /// projections. Each row's FMA order depends only on k, so every batch width
-/// rounds a row identically. Returns false without launching otherwise.
+/// rounds a row identically -- with one named exception (F16-049): on the
+/// LDS-staged dispatch (rows >= 2, k % 256 == 0, k <= 4096, m >= 8192) a
+/// batch row's units accumulate in increasing order instead of the
+/// slice-interleaved order, so batch rows there round within the A-111
+/// band of the single-row result rather than bit-identically. Single-row
+/// calls never take that path. Returns false without launching otherwise.
 [[nodiscard]] bool LaunchHalfGemv(const void* w, const float* x, float* y,
                                   std::uint32_t rows, std::uint32_t m,
                                   std::uint32_t k, hipStream_t stream);

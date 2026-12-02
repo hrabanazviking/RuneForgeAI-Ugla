@@ -319,15 +319,33 @@ void CheckHalfShape(std::size_t m, std::size_t k, std::mt19937& rng) {
   HIP_CHECK(hipDeviceSynchronize());
   HIP_CHECK(hipMemcpy(one.data(), dy, one.size() * 4, hipMemcpyDeviceToHost));
   std::vector<float> batch(kRows * m);
+  // F16-049: the LDS-staged dispatch (rows >= 2, k % 256 == 0,
+  // k <= 4096, m >= 8192) reassociates a batch row's accumulation
+  // (units in increasing order), so batch rows there are graded
+  // against the single-row results in the A-111 band instead of
+  // bit-identically; every other shape keeps the bitwise contract.
+  const bool lds_shape = k % 256 == 0 && k <= 4096 && m >= 8192;
   for (std::size_t width = 2; width <= kRows; ++width) {
     HIP_CHECK(hipMemset(dy, 0xFF, width * m * sizeof(float)));
     gemv(dw, width, dx, dy);
     HIP_CHECK(hipDeviceSynchronize());
     HIP_CHECK(
         hipMemcpy(batch.data(), dy, width * m * 4, hipMemcpyDeviceToHost));
-    Require(
-        std::memcmp(batch.data(), one.data(), width * m * 4) == 0,
-        name + ": width " + std::to_string(width) + " differs from one row");
+    if (lds_shape) {
+      double worst_batch = 0.0;
+      for (std::size_t i = 0; i < width * m; ++i) {
+        worst_batch =
+            std::max(worst_batch, std::fabs(static_cast<double>(batch[i] - one[i])));
+      }
+      Require(worst_batch < 1e-4,
+              name + ": width " + std::to_string(width) +
+                  " LDS batch row outside the A-111 band: " +
+                  std::to_string(worst_batch));
+    } else {
+      Require(
+          std::memcmp(batch.data(), one.data(), width * m * 4) == 0,
+          name + ": width " + std::to_string(width) + " differs from one row");
+    }
   }
 
   std::vector<float> row(k);
@@ -854,7 +872,8 @@ int main() {
     // 26B [q | k], attention output, [gate | up], down.
     const std::pair<std::size_t, std::size_t> half_shapes[] = {
         {8192, 5376}, {4096, 5376}, {18432, 5376}, {43008, 5376}, {5376, 21504},
-        {9216, 2816}, {2816, 8192}, {4224, 2816},  {2816, 2112}};
+        {9216, 2816}, {2816, 8192}, {4224, 2816},  {2816, 2112},
+        {20480, 2560}};  // E4B [gate | up]: an F16-049 LDS-staged shape
     for (const auto& [m, k] : half_shapes) {
       CheckHalfShape(m, k, rng);
     }

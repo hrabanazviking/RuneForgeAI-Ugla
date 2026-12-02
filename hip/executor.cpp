@@ -797,7 +797,8 @@ void Executor::ProjectHalf(const DeviceTensor& w, const float* x,
                            const void* xq, std::uint32_t rows, float* y) {
   if (rows <= kSplitRows) {
     // One kernel at every decode width: verification rows round like
-    // single tokens.
+    // single tokens (bit-identically, except on the F16-049 LDS-staged
+    // shapes, where they round within the A-111 band -- see gemv.hpp).
     if (!LaunchHalfGemv(w.data, x, y, rows, w.rows, w.cols, stream_)) {
       throw std::runtime_error("gemma4 binary16 projection shape unsupported");
     }

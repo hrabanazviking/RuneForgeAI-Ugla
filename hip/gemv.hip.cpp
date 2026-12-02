@@ -319,11 +319,114 @@ __global__ void __launch_bounds__(kWave* kWavesPerBlock)
   }
 }
 
+
+/// LDS-staged batched GEMV (F16-049): where a weight pass serves
+/// several activation rows (batched decode, verification steps), one
+/// block computes eight consecutive output rows (one wave each) and
+/// stages each 256-value unit of the batch activations in LDS once --
+/// row-major xs[r][pos], row stride 264 floats (the +8 pad shifts the
+/// float4 phases, K3) -- instead of every output row's block
+/// re-loading all of x from global memory. Staging and read-back are
+/// both float4-vectorized; the staged tile is read back as two float4
+/// LDS loads per batch row. Weight bytes are read exactly once, as in
+/// the generic kernel. Dispatched only where the measured win lives:
+/// rows >= 2, k % 256 == 0, k <= 4096, m >= 8192 (gate_up, lm_head and
+/// model_proj shapes at k = 2560: +5..+27% kernel time at rows 2/4/8;
+/// long-K and small-m shapes keep the generic kernel -- ffn_down at
+/// k = 10240 measured -39% under staging, the small shapes are
+/// launch/barrier-bound). Accumulation: per row, units in increasing
+/// order, lane-local FMA chain in position order, then the same fixed
+/// xor tree -- a reassociation of the generic kernel's
+/// slice-interleaved order, graded A-111 (F16-049 record: max abs
+/// 2.9e-06 vs the generic kernel across the census shapes). Rows == 1
+/// never takes this path, so single-stream decode rounds exactly as
+/// before; batch rows on these shapes round within the A-111 band of
+/// the single-row result instead of bit-identically (gemv.hpp).
+template<int kRows>
+__global__ void __launch_bounds__(kWave* kWavesPerBlock)
+    HalfGemvLdsKernel(const __half* __restrict__ w,
+                      const float* __restrict__ x, float* __restrict__ y,
+                      std::uint32_t m, std::uint32_t k) {
+  __shared__ float xs[kRows][264];
+  const int lane = threadIdx.x % kWave;
+  const int wave = threadIdx.x / kWave;
+  const std::uint32_t row = blockIdx.x * kWavesPerBlock + wave;
+  const std::uint32_t units = k / 256;
+  float acc[kRows];
+#pragma unroll
+  for (int r = 0; r < kRows; ++r) {
+    acc[r] = 0.0F;
+  }
+  const __half* wrow = w + static_cast<std::size_t>(row) * k;
+  for (std::uint32_t unit = 0; unit < units; ++unit) {
+    const std::uint32_t base = unit * 256;
+    const int chunks = static_cast<int>(k) / 4;
+    const int uchunk = static_cast<int>(base) / 4;
+    for (int idx = threadIdx.x; idx < kRows * 64;
+         idx += kWave * kWavesPerBlock) {
+      const int r = idx / 64;
+      const int c = idx % 64;
+      const int src = uchunk + c;
+      float4 v = make_float4(0.0F, 0.0F, 0.0F, 0.0F);
+      if (src < chunks) {
+        v = reinterpret_cast<const float4*>(x +
+                                            static_cast<std::size_t>(r) * k)[src];
+      }
+      reinterpret_cast<float4*>(xs[r])[c] = v;
+    }
+    __syncthreads();
+    if (row < m) {
+      const std::uint32_t at = base + static_cast<std::uint32_t>(lane) * 8;
+      const uint4 pk = *reinterpret_cast<const uint4*>(wrow + at);
+      const std::uint32_t words[4] = {pk.x, pk.y, pk.z, pk.w};
+      float wv[8];
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        const __half2 pair = __builtin_bit_cast(__half2, words[i]);
+        wv[2 * i] = __low2float(pair);
+        wv[2 * i + 1] = __high2float(pair);
+      }
+#pragma unroll
+      for (int r = 0; r < kRows; ++r) {
+        const float4 x0 = reinterpret_cast<const float4*>(xs[r])[lane * 2];
+        const float4 x1 =
+            reinterpret_cast<const float4*>(xs[r])[lane * 2 + 1];
+        const float xv[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+          acc[r] = __builtin_fmaf(wv[i], xv[i], acc[r]);
+        }
+      }
+    }
+    __syncthreads();
+  }
+#pragma unroll
+  for (int r = 0; r < kRows; ++r) {
+#pragma unroll
+    for (int offset = kWave / 2; offset > 0; offset >>= 1) {
+      acc[r] += __shfl_xor(acc[r], offset, kWave);
+    }
+  }
+  if (lane == 0 && row < m) {
+#pragma unroll
+    for (int r = 0; r < kRows; ++r) {
+      y[static_cast<std::size_t>(r) * m + row] = acc[r];
+    }
+  }
+}
+
 template<int kRows>
 void LaunchHalf(const void* w, const float* x, float* y, std::uint32_t m,
                 std::uint32_t k, hipStream_t stream) {
   if (k <= 256) {
     HalfGemvShortKKernel<kRows>
+        <<<(m + kWavesPerBlock - 1) / kWavesPerBlock,
+           kWave * kWavesPerBlock, 0, stream>>>(
+            static_cast<const __half*>(w), x, y, m, k);
+    return;
+  }
+  if (kRows >= 2 && k % 256 == 0 && k <= 4096 && m >= 8192) {
+    HalfGemvLdsKernel<kRows>
         <<<(m + kWavesPerBlock - 1) / kWavesPerBlock,
            kWave * kWavesPerBlock, 0, stream>>>(
             static_cast<const __half*>(w), x, y, m, k);

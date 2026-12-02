@@ -1,6 +1,7 @@
 #include "weights.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -52,8 +53,11 @@ constexpr std::initializer_list<GgmlType> kProjection = {
 /// Embedding rows are decoded one token at a time; the tied LM head also
 /// needs a GEMV, which every listed format has.
 constexpr std::initializer_list<GgmlType> kEmbedding = {
-    GgmlType::kBF16, GgmlType::kQ8_0, GgmlType::kQ4_0,
+    GgmlType::kF16,  GgmlType::kBF16, GgmlType::kQ8_0, GgmlType::kQ4_0,
     GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K};
+/// The PLE model projection is F16 in every ladder rung (PLE_CENSUS.md),
+/// including both quantized rungs; nothing else is admitted for it.
+constexpr std::initializer_list<GgmlType> kPleModelProj = {GgmlType::kF16};
 constexpr std::initializer_list<GgmlType> kVector = {GgmlType::kF32};
 /// Routed expert formats with decode, verification and prefill kernels: the
 /// fused gate/up projection reduces over the hidden width, the down
@@ -65,6 +69,12 @@ constexpr std::initializer_list<GgmlType> kExpertGateUp = {
 constexpr std::initializer_list<GgmlType> kExpertDown = {
     GgmlType::kQ4_0, GgmlType::kQ5_0, GgmlType::kQ5_1,
     GgmlType::kQ8_0, GgmlType::kF16,  GgmlType::kBF16};
+
+/// How a layer's KV projections bind: the layer owns them, the layer is a
+/// shared-KV target tail layer (config already cross-checked that it
+/// carries none), or the layer is a Q-only draft layer (carrying K/V is an
+/// error there).
+enum class KvBinding { kOwn, kSharedTarget, kDraftShared };
 
 struct Binder {
   const core::GgufReader& reader;
@@ -172,8 +182,8 @@ struct Binder {
     return f;
   }
 
-  /// Binds one block. `with_kv` is false for Q-only draft layers.
-  LayerWeights Layer(const Config& c, std::uint32_t l, bool with_kv) {
+  /// Binds one block; `kv` says how the layer's KV projections bind.
+  LayerWeights Layer(const Config& c, std::uint32_t l, KvBinding kv) {
     LayerWeights w;
     const std::string p = "blk." + std::to_string(l) + ".";
     const std::uint64_t hidden = c.hidden_size;
@@ -181,16 +191,19 @@ struct Binder {
     w.attn_norm = Get(p + "attn_norm.weight", hidden, 1, kVector);
     w.attn_q = Get(p + "attn_q.weight", hidden, c.QDim(l), kProjection);
     w.attn_q_norm = Get(p + "attn_q_norm.weight", head_dim, 1, kVector);
-    if (with_kv) {
+    if (kv == KvBinding::kOwn) {
       w.attn_k = Get(p + "attn_k.weight", hidden, c.KvDim(l), kProjection);
       w.attn_v =
           Get(p + "attn_v.weight", hidden, c.KvDim(l), kProjection, false);
       w.attn_k_norm = Get(p + "attn_k_norm.weight", head_dim, 1, kVector);
-    } else if (reader.FindTensor(p + "attn_k.weight") != nullptr ||
-               reader.FindTensor(p + "attn_v.weight") != nullptr) {
+    } else if (kv == KvBinding::kDraftShared &&
+               (reader.FindTensor(p + "attn_k.weight") != nullptr ||
+                reader.FindTensor(p + "attn_v.weight") != nullptr)) {
       Fail("shared-KV draft layer " + std::to_string(l) +
            " must not carry K/V projections");
     }
+    // A shared-KV target tail layer binds no KV of its own: the config stage
+    // already cross-checked the attn_k pattern against shared_kv_layers.
     w.attn_output =
         Get(p + "attn_output.weight", c.QDim(l), hidden, kProjection);
     w.post_attn_norm =
@@ -202,6 +215,13 @@ struct Binder {
     w.post_ffn_norm = Get(p + "post_ffw_norm.weight", hidden, 1, kVector);
     if (reader.FindTensor(p + "layer_output_scale.weight") != nullptr) {
       w.output_scale = Scalar(p + "layer_output_scale.weight");
+      w.has_output_scale = ok;
+    }
+    if (c.HasPerLayerEmbeddings()) {
+      const std::uint64_t ple = c.per_layer_input_dim;
+      w.ple_inp_gate = Get(p + "inp_gate.weight", hidden, ple, kProjection);
+      w.ple_proj = Get(p + "proj.weight", ple, hidden, kProjection);
+      w.ple_post_norm = Get(p + "post_norm.weight", hidden, 1, kVector);
     }
     if (c.HasExperts()) {
       Experts(c, p, &w);
@@ -276,18 +296,100 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
   }
   w.output_norm = b.Get("output_norm.weight", c.hidden_size, 1, kVector);
   w.rope_factors = b.Factors(c);
+  if (c.HasPerLayerEmbeddings()) {
+    const std::uint64_t total = c.PerLayerInputTotal();
+    w.per_layer_token_embd =
+        b.Get("per_layer_token_embd.weight", total, vocab, kEmbedding);
+    w.per_layer_model_proj = b.Get("per_layer_model_proj.weight",
+                                   c.hidden_size, total, kPleModelProj);
+    w.per_layer_proj_norm = b.Get("per_layer_proj_norm.weight",
+                                  c.per_layer_input_dim, 1, kVector);
+  }
+  const std::uint32_t own_kv = c.num_layers - c.shared_kv_layers;
   for (std::uint32_t l = 0; b.ok && l < c.num_layers; ++l) {
-    w.layers.push_back(b.Layer(c, l, true));
+    const bool owns_kv = l < own_kv;
+    w.layers.push_back(
+        b.Layer(c, l, owns_kv ? KvBinding::kOwn : KvBinding::kSharedTarget));
     // A missing V projection means V is the unnormalized K projection; that
-    // is only defined when K and V share a width.
-    if (b.ok && w.layers.back().attn_v.empty() && c.IsSliding(l)) {
+    // is only defined when K and V share a width. Shared-KV tail layers own
+    // no KV at all and are exempt.
+    if (b.ok && owns_kv && w.layers.back().attn_v.empty() && c.IsSliding(l)) {
       b.Fail("sliding layer " + std::to_string(l) + " lacks attn_v");
     }
   }
   if (!b.ok) {
     return std::nullopt;
   }
+  // Binding proof (F16-018): count what was bound and assert the PLE surface
+  // is whole. Get() already fails by name on a missing tensor; this is the
+  // second belt, so a future binder change cannot silently drop a tensor.
+  for (const LayerWeights& layer : w.layers) {
+    if (layer.has_output_scale) {
+      ++w.layer_output_scales_bound;
+    }
+  }
+  if (c.HasPerLayerEmbeddings()) {
+    std::vector<std::pair<std::string, const TensorRef*>> expected;
+    expected.emplace_back("per_layer_token_embd.weight", &w.per_layer_token_embd);
+    expected.emplace_back("per_layer_model_proj.weight", &w.per_layer_model_proj);
+    expected.emplace_back("per_layer_proj_norm.weight", &w.per_layer_proj_norm);
+    for (std::uint32_t l = 0; l < c.num_layers; ++l) {
+      const std::string p = "blk." + std::to_string(l) + ".";
+      expected.emplace_back(p + "inp_gate.weight", &w.layers[l].ple_inp_gate);
+      expected.emplace_back(p + "proj.weight", &w.layers[l].ple_proj);
+      expected.emplace_back(p + "post_norm.weight", &w.layers[l].ple_post_norm);
+    }
+    for (const auto& [name, ref] : expected) {
+      if (ref->empty()) {
+        b.Fail("PLE binding incomplete: tensor " + name +
+               " was not bound (bound " +
+               std::to_string(w.ple_tensors_bound) + " of " +
+               std::to_string(expected.size()) + " PLE tensors)");
+        return std::nullopt;
+      }
+      ++w.ple_tensors_bound;
+    }
+  }
   return w;
+}
+
+std::string ModelWeights::PleBindReport() const {
+  if (!config.HasPerLayerEmbeddings()) {
+    return "PLE_BIND: none (target carries no per-layer embeddings)";
+  }
+  // FNV-1a over the bound PLE tensor names, in binding order.
+  std::uint64_t digest = 14695981039346656037ULL;
+  const auto mix = [&digest](std::string_view name) {
+    for (char ch : name) {
+      digest ^= static_cast<unsigned char>(ch);
+      digest *= 1099511628211ULL;
+    }
+    digest ^= 0xffU;
+    digest *= 1099511628211ULL;
+  };
+  if (!per_layer_token_embd.empty()) mix(per_layer_token_embd.name);
+  if (!per_layer_model_proj.empty()) mix(per_layer_model_proj.name);
+  if (!per_layer_proj_norm.empty()) mix(per_layer_proj_norm.name);
+  for (const LayerWeights& layer : layers) {
+    if (!layer.ple_inp_gate.empty()) mix(layer.ple_inp_gate.name);
+    if (!layer.ple_proj.empty()) mix(layer.ple_proj.name);
+    if (!layer.ple_post_norm.empty()) mix(layer.ple_post_norm.name);
+  }
+  const std::uint32_t ple_expected = 3 + 3 * config.num_layers;
+  // PLE_CENSUS.md counts the per-block layer_output_scale tensors inside
+  // its 171-tensor PLE surface (3 global + 42 x 4 per-block), so the report
+  // also states that combined census count.
+  const std::uint32_t census_bound =
+      ple_tensors_bound + layer_output_scales_bound;
+  const std::uint32_t census_expected = ple_expected + config.num_layers;
+  char buffer[224];
+  std::snprintf(buffer, sizeof(buffer),
+                "PLE_BIND: ple_bound=%u/%u layer_output_scale=%u/%u "
+                "census_bound=%u/%u digest=%016llx",
+                ple_tensors_bound, ple_expected, layer_output_scales_bound,
+                config.num_layers, census_bound, census_expected,
+                static_cast<unsigned long long>(digest));
+  return buffer;
 }
 
 std::optional<DraftWeights> DraftWeights::Bind(const core::GgufReader& reader,
@@ -315,7 +417,7 @@ std::optional<DraftWeights> DraftWeights::Bind(const core::GgufReader& reader,
   w.output_norm = b.Get("output_norm.weight", c.hidden_size, 1, kVector);
   w.rope_factors = b.Factors(c);
   for (std::uint32_t l = 0; b.ok && l < c.num_layers; ++l) {
-    w.layers.push_back(b.Layer(c, l, false));
+    w.layers.push_back(b.Layer(c, l, KvBinding::kDraftShared));
   }
   if (!b.ok) {
     return std::nullopt;

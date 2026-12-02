@@ -49,6 +49,14 @@ struct LayerWeights {
   TensorRef ffn_down;        ///< [ffn -> hidden]
   TensorRef post_ffn_norm;   ///< [hidden]
   float output_scale{1.0F};  ///< layer_output_scale, applied to the residual.
+  bool has_output_scale{false};  ///< The layer_output_scale tensor was bound.
+
+  // Per-layer embedding (PLE) tensors of this block, bound when the target
+  // carries PLE (F16-018); the forward data path is F16-020+. Empty on
+  // plain targets and drafts.
+  TensorRef ple_inp_gate;   ///< inp_gate [hidden -> ple_dim]
+  TensorRef ple_proj;       ///< proj [ple_dim -> hidden]
+  TensorRef ple_post_norm;  ///< post_norm [hidden], F32
 
   // Routed experts (26B-A4B), run beside the dense MLP above; empty on dense
   // targets and drafts.
@@ -77,6 +85,20 @@ struct ModelWeights {
   RopeFactors rope_factors;
   std::uint32_t vocab_size{0};
   std::vector<LayerWeights> layers;
+
+  // Global per-layer embedding (PLE) tensors, bound when the config carries
+  // PLE (F16-018). A PLE target that cannot bind every one of them fails the
+  // load by name; nothing is zero-filled.
+  TensorRef per_layer_token_embd;  ///< [ple_total -> vocab]
+  TensorRef per_layer_model_proj;  ///< [hidden -> ple_total], F16
+  TensorRef per_layer_proj_norm;   ///< [ple_dim], F32
+  /// PLE tensors actually bound (3 global + 3 per layer) and the number of
+  /// layer_output_scale tensors accounted for, out of num_layers.
+  std::uint32_t ple_tensors_bound{0};
+  std::uint32_t layer_output_scales_bound{0};
+  /// One-line load-log assertion: bound counts plus an FNV-1a digest of the
+  /// bound PLE tensor names in binding order.
+  [[nodiscard]] std::string PleBindReport() const;
 
   [[nodiscard]] bool TiedOutput() const noexcept {
     return output.data == token_embd.data;

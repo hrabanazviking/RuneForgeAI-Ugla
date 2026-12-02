@@ -386,6 +386,96 @@ Tensors PleTensors(const g4::Config& c, std::uint64_t vocab) {
   return t;
 }
 
+/// F16 bytes for a [cols, rows] matrix.
+TensorSpec F16(std::uint64_t cols, std::uint64_t rows) {
+  return {{cols, rows}, GgmlType::kF16, Zeros(cols * rows * 2)};
+}
+
+/// The PLE miniature with the ladder's real formats: F16 token embedding
+/// (the F16-018 embedding admission), F16 PLE globals and per-block PLE
+/// projections, F32 norms.
+Tensors PleBindTensors(const g4::Config& c, std::uint64_t vocab) {
+  Tensors t = TargetTensors(c, vocab);
+  const std::uint64_t total = c.PerLayerInputTotal();
+  const std::uint64_t ple = c.per_layer_input_dim;
+  t["token_embd.weight"] = F16(c.hidden_size, vocab);
+  t["per_layer_token_embd.weight"] = F16(total, vocab);
+  t["per_layer_model_proj.weight"] = F16(c.hidden_size, total);
+  t["per_layer_proj_norm.weight"] = F32(ple);
+  for (std::uint32_t l = 0; l < c.num_layers; ++l) {
+    const std::string pfx = "blk." + std::to_string(l) + ".";
+    t[pfx + "inp_gate.weight"] = F16(c.hidden_size, ple);
+    t[pfx + "proj.weight"] = F16(ple, c.hidden_size);
+    t[pfx + "post_norm.weight"] = F32(c.hidden_size);
+  }
+  return t;
+}
+
+void CheckPleWeights() {
+  const auto c = Parse(PleMetadata());
+  Require(c.has_value(), "PLE miniature config rejected");
+  const Tensors tensors = PleBindTensors(*c, 96);
+  {
+    GgufImage image(PleMetadata(), tensors);
+    std::string error;
+    const auto w = g4::ModelWeights::Bind(*image.reader(), &error);
+    Require(w.has_value(), "valid PLE weights rejected: " + error);
+    Require(w->ple_tensors_bound == 9, "PLE bound count (3 global + 3 x 2)");
+    Require(w->layer_output_scales_bound == 2, "layer_output_scale count");
+    Require(!w->per_layer_token_embd.empty() &&
+                w->per_layer_model_proj.type == GgmlType::kF16 &&
+                w->per_layer_proj_norm.cols == 16,
+            "global PLE tensors bound");
+    Require(w->layers[1].ple_inp_gate.cols == 64 &&
+                w->layers[1].ple_proj.rows == 64 &&
+                !w->layers[0].ple_post_norm.empty(),
+            "per-block PLE tensors bound");
+    const std::string report = w->PleBindReport();
+    Require(report.find("ple_bound=9/9") != std::string::npos &&
+                report.find("layer_output_scale=2/2") != std::string::npos &&
+                report.find("census_bound=11/11") != std::string::npos &&
+                report.find("digest=") != std::string::npos,
+            "PLE bind report: " + report);
+  }
+  const auto rejects = [&](Tensors wrong, const char* needle, const char* what) {
+    GgufImage image(PleMetadata(), wrong);
+    std::string error;
+    Require(!g4::ModelWeights::Bind(*image.reader(), &error) &&
+                error.find(needle) != std::string::npos,
+            std::string(what) + " (error: " + error + ")");
+  };
+  auto wrong = tensors;
+  wrong.erase("blk.1.proj.weight");
+  rejects(wrong, "blk.1.proj.weight", "missing per-block PLE tensor accepted");
+  wrong = tensors;
+  wrong.erase("per_layer_token_embd.weight");
+  rejects(wrong, "per_layer_token_embd", "missing global PLE tensor accepted");
+  wrong = tensors;
+  wrong["blk.0.inp_gate.weight"] = F16(64, 8);
+  rejects(wrong, "blk.0.inp_gate.weight", "wrong PLE gate shape accepted");
+  wrong = tensors;
+  wrong["per_layer_model_proj.weight"] = {
+      {64, 32}, GgmlType::kQ8_0, Zeros(64 / 32 * 34 * 32)};
+  rejects(wrong, "per_layer_model_proj", "non-F16 PLE model projection accepted");
+}
+
+void CheckSharedKvWeights() {
+  const auto base = Parse(TargetMetadata());
+  Tensors tensors = TargetTensors(*base, 96);
+  tensors.erase("blk.1.attn_k.weight");
+  Metadata shared = TargetMetadata();
+  shared["gemma4.attention.shared_kv_layers"] = std::uint32_t{1};
+  GgufImage image(shared, tensors);
+  std::string error;
+  const auto w = g4::ModelWeights::Bind(*image.reader(), &error);
+  Require(w.has_value(), "shared-KV weights rejected: " + error);
+  Require(!w->layers[0].attn_k.empty() && w->layers[1].attn_k.empty() &&
+              w->layers[1].attn_v.empty(),
+          "shared-KV tail layer binds no KV");
+  Require(w->ple_tensors_bound == 0 && w->layer_output_scales_bound == 2,
+          "shared-KV miniature accounting");
+}
+
 void CheckPerLayerConfig() {
   const auto base = Parse(TargetMetadata());
   Require(base.has_value(), "base miniature rejected");
@@ -473,5 +563,7 @@ int main() {
     CheckExpertWeights();
     CheckPerLayerConfig();
     CheckSharedKvConfig();
+    CheckPleWeights();
+    CheckSharedKvWeights();
   });
 }

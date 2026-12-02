@@ -57,6 +57,13 @@ public:
   /// ple_gather.hpp): [row][ple_total], one row per token of the call,
   /// unscaled (PLE_SPEC.md section 3.2). Empty when the model carries no
   /// per-layer embeddings. F16-021 builds ple_in from these rows.
+  /// Per-layer inputs built by the latest Forward call (F16-021 +
+  /// F16-022, ple_proj.hpp): [row][num_layers][ple_dim], from x0 and the
+  /// gathered rows (PLE_SPEC.md section 4). Empty without PLE.
+  [[nodiscard]] const std::vector<float>& PerLayerInputs() const noexcept {
+    return ple_in_;
+  }
+
   [[nodiscard]] const std::vector<float>& PerLayerTokenEmbeddings()
       const noexcept {
     return ple_raw_;
@@ -71,7 +78,8 @@ private:
               float* out) const;
   /// `ends` (sliding layers, may be empty): per row, the exclusive key end
   /// when it exceeds the row's own position + 1.
-  void Attention(std::uint32_t layer, const float* q, std::size_t rows,
+  void Attention(std::uint32_t layer, std::uint32_t kv_layer,
+                 const float* q, std::size_t rows,
                  std::span<const std::uint32_t> ends, float* out) const;
   /// Routed expert mixture of `rows` attention residual rows (26B-A4B):
   /// router, top-k softmax weights, per-expert scale, GeGLU experts.
@@ -87,6 +95,7 @@ private:
   bool trace_{false};
   std::vector<float> layer_trace_;
   std::vector<float> ple_raw_;
+  std::vector<float> ple_in_;
 };
 
 }  // namespace gufo::models::gemma4

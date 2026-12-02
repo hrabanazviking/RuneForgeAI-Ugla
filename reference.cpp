@@ -2,6 +2,8 @@
 
 #include "layer_scalar.hpp"
 #include "ple_gather.hpp"
+#include "ple_inject.hpp"
+#include "ple_proj.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -75,6 +77,7 @@ void Reference::Reset() {
   values_.assign(weights_.config.num_layers, {});
   layer_trace_.clear();
   ple_raw_.clear();
+  ple_in_.clear();
 }
 
 /// Q8_1 round trip: per 32 values d = amax / 127 (stored as binary16) and
@@ -139,17 +142,22 @@ void Reference::MatMul(const TensorRef& weight, const float* x_in,
         "gemma4 reference: unsupported projection weight type");
 }
 
-void Reference::Attention(std::uint32_t layer, const float* q, std::size_t rows,
+void Reference::Attention(std::uint32_t layer, std::uint32_t kv_layer,
+                          const float* q, std::size_t rows,
                           std::span<const std::uint32_t> ends,
                           float* out) const {
   const Config& c = weights_.config;
   const std::uint32_t dim = c.HeadDim(layer);
   const std::uint32_t heads = c.num_heads;
-  const std::uint32_t kv_heads = c.kv_heads[layer];
+  // A shared-KV block reads the cache of its kv_source block (the last
+  // non-shared block of the same layer type; PLE_SPEC.md section 7,
+  // llama.cpp gemma4.cpp:16-18). The source has the same type, hence the
+  // same head dim and KV head count.
+  const std::uint32_t kv_heads = c.kv_heads[kv_layer];
   const std::uint32_t group = heads / kv_heads;
   const std::size_t kv_stride = static_cast<std::size_t>(kv_heads) * dim;
-  const auto& keys = keys_[layer];
-  const auto& values = values_[layer];
+  const auto& keys = keys_[kv_layer];
+  const auto& values = values_[kv_layer];
   const std::uint32_t first = position_;  // position of row 0
 #pragma omp parallel for collapse(2) schedule(static)
   for (std::size_t r = 0; r < rows; ++r) {
@@ -303,6 +311,25 @@ void Reference::Forward(std::span<const TokenId> tokens,
             "gemma4 reference: unsupported per-layer embedding type");
     }
   }
+  // PLE step 1 (F16-021 + F16-022, PLE_SPEC.md section 4): build the
+  // per-layer input once per forward, before the block loop, from x0
+  // (the scaled main embedding, still untouched in x at this point) and
+  // the gathered rows. Consumed slice by slice by the injection in the
+  // block loop below; never enters the KV cache (spec section 8).
+  ple_in_.clear();
+  if (c.HasPerLayerEmbeddings()) {
+    const std::size_t ple_total = c.PerLayerInputTotal();
+    ple_in_.resize(n * ple_total);
+    PleProjDims dims;
+    dims.hidden = c.hidden_size;
+    dims.ple_dim = c.per_layer_input_dim;
+    dims.layers = c.num_layers;
+    ProjectPerLayerInputs(
+        dims, x.data(),
+        static_cast<const _Float16*>(weights_.per_layer_model_proj.data),
+        Vec(weights_.per_layer_proj_norm), ple_raw_.data(), eps, n,
+        ple_in_.data());
+  }
   // Image rows take the encoder output unscaled and, in sliding layers, see
   // their whole image.
   std::vector<std::uint32_t> ends;
@@ -330,6 +357,18 @@ void Reference::Forward(std::span<const TokenId> tokens,
     const std::size_t kv_dim = c.KvDim(l);
     const float* factors =
         c.IsSliding(l) ? nullptr : weights_.rope_factors.values.data();
+    // Shared-KV tail (F16-022, found blocker from F16-018: binding was
+    // binding-only): a block with no K/V projections of its own reads
+    // the KV of the last non-shared block of the same layer type
+    // (PLE_SPEC.md section 7; llama.cpp gemma4.cpp:16-18:
+    // kv_source = first_shared - (is_swa ? 2 : 1)).
+    const bool shared_kv = w.attn_k.empty();
+    std::uint32_t kv_layer = l;
+    if (shared_kv && c.shared_kv_layers > 0 &&
+        l >= c.num_layers - c.shared_kv_layers) {
+      const std::uint32_t first_shared = c.num_layers - c.shared_kv_layers;
+      kv_layer = first_shared - (c.IsSliding(l) ? 2U : 1U);
+    }
 
     for (std::size_t r = 0; r < n; ++r) {
       RmsNorm(&x[r * d], Vec(w.attn_norm), d, eps, &h[r * d]);
@@ -338,11 +377,13 @@ void Reference::Forward(std::span<const TokenId> tokens,
     std::vector<float> k(n * kv_dim);
     std::vector<float> v(n * kv_dim);
     MatMul(w.attn_q, h.data(), n, q.data());
-    MatMul(w.attn_k, h.data(), n, k.data());
-    if (w.attn_v.empty()) {
-      v = k;  // global layers: V is the raw K projection
-    } else {
-      MatMul(w.attn_v, h.data(), n, v.data());
+    if (!shared_kv) {
+      MatMul(w.attn_k, h.data(), n, k.data());
+      if (w.attn_v.empty()) {
+        v = k;  // global layers: V is the raw K projection
+      } else {
+        MatMul(w.attn_v, h.data(), n, v.data());
+      }
     }
     for (std::size_t r = 0; r < n; ++r) {
       const auto pos = static_cast<std::uint32_t>(position_ + r);
@@ -351,25 +392,29 @@ void Reference::Forward(std::span<const TokenId> tokens,
         RmsNorm(head, Vec(w.attn_q_norm), dim, eps, head);
         Rope(head, dim, pos, c.RopeTheta(l), factors);
       }
-      for (std::uint32_t hh = 0; hh < kv_heads; ++hh) {
-        float* kh = &k[(r * kv_heads + hh) * dim];
-        float* vh = &v[(r * kv_heads + hh) * dim];
-        RmsNorm(kh, Vec(w.attn_k_norm), dim, eps, kh);
-        Rope(kh, dim, pos, c.RopeTheta(l), factors);
-        RmsNorm(vh, nullptr, dim, eps, vh);
+      if (!shared_kv) {
+        for (std::uint32_t hh = 0; hh < kv_heads; ++hh) {
+          float* kh = &k[(r * kv_heads + hh) * dim];
+          float* vh = &v[(r * kv_heads + hh) * dim];
+          RmsNorm(kh, Vec(w.attn_k_norm), dim, eps, kh);
+          Rope(kh, dim, pos, c.RopeTheta(l), factors);
+          RmsNorm(vh, nullptr, dim, eps, vh);
+        }
       }
     }
-    if (storage_ != Storage::kFloat32) {
-      for (auto& value : k)
-        value = RoundHalf(value);
-      for (auto& value : v)
-        value = RoundHalf(value);
+    if (!shared_kv) {
+      if (storage_ != Storage::kFloat32) {
+        for (auto& value : k)
+          value = RoundHalf(value);
+        for (auto& value : v)
+          value = RoundHalf(value);
+      }
+      keys_[l].insert(keys_[l].end(), k.begin(), k.end());
+      values_[l].insert(values_[l].end(), v.begin(), v.end());
     }
-    keys_[l].insert(keys_[l].end(), k.begin(), k.end());
-    values_[l].insert(values_[l].end(), v.begin(), v.end());
 
     std::vector<float> attn(n * q_dim);
-    Attention(l, q.data(), n,
+    Attention(l, kv_layer, q.data(), n,
               c.IsSliding(l) ? std::span<const std::uint32_t>(ends)
                              : std::span<const std::uint32_t>{},
               attn.data());
@@ -406,14 +451,36 @@ void Reference::Forward(std::span<const TokenId> tokens,
         }
       }
     }
+    // PLE injection scratch (F16-022): the gate projection [P] and the
+    // projected branch [H] of one row.
+    const bool has_ple = c.HasPerLayerEmbeddings();
+    const std::size_t ple_dim = c.per_layer_input_dim;
+    std::vector<float> ple_gate(has_ple ? ple_dim : 0);
+    std::vector<float> ple_branch(has_ple ? d : 0);
     for (std::size_t r = 0; r < n; ++r) {
       RmsNorm(&f[r * d], Vec(w.post_ffn_norm), d, eps, &f[r * d]);
       for (std::size_t i = 0; i < d; ++i) {
         x[r * d + i] += f[r * d + i];
       }
-      // F16-022: the PLE residual add slots in here, after the FFN
-      // residual add and before the layer output scale (PLE_SPEC.md
-      // sections 5-6).
+      if (has_ple) {
+        // The gated residual injection (F16-022, PLE_SPEC.md section
+        // 5): exactly here, exactly once per block -- after the FFN
+        // residual add above, as its own residual branch. The gate
+        // reads the post-FFN-residual state x[r] and the branch adds
+        // back into that same state: gate -> gelu -> x ple_in slice
+        // (P-space) -> proj -> RMSNorm_H(post_norm) -> add.
+        MatMul(w.ple_inp_gate, &x[r * d], 1, ple_gate.data());
+        PleGateActivate(ple_gate.data(),
+                        ple_in_.data() +
+                            (r * c.num_layers + l) * ple_dim,
+                        ple_dim, ple_gate.data());
+        MatMul(w.ple_proj, ple_gate.data(), 1, ple_branch.data());
+        RmsNorm(ple_branch.data(), Vec(w.ple_post_norm), d, eps,
+                ple_branch.data());
+        for (std::size_t i = 0; i < d; ++i) {
+          x[r * d + i] += ple_branch[i];
+        }
+      }
       // The block's last operation: the layer output scale multiplies
       // the whole block output (PLE_SPEC.md section 6).
       ApplyLayerOutputScale(&x[r * d], d, w.output_scale);

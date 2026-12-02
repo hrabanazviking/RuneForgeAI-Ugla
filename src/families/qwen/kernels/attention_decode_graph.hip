@@ -199,12 +199,20 @@ __launch_bounds__(32) __global__ void QwenDecodeOnlineAttentionHalfPtrKernel(
   float running_sum = 0.0F;
   const std::uint32_t pos = *d_pos;
   const std::size_t sequence_length = static_cast<std::size_t>(pos) + 1;
-  // Load neighboring keys and values together, then retain the scalar
-  // position order for every softmax and output update.
-  constexpr std::size_t positions_per_load = 2;
+  // Load a block of positions' keys and values together (all loads issued
+  // before any reduction), then retain the scalar position order for every
+  // score, softmax and output update. The per-position arithmetic and its
+  // order are unchanged, so results are bit-identical; only the memory
+  // pipeline depth changes. With one wave per head and a serial recurrence,
+  // a 2-position window leaves the loop bound by exposed load latency
+  // (~0.95 us per position at depth, measured with rocprofv3 on gfx1151);
+  // an 8-position window overlaps the loads. HeadDim 256 keeps the narrower
+  // window: its per-position register footprint is twice as wide.
+  constexpr std::size_t positions_per_load = HeadDim <= 128 ? 8 : 2;
   for (std::size_t position = 0; position < sequence_length;
        position += positions_per_load) {
     float scores[positions_per_load]{};
+    float4 keys[positions_per_load][vectors_per_lane];
     float4 values[positions_per_load][vectors_per_lane];
 #pragma unroll
     for (std::size_t step = 0; step < positions_per_load; ++step) {
@@ -213,13 +221,22 @@ __launch_bounds__(32) __global__ void QwenDecodeOnlineAttentionHalfPtrKernel(
       const auto offset = cache_head_offset + ((position + step) * kv_width);
       const __half* key = k_cache + offset;
       const __half* value = v_cache + offset;
+#pragma unroll
+      for (std::uint32_t vector = 0; vector < vectors_per_lane; ++vector) {
+        const auto element = (lane + (vector * 32)) * 4;
+        keys[step][vector] = LoadGraphHalf4(key + element);
+        values[step][vector] = LoadGraphHalf4(value + element);
+      }
+    }
+#pragma unroll
+    for (std::size_t step = 0; step < positions_per_load; ++step) {
+      if (position + step >= sequence_length)
+        break;
       float score = 0.0F;
 #pragma unroll
       for (std::uint32_t vector = 0; vector < vectors_per_lane; ++vector) {
         const float4 query_value = query_values[vector];
-        const auto element = (lane + (vector * 32)) * 4;
-        const float4 key_value = LoadGraphHalf4(key + element);
-        values[step][vector] = LoadGraphHalf4(value + element);
+        const float4 key_value = keys[step][vector];
         score += (query_value.x * key_value.x) + (query_value.y * key_value.y) +
                  (query_value.z * key_value.z) + (query_value.w * key_value.w);
       }

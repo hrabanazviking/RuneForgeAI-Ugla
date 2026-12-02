@@ -433,9 +433,29 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
                               kMaxCandidateExtra * sizeof(std::uint32_t),
                               hipHostRegisterDefault));
   }
+  // F16-054: opt-in graph decode. The pinned token staging buffer
+  // (B3: the captured H2D memcpy node's source address must be
+  // stable) and the B4 pre-size of the copy-runs buffer (a realloc
+  // sync/free inside a capture window would abort the capture; the
+  // buffer is sized once here, outside any window) are set up at
+  // construction, never inside a forward.
+  if (GraphDecodeRequested() && !model.config().HasExperts()) {
+    HIP_CHECK(hipHostMalloc(&graph_token_host_, sizeof(std::int32_t)));
+    if (copy_runs_ == nullptr) {
+      copy_runs_capacity_ = 1024;
+      HIP_CHECK(hip::AllocateDevice(
+          &copy_runs_, copy_runs_capacity_ * sizeof(CopyRun)));
+    }
+    graph_enabled_ = true;
+  }
 }
 
 Executor::~Executor() {
+  ReleaseGraph();
+  if (graph_token_host_ != nullptr) {
+    hip::LogCleanupError(hipHostFree(graph_token_host_));
+    graph_token_host_ = nullptr;
+  }
   if (!logits_host_.empty()) {
     hip::LogCleanupError(hipHostUnregister(logits_host_.data()));
   }
@@ -842,10 +862,169 @@ void Executor::Forward(KvCache& cache, std::span<const std::int32_t> tokens,
   Forward(std::span<const Segment>(&segment, 1), tokens, logit_rows, images);
 }
 
+void Executor::ReleaseGraph() noexcept {
+  for (GraphEntry& entry : graph_entries_) {
+    if (entry.exec != nullptr) (void)hipGraphExecDestroy(entry.exec);
+    if (entry.graph != nullptr) (void)hipGraphDestroy(entry.graph);
+  }
+  graph_entries_.clear();
+  graph_entries_cache_ = nullptr;
+}
+
+namespace {
+void DestroyGraphPair(hipGraph_t graph, hipGraphExec_t exec) noexcept {
+  if (exec != nullptr) (void)hipGraphExecDestroy(exec);
+  if (graph != nullptr) (void)hipGraphDestroy(graph);
+}
+}  // namespace
+
+// F16-054 graph decode. The captured region is the WHOLE Forward
+// interior for a single-token, single-session decode step: token
+// H2D (from the pinned staging buffer, B3), embedding, PLE gather +
+// projection, all 42 layer blocks (incl. split attention at the
+// captured position's grid, B1) and the lm_head logits projection.
+// The readback (ReadArgmax's D2H + stream sync, census B2) stays
+// OUTSIDE the graph: the host loop's EOS/next-token decision needs
+// it, so capture is per-step and the sync remains the step boundary
+// -- stated plainly, per the census. What capture removes is the
+// per-launch submission cost of the ~535 launches inside the step.
+//
+// Bucket rule (B1): RowSplitAttentionKernel's grid Z is a host-side
+// function of the position (chunk_blocks from splits), and every
+// position-bearing kernel argument freezes at capture. Captures are
+// therefore keyed by exact position (bucketed by depth bucket for
+// accounting) and replayed only on an exact key hit; the token is
+// NOT part of the key -- it reaches the graph as device data staged
+// through graph_token_host_, so a replay evaluates a new token at
+// the captured position against the cache's current contents,
+// exactly what an eager Forward of that token at that position
+// computes. In autoregressive decode the position advances every
+// step, so a first pass captures per step; replays accrue where a
+// position is re-evaluated (snapshot restore + re-decode, bench
+// depth re-runs, repeated scoring). Any ineligibility or capture /
+// instantiate / launch failure is a LOUD fallback
+// (GraphTelemetry::NoteFallback) and the step runs eager.
+bool Executor::TryGraphForward(std::span<const Segment> segments,
+                               std::span<const std::int32_t> tokens,
+                               std::span<const std::uint32_t> logit_rows) {
+  graph_telemetry_.attempts += 1;
+  const Segment& seg = segments[0];
+  if (graph_entries_cache_ != seg.cache) {
+    ReleaseGraph();
+    graph_entries_cache_ = seg.cache;
+  }
+  // Stage the token through the pinned buffer: the captured memcpy
+  // node's source address is graph_token_host_ forever (B3).
+  *graph_token_host_ = tokens[0];
+  const std::span<const std::int32_t> staged(graph_token_host_, 1);
+  for (GraphEntry& entry : graph_entries_) {
+    if (entry.position == seg.first_position &&
+        entry.logit_rows.size() == logit_rows.size() &&
+        std::equal(entry.logit_rows.begin(), entry.logit_rows.end(),
+                   logit_rows.begin())) {
+      if (hipGraphLaunch(entry.exec, stream_) == hipSuccess) {
+        entry.last_used = ++graph_clock_;
+        graph_telemetry_.replays += 1;
+        return true;
+      }
+      graph_telemetry_.NoteFallback("hipGraphLaunch failed on replay");
+      DestroyGraphPair(entry.graph, entry.exec);
+      graph_entries_.erase(graph_entries_.begin() +
+                           (&entry - graph_entries_.data()));
+      return false;
+    }
+  }
+  hipGraph_t captured = nullptr;
+  hipError_t err =
+      hipStreamBeginCapture(stream_, hipStreamCaptureModeGlobal);
+  if (err != hipSuccess) {
+    graph_telemetry_.NoteFallback(
+        std::string("hipStreamBeginCapture: ") + hipGetErrorString(err));
+    return false;
+  }
+  try {
+    ForwardEager(segments, staged, logit_rows, {});
+  } catch (const std::exception& e) {
+    (void)hipStreamEndCapture(stream_, &captured);
+    if (captured != nullptr) (void)hipGraphDestroy(captured);
+    graph_telemetry_.NoteFallback(
+        std::string("forward threw under capture: ") + e.what());
+    throw;
+  }
+  err = hipStreamEndCapture(stream_, &captured);
+  if (err != hipSuccess || captured == nullptr) {
+    if (captured != nullptr) (void)hipGraphDestroy(captured);
+    graph_telemetry_.NoteFallback(
+        std::string("hipStreamEndCapture: ") + hipGetErrorString(err));
+    return false;
+  }
+  hipGraphExec_t exec = nullptr;
+  err = hipGraphInstantiate(&exec, captured, nullptr, nullptr, 0);
+  if (err != hipSuccess || exec == nullptr) {
+    (void)hipGraphDestroy(captured);
+    graph_telemetry_.NoteFallback(
+        std::string("hipGraphInstantiate: ") + hipGetErrorString(err));
+    return false;
+  }
+  err = hipGraphLaunch(exec, stream_);
+  if (err != hipSuccess) {
+    DestroyGraphPair(captured, exec);
+    graph_telemetry_.NoteFallback(
+        std::string("hipGraphLaunch after capture: ") +
+        hipGetErrorString(err));
+    return false;
+  }
+  if (graph_entries_.size() >= kMaxGraphEntries) {
+    auto lru = std::min_element(
+        graph_entries_.begin(), graph_entries_.end(),
+        [](const GraphEntry& a, const GraphEntry& b) {
+          return a.last_used < b.last_used;
+        });
+    DestroyGraphPair(lru->graph, lru->exec);
+    graph_entries_.erase(lru);
+    graph_telemetry_.recaptures += 1;  // an evicted key, if revisited
+  }
+  GraphEntry entry;
+  entry.graph = captured;
+  entry.exec = exec;
+  entry.position = seg.first_position;
+  entry.logit_rows.assign(logit_rows.begin(), logit_rows.end());
+  entry.last_used = ++graph_clock_;
+  graph_entries_.push_back(std::move(entry));
+  graph_telemetry_.captures += 1;
+  return true;
+}
+
 void Executor::Forward(std::span<const Segment> segments,
                        std::span<const std::int32_t> tokens,
                        std::span<const std::uint32_t> logit_rows,
                        std::span<const ImageRows> images) {
+  if (graph_enabled_ && segments.size() == 1 && tokens.size() == 1 &&
+      segments[0].rows == 1 && segments[0].siblings == 0 &&
+      images.empty() && fences_ == nullptr && tap_sink_ == nullptr &&
+      segments[0].cache->hooks == nullptr) {
+    if (TryGraphForward(segments, tokens, logit_rows)) {
+      return;
+    }
+    // Loud fallback already counted in graph_telemetry_; run eager.
+  } else if (graph_enabled_ && segments.size() == 1 &&
+             tokens.size() == 1 && segments[0].rows == 1) {
+    // Decode-shaped but carrying images, siblings, hooks, fences or
+    // a tap: out of the graph's scope, and worth one loud line -- a
+    // decode step that silently never graphs is the defect class
+    // this telemetry exists to catch. Plain prefill/batched
+    // forwards (rows != 1) are out of scope by design and are not
+    // fallbacks; they run eager uncounted.
+    graph_telemetry_.NoteFallback(
+        "decode step carries images/siblings/hooks/fences/tap");
+  }
+  ForwardEager(segments, tokens, logit_rows, images);
+}
+
+void Executor::ForwardEager(std::span<const Segment> segments,
+                            std::span<const std::int32_t> tokens,
+                            std::span<const std::uint32_t> logit_rows,
+                            std::span<const ImageRows> images) {
   const Config& c = model_.config();
   const auto n = static_cast<std::uint32_t>(tokens.size());
   std::uint64_t total = 0;

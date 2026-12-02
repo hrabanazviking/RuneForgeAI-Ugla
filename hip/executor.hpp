@@ -17,6 +17,7 @@
 #include "hip/device_model.hpp"
 #include "hip/kernels.hpp"
 #include "kv_cache_format.hpp"
+#include "graph_telemetry.hpp"
 #include "ple_telemetry.hpp"
 
 namespace gufo::models::gemma4 {
@@ -90,6 +91,11 @@ struct ImageRows {
   std::uint32_t count;
   const float* embedding;
 };
+
+/// Depth bucket width (positions) for the F16-054 graph cache:
+/// captures are keyed by exact position, and the bucket records
+/// which split-count regime (census B1) a capture belongs to.
+inline constexpr std::uint32_t kGraphBucketDepth = 256;
 
 /// Runs the Gemma 4 graph on device-resident weights. Scratch is shared by
 /// every session; calls are serialized on one stream.
@@ -219,6 +225,14 @@ public:
   [[nodiscard]] const PleTelemetry& ple_telemetry() const noexcept {
     return ple_telemetry_;
   }
+  /// Graph-decode telemetry (F16-054): captures, replays,
+  /// recaptures and loud fallbacks of the HIP-graph decode path.
+  [[nodiscard]] const GraphTelemetry& graph_telemetry() const noexcept {
+    return graph_telemetry_;
+  }
+  [[nodiscard]] bool graph_decode_enabled() const noexcept {
+    return graph_enabled_;
+  }
   /// Told before every call that writes a session's rows or frontier state
   /// (component cache); null otherwise.
   void SetFences(ContinuationFences* fences) noexcept { fences_ = fences; }
@@ -267,6 +281,20 @@ public:
   [[nodiscard]] const DeviceModel& model() const noexcept { return model_; }
 
 private:
+  /// The eager forward body (the pre-F16-054 Forward(segments)).
+  void ForwardEager(std::span<const Segment> segments,
+                    std::span<const std::int32_t> tokens,
+                    std::span<const std::uint32_t> logit_rows,
+                    std::span<const ImageRows> images);
+  /// F16-054 graph path for one decode-shaped forward. Returns true
+  /// when the step ran as a captured graph (capture or replay); on
+  /// any ineligibility or capture failure it counts a loud fallback
+  /// in graph_telemetry_ and returns false, leaving the caller to
+  /// run ForwardEager. Never throws for a graph-API failure.
+  bool TryGraphForward(std::span<const Segment> segments,
+                       std::span<const std::int32_t> tokens,
+                       std::span<const std::uint32_t> logit_rows);
+  void ReleaseGraph() noexcept;
   /// Tells fences_ that queued work is about to write `cache`.
   void BeforeMutation(KvCache& cache);
   /// y[rows][w.rows] = x[rows][w.cols] * W^T; `xq` is x staged for the
@@ -342,6 +370,35 @@ private:
   // the gathered table rows, the built per-layer inputs and the
   // projection scratch of hip/ple_proj.hpp, each [max_rows][ple_total].
   PleTelemetry ple_telemetry_;
+  // Graph decode state (F16-054): a bounded cache of captured exec
+  // graphs, keyed by (cache, first_position, logit-row shape). The
+  // split-attention grid (census break B1) and every position-
+  // bearing kernel argument are functions of the position, so a
+  // graph is valid only at its captured position; positions fall
+  // into depth buckets of kGraphBucketDepth, and a capture is
+  // bucketed by its position's bucket. The token itself is NOT
+  // part of the key: it is device data (staged through
+  // graph_token_host_, a pinned buffer whose address the captured
+  // H2D memcpy node holds), so a replay evaluates whatever token
+  // is staged at the captured position against the cache's current
+  // contents -- exactly what an eager Forward of that token at
+  // that position computes. Entries for one cache only; a forward
+  // on a different cache releases them all. LRU eviction at
+  // kMaxGraphEntries bounds the host-side graph objects.
+  struct GraphEntry {
+    hipGraph_t graph{nullptr};
+    hipGraphExec_t exec{nullptr};
+    std::uint32_t position{0};
+    std::vector<std::uint32_t> logit_rows;
+    std::uint64_t last_used{0};
+  };
+  static constexpr std::size_t kMaxGraphEntries = 128;
+  GraphTelemetry graph_telemetry_;
+  bool graph_enabled_{false};
+  std::int32_t* graph_token_host_{nullptr};  ///< pinned, 1 token
+  std::vector<GraphEntry> graph_entries_;
+  const KvCache* graph_entries_cache_{nullptr};
+  std::uint64_t graph_clock_{0};
   float* ple_raw_{nullptr};
   float* ple_in_{nullptr};
   float* ple_scratch_{nullptr};

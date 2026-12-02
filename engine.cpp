@@ -1294,6 +1294,12 @@ void Session::SyncPleStats() const {
   stats_.ple_gathers = ple.gathers;
   stats_.ple_projections_batched = ple.projections_batched;
   stats_.ple_projections_chunked = ple.projections_chunked;
+  const GraphTelemetry& graph = model_->executor_->graph_telemetry();
+  stats_.graph_attempts = graph.attempts;
+  stats_.graph_captures = graph.captures;
+  stats_.graph_replays = graph.replays;
+  stats_.graph_recaptures = graph.recaptures;
+  stats_.graph_fallbacks = graph.fallbacks;
 }
 
 std::span<const float> Session::Logits() const {

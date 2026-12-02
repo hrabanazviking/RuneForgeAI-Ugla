@@ -355,6 +355,14 @@ public:
     std::uint64_t ple_gathers{0};
     std::uint64_t ple_projections_batched{0};
     std::uint64_t ple_projections_chunked{0};
+    /// Graph-decode telemetry (F16-054), synced with the PLE fields:
+    /// captures/replays/recaptures of the HIP-graph decode path and
+    /// its loud fallbacks (zero when GUFO_GRAPH_DECODE is unset).
+    std::uint64_t graph_attempts{0};
+    std::uint64_t graph_captures{0};
+    std::uint64_t graph_replays{0};
+    std::uint64_t graph_recaptures{0};
+    std::uint64_t graph_fallbacks{0};
     std::uint64_t small_head_cycles{0};
     std::uint64_t small_head_drafted{0};
     std::uint64_t small_head_accepted{0};

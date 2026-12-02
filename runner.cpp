@@ -290,6 +290,11 @@ public:
         .retained_snapshot_capacity_bytes = snapshot_capacity,
         .retained_snapshot_ceiling_bytes = snapshot_ceiling,
         .requires_device_runtime_lock = true,
+        // Sessions allocate their whole context up front
+        // (per_request_state_bytes), so prompts commit no further state.
+        .prompt_state_bytes_per_token = std::nullopt,
+        .prompt_admission_budget_bytes = std::nullopt,
+        .prompt_admission_available_bytes = {},
     };
   }
 
@@ -915,8 +920,12 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
     const ext::TextRunnerOptions& options, std::string* error) {
   const auto& speculative = options.speculative;
   const bool mtp = speculative.backend == ext::TextSpeculativeBackend::kMtp;
-  const bool lookup =
-      speculative.backend == ext::TextSpeculativeBackend::kLookup;
+  // API 0.3.56 removed TextSpeculativeBackend::kLookup: the serve-side
+  // enum can no longer carry lookup speculation (bench/prompt drivers
+  // take the backend as a string and are unaffected). Whether lookup
+  // returns to the serve path is a semantic decision deferred to
+  // F16-039; until then no serve request can select it here.
+  const bool lookup = false;
   if (speculative.backend != ext::TextSpeculativeBackend::kDisabled && !mtp &&
       !lookup) {
     SetError(error,

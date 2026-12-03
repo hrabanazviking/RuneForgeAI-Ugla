@@ -336,6 +336,9 @@ _gemma4_tool(gemma4_vision_generate_probe
 _gemma4_tool(gemma4_gpu_probe
   SOURCES tests/gpu_probe.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
+_gemma4_tool(gemma4_batch_decode_bench
+  SOURCES tools/batch_decode_bench.cpp
+  LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 
 install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"
   DESTINATION share/licenses/gufo/extensions/gemma4)

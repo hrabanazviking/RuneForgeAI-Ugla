@@ -148,13 +148,17 @@ private:
 /// candidates: the same weights (each exp from the same operands), their sum
 /// taken in token order, the same quotients subtracted from the same uniform
 /// in token order, and no draw when a single token keeps a non-zero
-/// probability. `adjust` applies the penalties (LinearDistribution's
-/// AdjustedLogit) when `penalized`. The exps are spread over a few threads;
-/// the buffer of weights belongs to the calling thread.
-template<typename Adjust>
+/// probability. Penalties come from `penalties` (sorted by token, the
+/// invariant AdjustedLogit's binary search already relies on): the scan
+/// walks the sparse penalty list in lockstep with the row instead of
+/// binary-searching it for every vocabulary entry - the SampleGreedy
+/// pattern. Each token's adjusted value is the same Penalize call on the
+/// same operands, so the weights are bit-identical. The exps are spread
+/// over a few threads; the buffer of weights belongs to the calling thread.
 [[nodiscard]] TokenId SampleLinearRow(std::span<const float> logits,
                                       float temperature, float min_p,
-                                      bool penalized, Adjust&& adjust,
+                                      std::span<const TokenPenalty> penalties,
+                                      const SamplingConfig& config,
                                       std::uint64_t* rng_state) {
   constexpr double kSkipped = -std::numeric_limits<double>::infinity();
   thread_local std::vector<double> buffer;
@@ -163,13 +167,22 @@ template<typename Adjust>
   double* const weight = buffer.data();
   double maximum = -std::numeric_limits<double>::infinity();
   std::size_t finite = 0;
+  const bool penalized = !penalties.empty();
   if (penalized) {
+    auto penalty = penalties.begin();
     for (std::size_t i = 0; i < size; ++i) {
+      while (penalty != penalties.end() &&
+             static_cast<std::size_t>(penalty->token) < i)
+        ++penalty;
       if (!std::isfinite(logits[i])) {
         weight[i] = kSkipped;  // not a candidate: its weight below is zero
         continue;
       }
-      const double value = adjust(static_cast<TokenId>(i), logits[i]);
+      const double value =
+          penalty != penalties.end() &&
+                  static_cast<std::size_t>(penalty->token) == i
+              ? Penalize(logits[i], config, *penalty)
+              : static_cast<double>(logits[i]);
       if (!std::isfinite(value))
         throw std::runtime_error(
             "sampling penalties produced a non-finite logit");
@@ -1334,12 +1347,8 @@ TokenId SamplerState::Sample(std::span<const float> logits) {
   // only), drawn without materializing the distribution.
   const bool needs_floor = config_.min_p > 0 && config_.min_keep > 1;
   if (config_.top_k == 0 && config_.top_p == 1 && !needs_floor)
-    return SampleLinearRow(
-        logits, config_.temperature, config_.min_p, !penalty_counts_.empty(),
-        [this](TokenId token, float logit) {
-          return AdjustedLogit(token, logit);
-        },
-        &rng_state_);
+    return SampleLinearRow(logits, config_.temperature, config_.min_p,
+                           penalty_counts_, config_, &rng_state_);
   return Distribution(logits).Sample(&rng_state_);
 }
 
@@ -1474,13 +1483,22 @@ SamplingDistribution SamplerState::LinearDistribution(
   std::vector<Probability> candidates;
   candidates.reserve(logits.size());
   double maximum = -std::numeric_limits<double>::infinity();
+  // Both vocab IDs and sparse penalties are sorted: walk them together
+  // instead of binary-searching the history for every vocabulary entry
+  // (the SampleGreedy pattern; AdjustedLogit on the same operands would
+  // return the identical value for every token).
+  auto penalty = penalty_counts_.begin();
   for (std::size_t i = 0; i < logits.size(); ++i) {
+    while (penalty != penalty_counts_.end() &&
+           static_cast<std::size_t>(penalty->token) < i)
+      ++penalty;
     if (!std::isfinite(logits[i]))
       continue;
     const double value =
-        penalty_counts_.empty()
-            ? static_cast<double>(logits[i])
-            : AdjustedLogit(static_cast<TokenId>(i), logits[i]);
+        penalty != penalty_counts_.end() &&
+                static_cast<std::size_t>(penalty->token) == i
+            ? Penalize(logits[i], config_, *penalty)
+            : static_cast<double>(logits[i]);
     if (!std::isfinite(value))
       throw std::runtime_error(
           "sampling penalties produced a non-finite logit");

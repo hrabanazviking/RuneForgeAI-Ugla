@@ -64,6 +64,37 @@ bool LaunchLlamaRopeInterleavedScaled(float* vecs, std::size_t vectors,
                                       float corr_high, float post_scale,
                                       hipStream_t stream);
 
+/// F16-070: the wide-head register-blocked accumulator's shape
+/// predicate. LaunchLlamaAttention dispatches head_dim {64, 128, 256}
+/// to templated instantiations whose block width equals head_dim (a
+/// scalar-register accumulator per thread); every other head_dim
+/// takes the generic AttentionKernel<0> at this block width.
+inline constexpr std::uint32_t kLlamaAttentionGenericBlockWidth{64};
+/// A generic-launch head is processed in block-width panels; each
+/// panel's accumulator is one scalar register per thread. The panel
+/// count is capped so the unrolled panel set stays register-resident
+/// (the dynamically indexed array it replaces spills to local
+/// memory -- the ~2.2x trap recorded in llama_ops.hip).
+inline constexpr std::uint32_t kLlamaAttentionWideHeadMaxPanels{16};
+
+[[nodiscard]] inline constexpr std::uint32_t LlamaAttentionBlockWidth(
+    std::uint32_t head_dim) noexcept {
+  return (head_dim == 128 || head_dim == 256)
+             ? head_dim
+             : kLlamaAttentionGenericBlockWidth;
+}
+
+/// True when LaunchLlamaAttention's kernel for `head_dim` accumulates
+/// through the register-blocked panel set: wider than one block width
+/// (so the scalar path cannot apply) but within the panel cap (wider
+/// heads keep the legacy array accumulator, unchanged).
+[[nodiscard]] inline constexpr bool LlamaAttentionUsesRegisterBlockedAccumulator(
+    std::uint32_t head_dim) noexcept {
+  const std::uint32_t block = LlamaAttentionBlockWidth(head_dim);
+  return head_dim > block &&
+         head_dim <= block * kLlamaAttentionWideHeadMaxPanels;
+}
+
 /// Single-query causal attention for one token at position `pos`:
 /// q is [num_heads x head_dim]; K/V caches are
 /// [kv_head][max_context][head_dim] for THIS layer; out is

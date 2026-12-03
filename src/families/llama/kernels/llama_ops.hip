@@ -228,8 +228,12 @@ __global__ void RopeYarnKernel(float* __restrict__ vecs,
 // across four variants): the array spills to local memory and the
 // V sweep loses its register accumulator. The accumulator is a
 // scalar register whenever head_dim <= block width (every launch
-// this family makes today); the array path remains only for wider
-// runtime head dims. (2) Parallel tree reductions + a strided beta
+// this family makes today); wider runtime head dims take the
+// register-blocked panel accumulator (F16-070: the head is processed
+// in block-width panels, each panel's accumulator one scalar
+// register per thread, panel indices compile-time after unroll);
+// the dynamically indexed array path remains only beyond the panel
+// cap (head_dim > block width x 16). (2) Parallel tree reductions + a strided beta
 // pass per tile cost ~110 us more than the serial per-tile pass on
 // this target, so the serial pass stays. Net measured result:
 // 71.8 us per launch vs the two-pass kernel's 91.6 us.
@@ -257,10 +261,34 @@ __global__ void AttentionKernel(const float* __restrict__ q,
   const std::uint32_t tid = threadIdx.x;
   const std::uint32_t nth = blockDim.x;
   const bool scalar_acc = kDim <= nth;
+  // F16-070 register-blocked wide-head path: panels of one block
+  // width, capped exactly as LlamaAttentionUsesRegisterBlocked-
+  // Accumulator states on the host side (ops.hpp). The blocked
+  // machinery exists only in the generic (runtime head_dim)
+  // instantiation -- the templated 64/128/256 instantiations keep
+  // their original codegen untouched (if constexpr discards the
+  // branches there, they do not merely dead-branch at runtime).
+  constexpr std::uint32_t kMaxPanels =
+      kLlamaAttentionWideHeadMaxPanels;
+  const std::uint32_t panels = (kDim + nth - 1) / nth;
+  const bool blocked_acc =
+      kHeadDim == 0 && !scalar_acc && panels <= kMaxPanels;
   float acc0 = 0.0F;
-  float acc[16];
-  std::uint32_t nd = 0;
-  for (std::uint32_t d = tid; d < kDim; d += nth) acc[nd++] = 0.0F;
+  float acc[kMaxPanels];
+  if constexpr (kHeadDim == 0) {
+    if (blocked_acc) {
+#pragma unroll
+      for (std::uint32_t panel = 0; panel < kMaxPanels; ++panel) {
+        acc[panel] = 0.0F;
+      }
+    } else {
+      std::uint32_t nd = 0;
+      for (std::uint32_t d = tid; d < kDim; d += nth) acc[nd++] = 0.0F;
+    }
+  } else {
+    std::uint32_t nd = 0;
+    for (std::uint32_t d = tid; d < kDim; d += nth) acc[nd++] = 0.0F;
+  }
   float run_max = -INFINITY;
   float run_sum = 0.0F;
   for (std::uint32_t t0 = 0; t0 <= pos; t0 += kTile) {
@@ -303,6 +331,37 @@ __global__ void AttentionKernel(const float* __restrict__ q,
         }
       }
       acc0 = a;
+    } else if constexpr (kHeadDim == 0) {
+      if (blocked_acc) {
+      // Per-dimension arithmetic is the array path's own, in the
+      // same order (rescale by alpha, then the tile's V sweep in
+      // position order); only the accumulator's home changes -- a
+      // scalar register per panel instead of a dynamically indexed
+      // local array slot.
+#pragma unroll
+      for (std::uint32_t panel = 0; panel < kMaxPanels; ++panel) {
+        if (panel < panels) {
+          const std::uint32_t d = tid + panel * nth;
+          float a = acc[panel] * alpha;
+          if (d < kDim) {
+            for (std::uint32_t i = 0; i < tile_n; ++i) {
+              a += scores[i] *
+                   vb[static_cast<std::size_t>(t0 + i) * kDim + d];
+            }
+          }
+          acc[panel] = a;
+        }
+      }
+      } else {
+        std::uint32_t jj = 0;
+        for (std::uint32_t d = tid; d < kDim; d += nth, ++jj) {
+          float a = acc[jj] * alpha;
+          for (std::uint32_t i = 0; i < tile_n; ++i) {
+            a += scores[i] * vb[static_cast<std::size_t>(t0 + i) * kDim + d];
+          }
+          acc[jj] = a;
+        }
+      }
     } else {
       std::uint32_t jj = 0;
       for (std::uint32_t d = tid; d < kDim; d += nth, ++jj) {
@@ -320,6 +379,19 @@ __global__ void AttentionKernel(const float* __restrict__ q,
   const float inv = 1.0F / run_sum;
   if (scalar_acc) {
     if (tid < kDim) oh[tid] = acc0 * inv;
+  } else if constexpr (kHeadDim == 0) {
+    if (blocked_acc) {
+#pragma unroll
+      for (std::uint32_t panel = 0; panel < kMaxPanels; ++panel) {
+        if (panel < panels) {
+          const std::uint32_t d = tid + panel * nth;
+          if (d < kDim) oh[d] = acc[panel] * inv;
+        }
+      }
+    } else {
+      std::uint32_t jj = 0;
+      for (std::uint32_t d = tid; d < kDim; d += nth, ++jj) oh[d] = acc[jj] * inv;
+    }
   } else {
     std::uint32_t jj = 0;
     for (std::uint32_t d = tid; d < kDim; d += nth, ++jj) oh[d] = acc[jj] * inv;

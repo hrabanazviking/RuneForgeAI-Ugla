@@ -1,0 +1,29 @@
+{
+ "band": "[0.97, 1.03] x baseline -- F16-010 null-result derivation (headline ratio 0.9957x inside 0.99-1.03, spreads <=1.54%, contention-suspect beyond +/-3% control drift); see tools/decode_regression.py header",
+ "fixture": "gufo bench -m gemma4-e4b-heretic-housetuned.F16.gguf (sha256 b1945ca2bf4b1855059ddf761e435379b165463edc0028d529674132e18bf8f3) -p 128 -n 256 -d <depth> -r 1; tg256 row",
+ "gufo_sha256": "324b1e2d244a783efb1e0659a793d52e677e2aa390fe74c2d07e932471b025cf",
+ "measured_from": "~/src/gufo-f16-bench/battery64/measure/ (MEASURE=1 run, 2026-12-03; d0 control pair 21.54/21.57, drift 0.14%)",
+ "roofline": {
+  "d0": {
+   "blended_GBs": 218.19726355143843,
+   "ffn_down": 236.82632646653363,
+   "ffn_gate_up": 231.41975868909708,
+   "lm_head": 210.2493802913159
+  },
+  "d2048": {
+   "blended_GBs": 218.593499475439,
+   "ffn_down": 237.60223417179856,
+   "ffn_gate_up": 231.75759811827683,
+   "lm_head": 209.94445136505976
+  }
+ },
+ "slice": "F16-064",
+ "tg": {
+  "d0": 21.54,
+  "d2048": 21.54,
+  "d24576": 20.31,
+  "d512": 21.51,
+  "d8192": 21.19
+ },
+ "tree": "yrsa/f16-064-decode-regression-battery at 107eeb92 + F16-064 tooling (numeric path = f860b8c1, F16-061)"
+}

@@ -286,6 +286,25 @@ set_source_files_properties(
   "${GUFO_EXTENSION_BUILD_ROOT}/tests/vision_encoder_test.cpp"
   "${GUFO_EXTENSION_BUILD_ROOT}/tests/reference_probe.cpp"
   PROPERTIES COMPILE_OPTIONS "-O2")
+# F16-064: decode regression battery. The logic check is host-only and
+# always runs: it proves the checker's bands bite (synthetic degraded
+# inputs must FAIL, contention must withhold). The full check runs the
+# pinned bench fixture + F16-063 dashboard against the locked baseline
+# (tools/decode_regression_baseline.json); it skips (77) without a
+# model, like every model-backed check.
+add_test(NAME gemma4.decode_regression_logic
+  COMMAND python3 "${GUFO_EXTENSION_BUILD_ROOT}/tools/decode_regression.py" self-test)
+set_tests_properties(gemma4.decode_regression_logic PROPERTIES
+  LABELS "gemma4;cpu" SKIP_RETURN_CODE 77)
+if(TARGET gufo AND ENGINE_ENABLE_HIP)
+  add_test(NAME gemma4.decode_regression
+    COMMAND bash "${GUFO_EXTENSION_BUILD_ROOT}/tools/run_decode_regression.sh")
+  set_tests_properties(gemma4.decode_regression PROPERTIES
+    LABELS "gemma4;hip;gpu;gfx1151;external-model;slow"
+    SKIP_RETURN_CODE 77 RESOURCE_LOCK gemma4
+    ENVIRONMENT "GUFO_BIN=$<TARGET_FILE:gufo>;REG_OUT=${CMAKE_CURRENT_BINARY_DIR}/decode_regression")
+endif()
+
 if(TARGET gemma4_continuation_test)
   # The same run with freed memory overwritten: waiting on a transfer after
   # its slot is destroyed passes only by reading the settled result.

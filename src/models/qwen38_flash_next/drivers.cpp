@@ -82,9 +82,10 @@ std::vector<tokenization::TokenId> MakeBenchmarkTokens(
 std::string MakeTestName(std::string_view prefix, std::size_t count,
                          std::size_t depth) {
   std::string result = std::string(prefix) + std::to_string(count);
-  if (depth > 0) {
-    result += " @ d" + std::to_string(depth);
-  }
+  // F16-004: depth is always stated, including d0 -- an unstated depth
+  // reads as a depth-free result, which is how the depth-0 bench
+  // artifact (closed campaign item 3) happened.
+  result += " @ d" + std::to_string(depth);
   return result;
 }
 

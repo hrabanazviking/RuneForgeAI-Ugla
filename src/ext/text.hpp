@@ -881,6 +881,10 @@ struct TextBenchOptions {
   }()};
   bool enable_yarn{false};
   bool verbose{false};
+  /// F16-004 depth-stated baseline protocol: pre-fill to the protocol
+  /// depths (0 / 512 / 2048 / 8192 / 24576) before timing decode. See
+  /// docs/internal/depth-stated-baseline-protocol.md.
+  bool depth_curve{false};
   /// Explicit command-line values of the options the selected provider
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.

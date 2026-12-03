@@ -144,7 +144,7 @@ void RegisterBenchOptions(ArgParser& parser, BenchOptions& opt,
                    "Workload", &opt.validate_prefill_tokens);
 
   parser.AddCustomOption(
-      "", "--speculative", "none|mtp|dflash2|dspark",
+      "", "--speculative", "none|mtp|dflash2|dspark|lookup",
       "Speculative decoding backend (default: none)", "Speculative",
       [&opt, &speculative_explicit](std::string_view flag, std::string_view val,
                                     std::string* error) -> bool {
@@ -153,7 +153,8 @@ void RegisterBenchOptions(ArgParser& parser, BenchOptions& opt,
           opt.speculative_backend.clear();
           return true;
         }
-        if (val == "mtp" || val == "dflash2" || val == "dspark") {
+        if (val == "mtp" || val == "dflash2" || val == "dspark" ||
+            val == "lookup") {
           opt.speculative_backend = std::string(val);
           return true;
         }

@@ -140,11 +140,30 @@ docs/models/gemma-4-26b-a4b/VISION-CAMPAIGN.md + artifacts/.
   write-then-read clients as a 4xx, not a reset. The proof build
   used this extension's pinned core 4938016 with the same fixes
   ported.
-- OPEN: this extension declares Extension API 0.2.14; fork core
-  HEAD is 0.3.56 and refuses it at configure time. The resident
-  (bd5abea core) predates the bump. Porting the extension to API
-  0.3.x is a named future slice; until then the deployable line
-  for this extension is core 4938016 + the ported fixes.
+- RESOLVED (2026-12-02, Gufo F16 campaign Phase 2,
+  F16-035…F16-046): the API gap is CROSSED. The house line was
+  ported forward to Extension API 0.3.56 (mainline core
+  ~/src/gufo-dev @ e4a8857b): F16-038 mechanical port @ 08692b98,
+  F16-039 semantic deltas S1–S15 @ 487b3c98; parity proven in
+  F16-040 (PARITY.md; sole filed gap GAP-F16-040-1 — core 0.3.56
+  removed TextSpeculativeBackend::kLookup, so serve lookup
+  speculation is core-side restoration only; the resident runs
+  MTP, not lookup). Integration (F16-041), side-instance dress
+  rehearsal (F16-042: byte-identical, parity-or-better, rollback
+  proven, vision door accepts) and soak (F16-044: verdict
+  STABLE) are banked; the consolidated crossed line is branch
+  yrsa/f16-041-integration @
+  487b3c989a6693c74c49299336bd16dbdbbff689, crossed binary sha256
+  c839c400df61b2de72db9957a85d913d6848bfd2dc817bc5fc6f8e44be616a99.
+  The redeploy itself (F16-045) has NOT happened and awaits
+  Volmarr's explicit word at execution; the resident still runs
+  the current build (binary gufo-wired-4938016, sha256
+  66291eb5a6ec5114e3f891d1a85e97f3ee67f6c29fffe1d838f07722e3509549,
+  API 0.2.14 core) — 0.2.14 is now the RESIDENT's API only, no
+  longer the house line's target. Full record: F16-046_RECORD.md
+  in the F16 campaign folder; redeploy procedure:
+  REDEPLOY_RUNBOOK.md (F16-043; its Change B, default-rung →
+  F16, is unrehearsed — trigger T7 caveat applies).
 - OPEN: NPU placement of the vision encoder - study complete
   (house XRT/IRON road + embedding_gemma2 vision-tower precedent);
   the port is its own slice. GPU remains the default placement.

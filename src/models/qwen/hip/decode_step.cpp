@@ -188,7 +188,10 @@ void ExecuteDecodeStep(QwenGpuArena& arena,
             ssm_scratch.out.data(), attn_layer_idx, d_in_pos,
             arena.GetMaxContext(), config.num_attention_heads,
             config.num_key_value_heads, config.head_dim, arena.stream,
-            fused_qknorm_rope_kv);
+            fused_qknorm_rope_kv,
+            attention_scratch.split_k.empty()
+                ? nullptr
+                : attention_scratch.split_k.data());
       }
 
       // Output projection, routed through the quant_gemm module (HIP

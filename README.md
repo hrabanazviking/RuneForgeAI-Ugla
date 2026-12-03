@@ -1,7 +1,7 @@
 # Gufo: The ***Open Source*** Strix Halo AI engine
 
 <p align="center">
-  <img src="assets/gufo-logo.jpg" alt="Gufo logo" width="180">
+  <img src="907670014_1840102767179857_7874930056702798423_n.jpg" alt="">
 </p>
 
 <p align="center">

@@ -899,7 +899,18 @@ __global__ void __launch_bounds__(kThreads* WPH)
   // At hd512 the eight head waves (per row group) read every key and value:
   // the block stages each 32-key tile once in shared memory instead of
   // issuing a copy of every load per wave.
-  constexpr bool kStaged = G == kWaves;
+  // F16-058: the E4B grouping (G == 4) also stages, on its
+  // single-row decode instantiation (launched with CW == 1, one
+  // chunk per block, by LaunchSplitAttention below): the block
+  // waves are exactly the G query heads of one KV head, so each
+  // K/V tile is staged once and read G times from shared memory
+  // instead of being streamed G times from the cache. Every
+  // other instantiation keeps the per-wave global loads.
+  constexpr bool kGrouped = G == 4 && R == 1 && CW == 1;
+  constexpr bool kStaged = G == kWaves || kGrouped;
+  // Threads cooperating on staging: the whole block, except the
+  // grouped decode block is G waves wide rather than kThreads.
+  constexpr int kStageBlockThreads = kGrouped ? G * kWave : kBlockThreads;
   static_assert(kStaged || WPH == 1);
   const auto slot_of = [&](std::uint32_t key) {
     if constexpr (kStaged && R > 1) {
@@ -923,7 +934,8 @@ __global__ void __launch_bounds__(kThreads* WPH)
       reinterpret_cast<const __half*>(a.k_cache) + blockIdx.y * D;
   const auto* v_head =
       reinterpret_cast<const __half*>(a.v_cache) + blockIdx.y * D;
-  constexpr int kStageThreads = WPH == 3 ? 512 : kBlockThreads;
+  constexpr int kStageThreads =
+      kGrouped ? kStageBlockThreads : (WPH == 3 ? 512 : kBlockThreads);
   constexpr int kStageLoads = kStaged ? kWave * D / 8 / kStageThreads : 1;
   __shared__ __align__(16) __half tile[kStaged ? kWave * D : 8];
 
@@ -1053,7 +1065,8 @@ __global__ void __launch_bounds__(kThreads* WPH)
   // Rotated key dims of a tile: 32 keys x 2 pairs values in 16-byte pieces.
   constexpr int kRotLoads =
       kStaged
-          ? (kWave * 2 * kMaxRopePairs / 8 + kBlockThreads - 1) / kBlockThreads
+          ? (kWave * 2 * kMaxRopePairs / 8 + kStageBlockThreads - 1) /
+          kStageBlockThreads
           : 1;
   uint4 staged_rot[kRotLoads];
   constexpr int kRotChunks = 2 * kMaxRopePairs / 8;  // per key
@@ -1109,7 +1122,7 @@ __global__ void __launch_bounds__(kThreads* WPH)
   auto rot_store = [&] {
 #pragma unroll
     for (int n = 0; n < kRotLoads; ++n) {
-      const int u = static_cast<int>(threadIdx.x) + n * kBlockThreads;
+      const int u = static_cast<int>(threadIdx.x) + n * kStageBlockThreads;
       if (u < kWave * rot_chunks) {
         reinterpret_cast<uint4*>(rotated)[u] = staged_rot[n];
       }
@@ -1135,7 +1148,7 @@ __global__ void __launch_bounds__(kThreads* WPH)
   auto rot_load = [&](std::uint32_t key0) {
 #pragma unroll
     for (int n = 0; n < kRotLoads; ++n) {
-      const int u = static_cast<int>(threadIdx.x) + n * kBlockThreads;
+      const int u = static_cast<int>(threadIdx.x) + n * kStageBlockThreads;
       const std::uint32_t key = key0 + u / rot_chunks;
       staged_rot[n] = uint4{0, 0, 0, 0};
       if (u < kWave * rot_chunks && key >= begin && key < end &&
@@ -1629,10 +1642,22 @@ void LaunchSplitAttention(const AttentionArgs& a, hipStream_t stream) {
   constexpr std::uint32_t kBlock = G * CW * kWave;
   const std::uint32_t chunk_blocks = (splits + CW - 1) / CW;
   if (a.rows == 1) {
-    // Single-token decode batches loads deeper; the arithmetic is the same.
-    RowSplitAttentionKernel<D, G, 1, 1, CW>
-        <<<dim3(1, a.kv_heads, chunk_blocks), kBlock, 0, stream>>>(
-            a, first_split, splits);
+    if constexpr (G == 4) {
+      // F16-058: group-batched decode -- one chunk per block whose
+      // G waves are the query heads of one KV head; the kernel's
+      // staged road (kGrouped) stages each KV tile once for all G
+      // heads instead of streaming it once per head. The per-head
+      // arithmetic is the split kernel's own, unchanged, so the
+      // results are byte-identical.
+      RowSplitAttentionKernel<D, G, 1, 1, 1>
+          <<<dim3(1, a.kv_heads, splits), G * kWave, 0, stream>>>(
+              a, first_split, splits);
+    } else {
+      // Single-token decode batches loads deeper; the arithmetic is the same.
+      RowSplitAttentionKernel<D, G, 1, 1, CW>
+          <<<dim3(1, a.kv_heads, chunk_blocks), kBlock, 0, stream>>>(
+              a, first_split, splits);
+    }
   } else if constexpr (G == kWaves) {
     // hd512 keeps a block's rows within the register file, so one block
     // still streams each key once: up to three rows take one wave per head

@@ -250,6 +250,23 @@ inline constexpr std::uint32_t kSplitRows = 16;
 inline constexpr std::uint32_t kMaxDerivedKeyPairs = 64;
 
 void Attention(const AttentionArgs& args, hipStream_t stream);
+
+/// F16-071: host-side launch telemetry for the attention roads. The
+/// counters record which road each Attention() call took, so a gate can
+/// prove the first-class split / WMMA roads ran and the single-pass
+/// fallback did not: split_launches counts LaunchSplitAttention calls
+/// (the RowSplit decode/verify road and the KV-11 blocked-prefill
+/// blocks), wmma_prefill_launches counts LaunchWmmaPrefillAttention
+/// acceptances, and single_pass_launches counts launches of the
+/// single-pass AttentionKernel fallback. Counting never touches kernel
+/// arithmetic, so results are unchanged bit for bit.
+struct AttentionPathTelemetry {
+  std::uint64_t split_launches = 0;
+  std::uint64_t wmma_prefill_launches = 0;
+  std::uint64_t single_pass_launches = 0;
+};
+[[nodiscard]] AttentionPathTelemetry SnapshotAttentionPathTelemetry();
+void ResetAttentionPathTelemetry();
 [[nodiscard]] std::size_t AttentionPartialFloats(std::uint32_t rows,
                                                  std::uint32_t heads,
                                                  std::uint32_t head_dim,

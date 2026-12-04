@@ -295,6 +295,56 @@ void Check(const Case& c, std::mt19937& rng) {
   }
 }
 
+/// F16-071 gate: at each depth, one derived-key global (head_dim 512)
+/// decode launch and one prefill launch must take the first-class
+/// roads -- RowSplit split attention for decode, the WMMA prefill
+/// kernel for prefill -- and never the single-pass fallback. Proven by
+/// the attention-path telemetry counters, not by output equality (the
+/// fallback computes the same numbers, only slower). The K buffer
+/// follows Check's derived layout (rotated dims only); the numbers are
+/// not verified here, the timed cases in main verify them.
+void CheckPathTelemetry(std::uint32_t depth, std::mt19937& rng) {
+  constexpr std::uint32_t kNoLimit =
+      std::numeric_limits<std::uint32_t>::max();
+  std::normal_distribution<float> normal(0.0F, 1.0F);
+  const DerivedKeys dk{64};
+  auto run = [&](const Case& c) {
+    std::vector<float> q(std::size_t{c.rows} * c.heads * c.head_dim);
+    for (float& v : q) v = normal(rng) * 0.35F;
+    std::vector<std::uint16_t> kc(std::size_t{depth} * c.kv_heads * 2 * 64);
+    std::vector<std::uint16_t> vc(std::size_t{depth} * c.kv_heads * c.head_dim);
+    for (auto& v : kc) v = ToHalf(normal(rng));
+    for (auto& v : vc) v = ToHalf(normal(rng));
+    const auto before = k::SnapshotAttentionPathTelemetry();
+    RunKernel(c, q, kc, vc, depth, false, &dk);
+    const auto after = k::SnapshotAttentionPathTelemetry();
+    std::cout << "path telemetry " << c.name << ": split=+"
+              << (after.split_launches - before.split_launches)
+              << " wmma=+"
+              << (after.wmma_prefill_launches - before.wmma_prefill_launches)
+              << " single_pass=+"
+              << (after.single_pass_launches - before.single_pass_launches)
+              << '\n';
+    return after;
+  };
+  auto before = k::SnapshotAttentionPathTelemetry();
+  auto after = run({512, 32, 4, 1, depth - 1, 0, 0, false, kNoLimit,
+                    "global decode telemetry"});
+  Require(after.split_launches == before.split_launches + 1 &&
+              after.wmma_prefill_launches == before.wmma_prefill_launches &&
+              after.single_pass_launches == before.single_pass_launches,
+          "global decode at depth " + std::to_string(depth) +
+              " did not take the split road exactly once");
+  before = after;
+  after = run({512, 32, 4, 32, depth - 32, 0, 0, false, kNoLimit,
+               "global prefill telemetry"});
+  Require(after.wmma_prefill_launches == before.wmma_prefill_launches + 1 &&
+              after.split_launches == before.split_launches &&
+              after.single_pass_launches == before.single_pass_launches,
+          "global prefill at depth " + std::to_string(depth) +
+              " did not take the WMMA road exactly once");
+}
+
 }  // namespace
 
 int main() {
@@ -305,6 +355,15 @@ int main() {
   }
   return gemma4_test::Run([] {
     std::mt19937 rng(20260926);
+    // F16-071: path telemetry gate at 4096 / 16384 / 32768. Its own
+    // RNG, so the case stream below keeps the exact draws it has
+    // always had (one case, derived prefill from zero, sits at ~98%
+    // of its error limit and must not be re-rolled by this gate).
+    k::ResetAttentionPathTelemetry();
+    std::mt19937 tele_rng(20261203);
+    for (std::uint32_t depth : {4096U, 16384U, 32768U}) {
+      CheckPathTelemetry(depth, tele_rng);
+    }
     constexpr std::uint32_t kNoLimit =
         std::numeric_limits<std::uint32_t>::max();
     const Case cases[] = {
@@ -353,6 +412,10 @@ int main() {
          "derived global prefill from zero", false, 1, true},
         {512, 8, 1, 3, 1500, 0, 0, true, 1500, "derived draft global frontier",
          false, 1, true},
+        {512, 32, 4, 1, 4095, 0, 0, false, kNoLimit, "global decode 4K", true,
+         1, true},
+        {512, 32, 4, 1, 16383, 0, 0, false, kNoLimit, "global decode 16K",
+         true, 1, true},
         {512, 32, 4, 1, 32767, 0, 0, false, kNoLimit, "global decode 32K", true,
          1, true},
         {512, 32, 4, 5, 32763, 0, 0, false, kNoLimit, "global verify 32K", true,
@@ -361,6 +424,10 @@ int main() {
          "sliding decode 32K", true},
         {256, 32, 16, 5, 32763, 1024, 3072, false, kNoLimit,
          "sliding verify 32K", true},
+        {512, 32, 4, 512, 3584, 0, 0, false, kNoLimit,
+         "global prefill 512 rows at 4K", true, 97, true},
+        {512, 32, 4, 512, 15872, 0, 0, false, kNoLimit,
+         "global prefill 512 rows at 16K", true, 97, true},
         {512, 32, 4, 512, 32768, 0, 0, false, kNoLimit, "global prefill 32K",
          true, 97, true},
         {512, 32, 4, 2048, 32768, 0, 0, false, kNoLimit,

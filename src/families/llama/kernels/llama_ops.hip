@@ -11,6 +11,8 @@
 
 #include "src/families/llama/hip_common/quant_ops.hpp"
 
+#include "src/core/hip/detail/dispatch_telemetry.hpp"
+
 namespace gufo::llama_hip {
 namespace {
 
@@ -137,10 +139,19 @@ __global__ void StoreKvKernel(const float* __restrict__ k_src,
                               float* __restrict__ v_cache,
                               std::uint32_t num_kv_heads,
                               std::uint32_t head_dim, std::uint32_t pos0,
+                              std::uint32_t tokens,
                               std::uint32_t max_context) {
   const std::uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
   const std::uint32_t kv_width = num_kv_heads * head_dim;
   const std::uint32_t t = idx / kv_width;
+  // F16-080 defect fix: the launch grid rounds up to whole 256-thread
+  // blocks; threads past tokens*kv_width used to fall through and
+  // write a spurious extra row at position pos0+tokens (reading the
+  // source out of range), corrupting the first slot past the stored
+  // range -- and past the cache allocation itself when the range
+  // ends at max_context. Guard on the token index (equivalent to
+  // idx >= tokens*kv_width).
+  if (t >= tokens) return;
   const std::uint32_t within = idx % kv_width;
   const std::uint32_t h = within / head_dim;
   const std::uint32_t d = within % head_dim;
@@ -586,7 +597,7 @@ bool LaunchLlamaStoreKv(const float* k_src, const float* v_src,
   const std::uint32_t total = tokens * num_kv_heads * head_dim;
   StoreKvKernel<<<static_cast<unsigned int>((total + 255) / 256), 256, 0,
                   stream>>>(k_src, v_src, k_cache, v_cache, num_kv_heads,
-                            head_dim, pos0, max_context);
+                            head_dim, pos0, tokens, max_context);
   return Ok(hipGetLastError());
 }
 
@@ -631,6 +642,20 @@ bool LaunchLlamaAttention(const float* q, const float* k_cache,
     const char* e = std::getenv("GUFO_F16_074_DPP_EXP");
     return e != nullptr && e[0] == '1';
   }();
+  // F16-081: path proof -- every launch records its road + shape. The
+  // templated instantiations {64, 96, 128, 256} are the fast road; the
+  // generic AttentionKernel<0> launch (register-blocked panels or the
+  // legacy array accumulator) is the fallback and must never be silent.
+  {
+    const bool templated =
+        head_dim == 64 || head_dim == 96 || head_dim == 128 || head_dim == 256;
+    gufo::hip::detail::RecordAttentionPath(
+        {"llama",
+         templated ? (kUseDppTileSoftmax ? "llama_templated_dpp" : "llama_templated")
+                   : (kUseDppTileSoftmax ? "llama_generic_dpp" : "llama_generic"),
+         !templated, num_heads, num_kv_heads, head_dim,
+         static_cast<std::uint64_t>(pos) + 1, 1});
+  }
   if (kUseDppTileSoftmax) {
     switch (head_dim) {
       case 64:

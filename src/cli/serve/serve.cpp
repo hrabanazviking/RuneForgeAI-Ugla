@@ -28,6 +28,7 @@
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/model_env.hpp"
 #include "src/cli/provider_options.hpp"
+#include "src/core/hip/detail/dispatch_telemetry.hpp"
 #include "src/cli/sampling_options.hpp"
 #include "src/cli/serve/asr_service.hpp"
 #include "src/cli/serve/decision_service.hpp"
@@ -968,6 +969,11 @@ void PrintServeHelp(std::string_view program_name,
 }
 
 int RunServe(std::span<const char* const> args) {
+  // F16-081: attention path telemetry is SAMPLED in serve (1 of 64
+  // records emitted; counters always count); GUFO_ATTENTION_TELEMETRY
+  // overrides.
+  hip::detail::ConfigureAttentionTelemetry(
+      hip::detail::AttentionTelemetryMode::kSampled, 64);
   (void)std::setvbuf(stdout, nullptr, _IONBF, 0);
   (void)std::setvbuf(stderr, nullptr, _IONBF, 0);
   std::cout.setf(std::ios::unitbuf);

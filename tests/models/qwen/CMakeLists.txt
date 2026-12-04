@@ -124,6 +124,17 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_attention_long_context_slope_test
     tests/models/qwen/hip/attention/long_context_slope_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode;long-context;slope;f16-077")
+
+  add_qwen_hip_test(qwen_attention_prefill_decode_consistency_test
+    tests/models/qwen/hip/attention/prefill_decode_consistency_test.cpp
+    "hip;gpu;kernels;qwen;attention;prefill;decode;consistency;f16-079")
+
+  add_qwen_hip_test(qwen_attention_chunked_prefill_boundary_test
+    tests/models/qwen/hip/attention/chunked_prefill_boundary_test.cpp
+    "hip;gpu;kernels;qwen;attention;prefill;chunked;boundary;f16-080")
+  add_qwen_hip_test(qwen_attention_regression_test
+    tests/models/qwen/hip/attention/attention_regression_test.cpp
+    "hip;gpu;kernels;qwen;attention;decode;regression;f16-082")
   add_qwen_hip_test(qwen_attention_kv_storage_ops_test
     tests/models/qwen/hip/attention/kv_storage_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode;long-context;snapshot;opt-c0133-fp16-kv")

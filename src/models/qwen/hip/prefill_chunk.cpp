@@ -389,7 +389,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
           /*skip_kv_write=*/kv_already_written, attention_workspace.gate,
           attention_workspace.up, output_first_row);
       if (wmma_attention) {
-        detail::EmitAttentionDispatch("prefill_wmma", "");
+        detail::RecordAttentionPath({"qwen", "prefill_wmma", false, config.num_attention_heads, config.num_key_value_heads, config.head_dim, visible_context, batch_size});
       }
 
       if (!wmma_attention) {
@@ -425,18 +425,11 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
                   fused_qknorm_rope_kv);
             });
         if (tiled_attention) {
-          detail::EmitAttentionDispatch("prefill_tiled", "");
+          detail::RecordAttentionPath({"qwen", "prefill_tiled", false, config.num_attention_heads, config.num_key_value_heads, config.head_dim, visible_context, batch_size});
         } else if (!detail::BatchedAttentionScoresFitLds(visible_context)) {
-          detail::EmitAttentionDispatch(
-              arena_.d_kv_cache != nullptr ? "prefill_online_fp32"
-                                           : "prefill_online_fp16",
-              "prefill_baseline: score_rows_exceed_lds");
+          detail::RecordAttentionPath({"qwen", arena_.d_kv_cache != nullptr ? "prefill_online_fp32" : "prefill_online_fp16", true, config.num_attention_heads, config.num_key_value_heads, config.head_dim, visible_context, batch_size});
         } else {
-          detail::EmitAttentionDispatch(
-              "prefill_baseline",
-              detail::ShouldAttemptOptimizedAttention(visible_context)
-                  ? "prefill_tiled: rejected"
-                  : "prefill_tiled: below_threshold");
+          detail::RecordAttentionPath({"qwen", "prefill_baseline", true, config.num_attention_heads, config.num_key_value_heads, config.head_dim, visible_context, batch_size});
         }
       }
 

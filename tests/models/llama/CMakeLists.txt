@@ -103,6 +103,16 @@ if(ENGINE_ENABLE_HIP)
   set_tests_properties(llama_attention_context_test PROPERTIES
     LABELS "gpu;llama;models;attention" SKIP_RETURN_CODE 77)
 endif()
+if(ENGINE_ENABLE_HIP)
+  add_executable(llama_attention_consistency_test
+    ${PROJECT_SOURCE_DIR}/tests/models/llama/attention_consistency_test.cpp)
+  target_link_libraries(llama_attention_consistency_test PRIVATE gufo_core
+    gufo_llama gufo_llama_config gufo_llama_text)
+  add_test(NAME llama_attention_consistency_test
+    COMMAND llama_attention_consistency_test)
+  set_tests_properties(llama_attention_consistency_test PROPERTIES
+    LABELS "gpu;llama;models;attention;consistency;f16-079" SKIP_RETURN_CODE 77)
+endif()
 add_executable(llama_runner_test
   ${PROJECT_SOURCE_DIR}/tests/models/llama/runner_test.cpp)
 target_link_libraries(llama_runner_test PRIVATE gufo_core

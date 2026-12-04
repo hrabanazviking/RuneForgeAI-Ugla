@@ -247,7 +247,7 @@ _gemma4_test(text_contract "cpu;tools;reasoning;vision"
 _gemma4_test(artifact "cpu;tokenization;chat_template;external-model"
   SOURCES tests/artifact_test.cpp LINK_LIBRARIES gufo_gemma4)
 
-foreach(name IN ITEMS attention_ops kernel_ops moe_ops projection_ops)
+foreach(name IN ITEMS attention_ops kernel_ops moe_ops projection_ops prefill_decode_consistency)
   _gemma4_test(${name} "hip;gpu;gfx1151"
     SOURCES tests/${name}_test.cpp
     LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)

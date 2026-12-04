@@ -253,8 +253,16 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
   const std::size_t max_seq_len =
       static_cast<std::size_t>(start_pos) + batch_size;
   const bool online = !detail::BatchedAttentionScoresFitLds(max_seq_len);
-  if (online && (head_dim != 256 || num_heads == 0 || num_kv_heads == 0 ||
-                 num_heads % num_kv_heads != 0))
+  if (online &&
+      !detail::IsOnlineAttentionSupported(
+          {.batch_size = batch_size,
+           .start_pos = start_pos,
+           .max_context = max_context,
+           .num_heads = num_heads,
+           .num_kv_heads = num_kv_heads,
+           .head_dim = head_dim,
+           .has_k_cache_f16 = k_cache_f16 != nullptr,
+           .has_v_cache_f16 = v_cache_f16 != nullptr}))
     throw std::invalid_argument(
         "long batched attention requires 256-element GQA heads");
   const dim3 kv_grid(num_kv_heads, static_cast<unsigned int>(batch_size));

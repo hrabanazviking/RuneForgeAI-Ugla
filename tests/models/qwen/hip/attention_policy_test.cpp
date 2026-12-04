@@ -108,6 +108,96 @@ void TestBackendSupportPredicates() {
   Check(!IsTiledAttentionSupported(params), "cross-mutation head dim rejected");
 }
 
+void TestPerKernelPredicateTables() {
+  using gufo::hip::detail::AttentionShape;
+  using gufo::hip::detail::kTiledAttentionShapes;
+  using gufo::hip::detail::kWmmaAttentionShapes;
+  Check(sizeof(kWmmaAttentionShapes) / sizeof(AttentionShape) == 1,
+        "WMMA table holds exactly its one instantiated shape");
+  Check(kWmmaAttentionShapes[0] == AttentionShape{24, 4, 256},
+        "WMMA table shape is the native geometry");
+  Check(sizeof(kTiledAttentionShapes) / sizeof(AttentionShape) == 2,
+        "tiled table holds exactly its two instantiated shapes");
+  Check(kTiledAttentionShapes[0] == AttentionShape{24, 4, 256},
+        "tiled table shape 0 is the native geometry");
+  Check(kTiledAttentionShapes[1] == AttentionShape{32, 8, 128},
+        "tiled table shape 1 is the dense-Qwen3 geometry");
+}
+
+void TestOnlinePredicateAndClassification() {
+  using gufo::hip::detail::AttentionSupportParams;
+  using gufo::hip::detail::ClassifyPrefillAttention;
+  using gufo::hip::detail::IsOnlineAttentionSupported;
+  using gufo::hip::detail::PrefillAttentionKernel;
+  const AttentionSupportParams native{.batch_size = 512,
+                                      .start_pos = 0,
+                                      .max_context = 65536,
+                                      .num_heads = 24,
+                                      .num_kv_heads = 4,
+                                      .head_dim = 256,
+                                      .has_k_cache_f16 = true,
+                                      .has_v_cache_f16 = true};
+  Check(ClassifyPrefillAttention(native) == PrefillAttentionKernel::kWmma,
+        "native shape classifies WMMA at short context");
+  const AttentionSupportParams zen{.batch_size = 512,
+                                   .start_pos = 0,
+                                   .max_context = 65536,
+                                   .num_heads = 32,
+                                   .num_kv_heads = 8,
+                                   .head_dim = 128,
+                                   .has_k_cache_f16 = true,
+                                   .has_v_cache_f16 = true};
+  Check(ClassifyPrefillAttention(zen) == PrefillAttentionKernel::kBaseline,
+        "Zen shape below 1024 visible tokens is the baseline leg (T4)");
+  auto zen_long = zen;
+  zen_long.batch_size = 1024;
+  Check(ClassifyPrefillAttention(zen_long) == PrefillAttentionKernel::kTiled,
+        "Zen shape at 1024 visible tokens classifies tiled");
+  const AttentionSupportParams online_shape{.batch_size = 20000,
+                                            .start_pos = 0,
+                                            .max_context = 65536,
+                                            .num_heads = 16,
+                                            .num_kv_heads = 4,
+                                            .head_dim = 256,
+                                            .has_k_cache_f16 = false,
+                                            .has_v_cache_f16 = false};
+  Check(IsOnlineAttentionSupported(online_shape),
+        "non-table 256 GQA shape admits the online leg at long context");
+  Check(ClassifyPrefillAttention(online_shape) ==
+            PrefillAttentionKernel::kOnline,
+        "non-table 256 GQA shape classifies online at long context");
+  auto online_short = online_shape;
+  online_short.batch_size = 512;
+  Check(!IsOnlineAttentionSupported(online_short),
+        "online leg refuses contexts whose score row fits LDS");
+  Check(ClassifyPrefillAttention(online_short) ==
+            PrefillAttentionKernel::kBaseline,
+        "non-table shape at short context classifies baseline");
+  const AttentionSupportParams nowhere{.batch_size = 20000,
+                                       .start_pos = 0,
+                                       .max_context = 65536,
+                                       .num_heads = 8,
+                                       .num_kv_heads = 2,
+                                       .head_dim = 512,
+                                       .has_k_cache_f16 = true,
+                                       .has_v_cache_f16 = true};
+  Check(!IsOnlineAttentionSupported(nowhere),
+        "512 head_dim admits no online leg at long context");
+  Check(ClassifyPrefillAttention(nowhere) == PrefillAttentionKernel::kNone,
+        "shape admitted nowhere classifies kNone (loud fallback)");
+  auto nowhere_bad_gqa = nowhere;
+  nowhere_bad_gqa.head_dim = 256;
+  nowhere_bad_gqa.num_heads = 22;
+  nowhere_bad_gqa.num_kv_heads = 4;
+  Check(ClassifyPrefillAttention(nowhere_bad_gqa) ==
+            PrefillAttentionKernel::kNone,
+        "non-divisible GQA at long context classifies kNone");
+  auto zen_huge = zen;
+  zen_huge.batch_size = 20000;
+  Check(ClassifyPrefillAttention(zen_huge) == PrefillAttentionKernel::kTiled,
+        "tiled admission precedes the LDS bound in dispatch order");
+}
+
 void TestDecodeSplitPolicy() {
   using gufo::hip::detail::DecodeAttentionScratchElements;
   using gufo::hip::detail::IsFusedQkNormSupported;
@@ -155,6 +245,8 @@ void TestDecodeSplitPolicy() {
 int main() {
   TestDispatchThresholdAndFallbackOrder();
   TestBackendSupportPredicates();
+  TestPerKernelPredicateTables();
+  TestOnlinePredicateAndClassification();
   TestDecodeSplitPolicy();
   Check(gufo::hip::detail::BatchedAttentionScoresFitLds(16128),
         "last score row fits alongside the reduction scratch");

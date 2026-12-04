@@ -65,6 +65,10 @@ When RuneForgeAI studied upstream in depth on 2026-11-15, upstream stood at v0.3
 
 ---
 
+![file_00000000382c822f978ed72ed3ac2e20.png](file_00000000382c822f978ed72ed3ac2e20.png)
+
+---
+
 ![why_I_hate_docker.png](why_I_hate_docker.png)
 
 ---

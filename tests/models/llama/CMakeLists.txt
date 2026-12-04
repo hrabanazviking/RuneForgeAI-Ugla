@@ -113,6 +113,16 @@ if(ENGINE_ENABLE_HIP)
   set_tests_properties(llama_attention_consistency_test PROPERTIES
     LABELS "gpu;llama;models;attention;consistency;f16-079" SKIP_RETURN_CODE 77)
 endif()
+if(ENGINE_ENABLE_HIP)
+  add_executable(llama_chunked_prefill_boundary_test
+    ${PROJECT_SOURCE_DIR}/tests/models/llama/chunked_prefill_boundary_test.cpp)
+  target_link_libraries(llama_chunked_prefill_boundary_test PRIVATE gufo_core
+    gufo_llama gufo_llama_config gufo_llama_text)
+  add_test(NAME llama_chunked_prefill_boundary_test
+    COMMAND llama_chunked_prefill_boundary_test)
+  set_tests_properties(llama_chunked_prefill_boundary_test PROPERTIES
+    LABELS "gpu;llama;models;attention;chunked-prefill;boundary;f16-080" SKIP_RETURN_CODE 77)
+endif()
 add_executable(llama_runner_test
   ${PROJECT_SOURCE_DIR}/tests/models/llama/runner_test.cpp)
 target_link_libraries(llama_runner_test PRIVATE gufo_core

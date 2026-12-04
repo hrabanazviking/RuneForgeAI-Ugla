@@ -221,7 +221,8 @@ __global__ void RopeYarnKernel(float* __restrict__ vecs,
 // running max / sum / accumulator are rescaled between tiles
 // exactly as in online softmax, so shared use is O(kTile) floats --
 // independent of pos -- and the kernel imposes no context cap
-// (proven to 32768 by the attention kernel test and the S-104 legs).
+// (proven to 65536 by the attention context test and the S-104 legs;
+// F16-075).
 // Two measured traps shaped this code (rocprofv3 kernel trace,
 // m1_gate prefill at ctx 2048, average per launch; two-pass base
 // 91.6 us): (1) an output accumulator held in a dynamically indexed

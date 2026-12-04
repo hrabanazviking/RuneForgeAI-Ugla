@@ -120,6 +120,10 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_attention_long_context_ops_test
     tests/models/qwen/hip/attention/long_context_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode;long-context")
+
+  add_qwen_hip_test(qwen_attention_long_context_slope_test
+    tests/models/qwen/hip/attention/long_context_slope_test.cpp
+    "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode;long-context;slope;f16-077")
   add_qwen_hip_test(qwen_attention_kv_storage_ops_test
     tests/models/qwen/hip/attention/kv_storage_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode;long-context;snapshot;opt-c0133-fp16-kv")

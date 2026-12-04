@@ -11,6 +11,8 @@
 
 #include "src/families/llama/hip_common/quant_ops.hpp"
 
+#include "src/core/hip/detail/dispatch_telemetry.hpp"
+
 namespace gufo::llama_hip {
 namespace {
 
@@ -640,6 +642,20 @@ bool LaunchLlamaAttention(const float* q, const float* k_cache,
     const char* e = std::getenv("GUFO_F16_074_DPP_EXP");
     return e != nullptr && e[0] == '1';
   }();
+  // F16-081: path proof -- every launch records its road + shape. The
+  // templated instantiations {64, 96, 128, 256} are the fast road; the
+  // generic AttentionKernel<0> launch (register-blocked panels or the
+  // legacy array accumulator) is the fallback and must never be silent.
+  {
+    const bool templated =
+        head_dim == 64 || head_dim == 96 || head_dim == 128 || head_dim == 256;
+    gufo::hip::detail::RecordAttentionPath(
+        {"llama",
+         templated ? (kUseDppTileSoftmax ? "llama_templated_dpp" : "llama_templated")
+                   : (kUseDppTileSoftmax ? "llama_generic_dpp" : "llama_generic"),
+         !templated, num_heads, num_kv_heads, head_dim,
+         static_cast<std::uint64_t>(pos) + 1, 1});
+  }
   if (kUseDppTileSoftmax) {
     switch (head_dim) {
       case 64:

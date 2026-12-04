@@ -1118,6 +1118,13 @@ endfunction()
   add_test(NAME metrics_test COMMAND metrics_test)
   set_tests_properties(metrics_test PROPERTIES LABELS "cpu;server;correctness")
 
+  add_executable(attention_telemetry_test
+    tests/core/attention_telemetry_test.cpp)
+  target_link_libraries(attention_telemetry_test PRIVATE gufo_core)
+  add_test(NAME attention_telemetry_test COMMAND attention_telemetry_test)
+  set_tests_properties(attention_telemetry_test PROPERTIES
+    LABELS "cpu;core;attention;telemetry")
+
   add_executable(websocket_frame_test
     tests/cli/websocket_frame_test.cpp)
   target_link_libraries(websocket_frame_test PRIVATE gufo_core)

@@ -264,6 +264,27 @@ struct AttentionPathTelemetry {
   std::uint64_t split_launches = 0;
   std::uint64_t wmma_prefill_launches = 0;
   std::uint64_t single_pass_launches = 0;
+  // F16-081: shape proof. Every counted launch also records its shape
+  // (head_dim / heads / kv_heads / rows) -- the most recent launch in
+  // last_*, the most recent single-pass (fallback) launch in
+  // fallback_*. The single-pass kernel is this family's fallback road:
+  // single_pass_launches IS the fallback count, and fallback_* names
+  // the shape that took it, so a fallback can never hide behind a
+  // bare counter or silence.
+  std::uint32_t last_head_dim = 0;
+  std::uint32_t last_heads = 0;
+  std::uint32_t last_kv_heads = 0;
+  std::uint32_t last_rows = 0;
+  std::uint32_t fallback_head_dim = 0;
+  std::uint32_t fallback_heads = 0;
+  std::uint32_t fallback_kv_heads = 0;
+  std::uint32_t fallback_rows = 0;
+  [[nodiscard]] std::uint64_t TotalLaunches() const noexcept {
+    return split_launches + wmma_prefill_launches + single_pass_launches;
+  }
+  [[nodiscard]] std::uint64_t FallbackLaunches() const noexcept {
+    return single_pass_launches;
+  }
 };
 [[nodiscard]] AttentionPathTelemetry SnapshotAttentionPathTelemetry();
 void ResetAttentionPathTelemetry();

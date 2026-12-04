@@ -21,6 +21,7 @@
 #include "src/cli/sampling_options.hpp"
 #include "src/cli/speculative_settings.hpp"
 #include "src/core/gguf_reader.hpp"
+#include "src/core/hip/detail/dispatch_telemetry.hpp"
 #include "src/core/sampling.hpp"
 
 namespace gufo::cli {
@@ -325,6 +326,10 @@ std::optional<BenchOptions> ParseBenchOptions(std::span<const char* const> args,
 }
 
 int RunBench(std::span<const char* const> args) {
+  // F16-081: attention path telemetry is ON by default in bench (full
+  // emission); GUFO_ATTENTION_TELEMETRY overrides.
+  hip::detail::ConfigureAttentionTelemetry(
+      hip::detail::AttentionTelemetryMode::kFull);
   std::string parse_err;
   ext::Registry registry;
   ext::RegisterBuiltExtensions(registry);

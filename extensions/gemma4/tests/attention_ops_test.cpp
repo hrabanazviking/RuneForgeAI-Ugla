@@ -345,6 +345,62 @@ void CheckPathTelemetry(std::uint32_t depth, std::mt19937& rng) {
               " did not take the WMMA road exactly once");
 }
 
+
+/// F16-081 gate: the fallback road is VISIBLE in telemetry, with its
+/// shape. Device-verified shapes (2026-12-04): at head_dim 512 with
+/// grouping 2 the WMMA prefill stage declines (group % 4 != 0); the
+/// unshared shape takes the blocked split road (+3 launches for 33
+/// rows), while the shared-position shape has the split road closed
+/// too and must land on the single-pass fallback -- exactly +1, with
+/// fallback_* naming the shape. A silent fallback (a path taken with
+/// no telemetry) fails here and in CheckPathTelemetry from now on.
+void CheckForcedFallbackTelemetry(std::mt19937& rng) {
+  constexpr std::uint32_t kNoLimit =
+      std::numeric_limits<std::uint32_t>::max();
+  std::normal_distribution<float> normal(0.0F, 1.0F);
+  auto run = [&](const Case& c) {
+    const std::uint32_t last =
+        c.shared_position ? c.first_position : c.first_position + c.rows - 1;
+    const std::uint32_t max_keys = std::min(last + 1, c.key_limit);
+    const std::uint32_t slots = c.ring != 0 ? c.ring : max_keys;
+    std::vector<float> q(std::size_t{c.rows} * c.heads * c.head_dim);
+    for (float& v : q) v = normal(rng) * 0.35F;
+    std::vector<std::uint16_t> kc(std::size_t{slots} * c.kv_heads * c.head_dim);
+    std::vector<std::uint16_t> vc(kc.size());
+    for (auto& v : kc) v = ToHalf(normal(rng));
+    for (auto& v : vc) v = ToHalf(normal(rng));
+    const auto before = k::SnapshotAttentionPathTelemetry();
+    RunKernel(c, q, kc, vc, max_keys, false, nullptr);
+    const auto after = k::SnapshotAttentionPathTelemetry();
+    std::cout << "path telemetry " << c.name << ": split=+"
+              << (after.split_launches - before.split_launches) << " wmma=+"
+              << (after.wmma_prefill_launches - before.wmma_prefill_launches)
+              << " single_pass=+"
+              << (after.single_pass_launches - before.single_pass_launches)
+              << '\n';
+    return after;
+  };
+  k::ResetAttentionPathTelemetry();
+  auto before = k::SnapshotAttentionPathTelemetry();
+  auto after = run({512, 8, 4, 33, 600, 0, 0, false, kNoLimit,
+                    "global group2 split road"});
+  Require(after.split_launches == before.split_launches + 3 &&
+              after.FallbackLaunches() == before.FallbackLaunches(),
+          "group2 global prefill did not take the blocked split road");
+  before = after;
+  after = run({512, 8, 4, 33, 600, 0, 0, true, kNoLimit,
+               "global group2 forced fallback"});
+  Require(after.single_pass_launches == before.single_pass_launches + 1 &&
+              after.FallbackLaunches() == before.FallbackLaunches() + 1 &&
+              after.fallback_head_dim == 512 && after.fallback_heads == 8 &&
+              after.fallback_kv_heads == 4 && after.fallback_rows == 33,
+          "forced fallback not visible in telemetry with its shape");
+  Require(after.TotalLaunches() ==
+              after.split_launches + after.wmma_prefill_launches +
+                  after.single_pass_launches,
+          "telemetry total does not equal the sum of its roads");
+}
+
 }  // namespace
 
 int main() {
@@ -364,6 +420,9 @@ int main() {
     for (std::uint32_t depth : {4096U, 16384U, 32768U}) {
       CheckPathTelemetry(depth, tele_rng);
     }
+    // F16-081: forced-fallback visibility gate (own RNG stream).
+    std::mt19937 fb_rng(20261204);
+    CheckForcedFallbackTelemetry(fb_rng);
     constexpr std::uint32_t kNoLimit =
         std::numeric_limits<std::uint32_t>::max();
     const Case cases[] = {

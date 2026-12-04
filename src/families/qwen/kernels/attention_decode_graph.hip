@@ -675,7 +675,7 @@ void LaunchAttention(const float* q, const float* k, const float* v,
   if ((head_dim == 256 || head_dim == 128) && num_kv_heads > 0 &&
       (num_heads % num_kv_heads) == 0) {
     if (k_cache != nullptr && v_cache != nullptr) {
-      detail::EmitAttentionDispatch("decode_online_fp32_graph", "");
+      detail::RecordAttentionPath({"qwen", "decode_online_fp32_graph", false, num_heads, num_kv_heads, head_dim, 0, 1});
       if (head_dim == 256) {
         QwenDecodeOnlineAttentionPtrKernel<256><<<num_heads, 32, 0, stream>>>(
             q, gate, k_cache, v_cache, out_context, layer_idx, d_pos,
@@ -686,8 +686,7 @@ void LaunchAttention(const float* q, const float* k, const float* v,
             max_context, num_heads, num_kv_heads);
       }
     } else {
-      detail::EmitAttentionDispatch(
-          "decode_online_fp16_graph", "");
+      detail::RecordAttentionPath({"qwen", "decode_online_fp16_graph", false, num_heads, num_kv_heads, head_dim, 0, 1});
       if (head_dim == 256) {
         QwenDecodeOnlineAttentionHalfPtrKernel<256>
             <<<num_heads, 32, 0, stream>>>(
@@ -695,7 +694,7 @@ void LaunchAttention(const float* q, const float* k, const float* v,
                 static_cast<const __half*>(v_cache_f16), out_context, layer_idx,
                 d_pos, max_context, num_heads, num_kv_heads);
       } else if (split_k_scratch != nullptr) {
-        detail::EmitAttentionDispatch("decode_splitk_fp16_graph", "");
+        detail::RecordAttentionPath({"qwen", "decode_splitk_fp16_graph", false, num_heads, num_kv_heads, head_dim, 0, 1});
         QwenDecodeSplitKAttentionHalf128PartialsKernel
             <<<num_heads * kSplitK128Splits, 32, 0, stream>>>(
                 q, static_cast<const __half*>(k_cache_f16),
@@ -707,6 +706,7 @@ void LaunchAttention(const float* q, const float* k, const float* v,
                 gate, split_k_scratch, out_context, num_heads,
                 kSplitK128Splits);
       } else {
+        detail::RecordAttentionPath({"qwen", "decode_tiled_fp16_graph", false, num_heads, num_kv_heads, head_dim, 0, 1});
         QwenDecodeTiledAttentionHalf128Kernel<<<num_heads, 256, 0, stream>>>(
                 q, gate, static_cast<const __half*>(k_cache_f16),
                 static_cast<const __half*>(v_cache_f16), out_context, layer_idx,
@@ -714,8 +714,7 @@ void LaunchAttention(const float* q, const float* k, const float* v,
       }
     }
   } else {
-    detail::EmitAttentionDispatch(
-        "none", "decode_online_fp32_graph: unsupported_shape");
+    detail::RecordAttentionPath({"qwen", "decode_none_graph", true, num_heads, num_kv_heads, head_dim, 0, 1});
   }
 }
 

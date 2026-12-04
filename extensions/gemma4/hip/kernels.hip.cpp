@@ -25,6 +25,21 @@ constexpr int kWaves = kThreads / kWave;
 // only; incremented at the launch sites, never read by any kernel.
 AttentionPathTelemetry g_attention_path_telemetry;
 
+// F16-081: record a launch's shape alongside its path counter.
+void NoteAttentionShape(const AttentionArgs& a, bool fallback) {
+  auto& t = g_attention_path_telemetry;
+  t.last_head_dim = a.head_dim;
+  t.last_heads = a.heads;
+  t.last_kv_heads = a.kv_heads;
+  t.last_rows = a.rows;
+  if (fallback) {
+    t.fallback_head_dim = a.head_dim;
+    t.fallback_heads = a.heads;
+    t.fallback_kv_heads = a.kv_heads;
+    t.fallback_rows = a.rows;
+  }
+}
+
 /// Keys per split in the batch-invariant attention mode.
 constexpr std::uint32_t SplitChunk(std::uint32_t head_dim) {
   return head_dim <= 256 ? 128U : 512U;
@@ -1614,6 +1629,7 @@ __global__ void __launch_bounds__(kMergeThreads)
 template<int D, int G>
 void LaunchSplitAttention(const AttentionArgs& a, hipStream_t stream) {
   g_attention_path_telemetry.split_launches += 1;  // F16-071
+  NoteAttentionShape(a, false);
   // Splits cover the batch's keys [lowest window start, highest key) in
   // absolute-position chunks. A block holds the G query heads of one KV head
   // for CW consecutive chunks and up to kRowBlock rows. At hd256 (G = 2) two
@@ -1747,6 +1763,7 @@ void LaunchAttentionGrouped(const AttentionArgs& a, hipStream_t stream) {
       // road below.
       if (LaunchWmmaPrefillAttention(a, stream)) {
         g_attention_path_telemetry.wmma_prefill_launches += 1;  // F16-071
+        NoteAttentionShape(a, false);
         return;
       }
       // KV-11: non-WMMA prefill over a q8_0 cache. The rows run
@@ -1786,6 +1803,7 @@ void LaunchAttentionGrouped(const AttentionArgs& a, hipStream_t stream) {
               "derived keys need the WMMA prefill path");
         }
         g_attention_path_telemetry.single_pass_launches += 1;  // F16-071
+        NoteAttentionShape(a, true);
         AttentionKernel<D>
             <<<dim3(1, a.heads, a.rows), kThreads, 0, stream>>>(a);
       }
@@ -1801,6 +1819,7 @@ void LaunchAttentionGrouped(const AttentionArgs& a, hipStream_t stream) {
     // shape it declines takes the single-pass kernel instead.
     if (LaunchWmmaPrefillAttention(a, stream)) {
       g_attention_path_telemetry.wmma_prefill_launches += 1;  // F16-071
+        NoteAttentionShape(a, false);
     } else {
       // A non-legacy grouping (F16-023) the WMMA stage declined takes
       // the KV-11 blocked split road instead: the split kernel is
@@ -1836,6 +1855,7 @@ void LaunchAttentionGrouped(const AttentionArgs& a, hipStream_t stream) {
         throw std::invalid_argument("this attention needs its FP32 output");
       }
       g_attention_path_telemetry.single_pass_launches += 1;  // F16-071
+        NoteAttentionShape(a, true);
       AttentionKernel<D><<<dim3(1, a.heads, a.rows), kThreads, 0, stream>>>(a);
       if (a.out_half != nullptr) {
         const std::size_t count = std::size_t{a.rows} * a.heads * D;

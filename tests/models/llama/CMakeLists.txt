@@ -92,6 +92,14 @@ if(ENGINE_ENABLE_HIP)
     COMMAND llama_attention_head_dim_small_test)
   set_tests_properties(llama_attention_head_dim_small_test PROPERTIES
     LABELS "gpu;llama;models;attention" SKIP_RETURN_CODE 77)
+  add_executable(llama_attention_telemetry_test
+    ${PROJECT_SOURCE_DIR}/tests/models/llama/attention_telemetry_test.cpp)
+  target_link_libraries(llama_attention_telemetry_test PRIVATE gufo_core
+    gufo_llama gufo_llama_config gufo_llama_text)
+  add_test(NAME llama_attention_telemetry_test
+    COMMAND llama_attention_telemetry_test)
+  set_tests_properties(llama_attention_telemetry_test PROPERTIES
+    LABELS "gpu;llama;models;attention;telemetry" SKIP_RETURN_CODE 77)
 endif()
 if(ENGINE_ENABLE_HIP)
   add_executable(llama_attention_context_test

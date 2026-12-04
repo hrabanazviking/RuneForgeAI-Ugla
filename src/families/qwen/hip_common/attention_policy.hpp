@@ -69,6 +69,18 @@ struct AttentionSupportParams {
   return head_dim != 0 && head_dim <= kFusedQkNormMaxHeadDim;
 }
 
+/// F16-072: the graph-capture decode launch
+/// (attention_decode_graph.hip LaunchAttention) instantiates only
+/// head_dim {128, 256}; every other head_dim launches NOTHING there.
+/// Graph eligibility must therefore reject those shapes so decode
+/// runs the eager step, whose baseline kernel computes any head_dim
+/// -- before this predicate existed, a 64/96 qwen shape admitted to
+/// graph capture would have decoded through a silent no-op.
+[[nodiscard]] constexpr bool IsGraphDecodeAttentionSupported(
+    std::uint32_t head_dim) noexcept {
+  return head_dim == 128 || head_dim == 256;
+}
+
 [[nodiscard]] constexpr bool IsSplitKDecodeAttentionSupported(
     std::size_t sequence_length, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim) noexcept {

@@ -550,6 +550,14 @@ bool LaunchLlamaAttention(const float* q, const float* k_cache,
       AttentionKernel<64><<<num_heads, 64, shmem, stream>>>(
           q, k_cache, v_cache, num_kv_heads, group, pos, max_context, head_dim, out);
       break;
+    case 96:
+      // F16-072: head_dim 96 gets its own templated instantiation
+      // (block width == head_dim, scalar-register accumulator),
+      // extending the small-head set {64, 128, 256}; before this it
+      // took the generic launch's register-blocked panel path.
+      AttentionKernel<96><<<num_heads, 96, shmem, stream>>>(
+          q, k_cache, v_cache, num_kv_heads, group, pos, max_context, head_dim, out);
+      break;
     case 128:
       AttentionKernel<128><<<num_heads, 128, shmem, stream>>>(
           q, k_cache, v_cache, num_kv_heads, group, pos, max_context, head_dim, out);

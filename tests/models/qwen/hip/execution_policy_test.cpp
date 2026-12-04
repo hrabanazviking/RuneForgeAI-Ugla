@@ -1,5 +1,6 @@
 // Graph identity must separate production execution from operator references.
 #include "src/families/qwen/hip_common/execution_policy.hpp"
+#include "src/families/qwen/hip_common/attention_policy.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -40,14 +41,26 @@ int main() {
   assert(decode.plan.Fingerprint() != prefill.plan.Fingerprint());
   assert(decode.plan.Fingerprint() != ssm.plan.Fingerprint());
 
-  const auto rejections = ResolveQwenGraphRejections(false, true, false);
+  const auto rejections = ResolveQwenGraphRejections(false, true, false, true);
   assert(HasQwenGraphRejection(rejections,
                                QwenGraphRejection::kLogitsNotRequested));
   assert(HasQwenGraphRejection(rejections,
                                QwenGraphRejection::kSplitKAttentionRequired));
   assert(HasQwenGraphRejection(rejections, QwenGraphRejection::kGraphDisabled));
-  assert(ResolveQwenGraphRejections(true, false, true) ==
+  assert(!HasQwenGraphRejection(rejections,
+                                QwenGraphRejection::kUnsupportedGraphHeadDim));
+  assert(ResolveQwenGraphRejections(true, false, true, true) ==
          QwenGraphRejection::kNone);
+  // F16-072: a head_dim the graph decode launch does not instantiate
+  // (64/96) must be rejected from graph capture, never captured into
+  // a silent no-op; 128/256 stay eligible.
+  const auto hd_rejections = ResolveQwenGraphRejections(true, false, true, false);
+  assert(HasQwenGraphRejection(hd_rejections,
+                               QwenGraphRejection::kUnsupportedGraphHeadDim));
+  assert(!detail::IsGraphDecodeAttentionSupported(64));
+  assert(!detail::IsGraphDecodeAttentionSupported(96));
+  assert(detail::IsGraphDecodeAttentionSupported(128));
+  assert(detail::IsGraphDecodeAttentionSupported(256));
 
   const auto seed = BeginQwenGraphWorkloadIdentity();
   const auto first =

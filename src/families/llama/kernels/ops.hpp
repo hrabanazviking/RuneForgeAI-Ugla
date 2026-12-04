@@ -65,7 +65,8 @@ bool LaunchLlamaRopeInterleavedScaled(float* vecs, std::size_t vectors,
                                       hipStream_t stream);
 
 /// F16-070: the wide-head register-blocked accumulator's shape
-/// predicate. LaunchLlamaAttention dispatches head_dim {64, 128, 256}
+/// predicate. LaunchLlamaAttention dispatches head_dim {64, 96, 128,
+/// 256} (96 added by F16-072)
 /// to templated instantiations whose block width equals head_dim (a
 /// scalar-register accumulator per thread); every other head_dim
 /// takes the generic AttentionKernel<0> at this block width.
@@ -79,7 +80,7 @@ inline constexpr std::uint32_t kLlamaAttentionWideHeadMaxPanels{16};
 
 [[nodiscard]] inline constexpr std::uint32_t LlamaAttentionBlockWidth(
     std::uint32_t head_dim) noexcept {
-  return (head_dim == 128 || head_dim == 256)
+  return (head_dim == 96 || head_dim == 128 || head_dim == 256)
              ? head_dim
              : kLlamaAttentionGenericBlockWidth;
 }
@@ -98,8 +99,8 @@ inline constexpr std::uint32_t kLlamaAttentionWideHeadMaxPanels{16};
 /// Single-query causal attention for one token at position `pos`:
 /// q is [num_heads x head_dim]; K/V caches are
 /// [kv_head][max_context][head_dim] for THIS layer; out is
-/// [num_heads x head_dim]. head_dim dispatch set {64, 128, 256} +
-/// generic -- 64 is a real instantiation, never a no-op (F4 audit).
+/// [num_heads x head_dim]. head_dim dispatch set {64, 96, 128, 256}
+/// + generic -- 64 is a real instantiation, never a no-op (F4 audit).
 bool LaunchLlamaAttention(const float* q, const float* k_cache,
                           const float* v_cache, std::uint32_t num_heads,
                           std::uint32_t num_kv_heads, std::uint32_t head_dim,

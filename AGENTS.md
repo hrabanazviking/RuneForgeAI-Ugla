@@ -117,7 +117,7 @@ quality; successful optimizations become the default, without extra switches.
   that title on `main`. Mark breaking changes with `!` in the title, and leave
   version and changelog updates to the release workflow.
 - Prefer `jj` when available (`jj version`); otherwise use Git.
-- The source extension API is versioned independently from Gufo. Public headers
+- The source extension API is versioned independently from Ugla. Public headers
   under `include/gufo/ext/`, their transitive `SURFACE` closure (including
   forwarded core/cache headers), the metadata schema and public CMake contracts
   require an `ext-api` PR label and one new, uniquely named Markdown record under
@@ -135,7 +135,7 @@ quality; successful optimizations become the default, without extra switches.
   The guarantee is source compatibility after rebuilding, never binary ABI.
   Breaking changes explicitly advance the compatibility series in api-series.json
   and add a record in the new series, retaining all historical records. Extension
-  API and the future experimental flake `extensions` argument are excluded from Gufo's
+  API and the future experimental flake `extensions` argument are excluded from Ugla's
   release compatibility surface; CLI/HTTP/public existing flake breaks still
   require `!`. See [the release policy](docs/internal/releasing.md).
 - Follow the user's remote workflow and preserve unrelated work.

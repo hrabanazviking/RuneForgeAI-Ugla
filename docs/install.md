@@ -1,12 +1,12 @@
 # Install
 
-Gufo runs on Linux x86-64 with an AMD Strix Halo GPU (`gfx1151`). This page
+Ugla runs on Linux x86-64 with an AMD Strix Halo GPU (`gfx1151`). This page
 covers the container, the Debian package, Nix, a build from source and the
 Windows ZIP.
 
 ## Prepare the host
 
-Gufo needs a recent kernel and firmware, and access to the GPU and NPU
+Ugla needs a recent kernel and firmware, and access to the GPU and NPU
 devices:
 
 ```sh

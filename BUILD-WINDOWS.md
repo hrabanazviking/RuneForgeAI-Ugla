@@ -1,4 +1,4 @@
-# Building Gufo (Windows / Strix Halo)
+# Building Ugla (Windows / Strix Halo)
 
 Windows x86-64 is a supported native build target for development, sharing
 the source tree of the Linux production build. Production packages are cut

@@ -1,5 +1,5 @@
 {
-  description = "gufo - Gufo Engine for AMD Strix Halo (gfx1151 GPU)";
+  description = "Ugla - LLM inference engine for AMD Strix-class machines (gfx1151 GPU), forked from the C++ version of Gufo";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

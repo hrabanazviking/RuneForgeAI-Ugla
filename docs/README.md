@@ -1,8 +1,11 @@
-# Gufo documentation
+# Ugla documentation
 
-Gufo is an open-source inference engine for AMD Strix Halo that serves text,
-embedding, speech, image and video models over OpenAI-compatible APIs. These
-pages explain how to install it, run models, and extend it with your own.
+Ugla is an open-source inference engine for AMD Strix-class machines that
+serves text, embedding, speech, image and video models over
+OpenAI-compatible APIs. Ugla is developed by RuneForgeAI; it began as a fork
+of the C++ version of Gufo (the pre-0.39 line) and is its own project now.
+These pages explain how to install it, run models, and extend it with your
+own.
 
 ## Get started
 
@@ -14,21 +17,21 @@ pages explain how to install it, run models, and extend it with your own.
 
 ## Run it well
 
-- [Cache](cache.md): how Gufo reuses work across requests, and how to size it.
+- [Cache](cache.md): how Ugla reuses work across requests, and how to size it.
 - [Troubleshooting](troubleshooting.md): diagnostics, logs and common failures.
 - [Benchmarks](benchmarks.md): how the published speeds are measured.
 - [Versions](versions.md): what a release promises and where it's published.
 
 ## Extend it
 
-- [Extensions](extensions.md): add community models to your Gufo.
+- [Extensions](extensions.md): add community models to your Ugla.
 - [Writing an extension](writing-extensions.md): port a model of your own.
 - [Extension API](extension-api.md): versions and the contracts a provider
   implements.
 
 ## About
 
-- [Reference projects](reference-projects.md): the open-source engines Gufo
+- [Reference projects](reference-projects.md): the open-source engines Ugla
   builds on.
 
 ## Contribute

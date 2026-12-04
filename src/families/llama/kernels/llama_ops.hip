@@ -7,6 +7,7 @@
 #include "src/families/llama/kernels/ops.hpp"
 
 #include <cmath>
+#include <cstdlib>
 
 #include "src/families/llama/hip_common/quant_ops.hpp"
 
@@ -237,7 +238,40 @@ __global__ void RopeYarnKernel(float* __restrict__ vecs,
 // pass per tile cost ~110 us more than the serial per-tile pass on
 // this target, so the serial pass stays. Net measured result:
 // 71.8 us per launch vs the two-pass kernel's 91.6 us.
-template <std::uint32_t kHeadDim>
+
+// F16-074: DPP intra-wave reduction helpers for the tile-softmax
+// re-examination. The reduction structure is new evidence, not a
+// retry of the measured-slower design: the old parallel attempt used
+// parallel tree reductions (LDS/shuffle tree across the block) plus a
+// separate strided beta pass per tile and cost ~110 us/launch more
+// than the serial pass. Here each wave reduces its lanes' partials
+// register-to-register via DPP row shifts (the same DPP opcodes the
+// qwen score reduction uses: row_shr 8/4/2/1 after a 16-lane shuffle
+// fold), and only the <=8 per-wave partials cross through LDS.
+template <int kCtrl>
+__device__ __forceinline__ float DppMoved74(float v) {
+  return __builtin_bit_cast(
+      float, __builtin_amdgcn_update_dpp(0, __builtin_bit_cast(int, v),
+                                         kCtrl, 0xF, 0xF, false));
+}
+__device__ __forceinline__ float WaveReduceMaxDpp74(float v) {
+  v = fmaxf(v, __shfl_down(v, 16));
+  v = fmaxf(v, DppMoved74<0x168>(v));
+  v = fmaxf(v, DppMoved74<0x164>(v));
+  v = fmaxf(v, DppMoved74<0x162>(v));
+  v = fmaxf(v, DppMoved74<0x161>(v));
+  return __shfl(v, 0);
+}
+__device__ __forceinline__ float WaveReduceSumDpp74(float v) {
+  v += __shfl_down(v, 16);
+  v += DppMoved74<0x168>(v);
+  v += DppMoved74<0x164>(v);
+  v += DppMoved74<0x162>(v);
+  v += DppMoved74<0x161>(v);
+  return __shfl(v, 0);
+}
+
+template <std::uint32_t kHeadDim, bool kDppTileSoftmax = false>
 __global__ void AttentionKernel(const float* __restrict__ q,
                                 const float* __restrict__ k_cache,
                                 const float* __restrict__ v_cache,
@@ -249,6 +283,7 @@ __global__ void AttentionKernel(const float* __restrict__ q,
   constexpr std::uint32_t kTile = 2048;
   __shared__ float scores[kTile];
   __shared__ float tile_meta[2];  // [0] tile max, [1] tile weight sum
+  __shared__ float wave_meta[8];  // F16-074 DPP path: per-wave partials
   const std::uint32_t kDim = (kHeadDim == 0) ? head_dim_rt : kHeadDim;
   const std::uint32_t h = blockIdx.x;
   const std::uint32_t kvh = h / group;
@@ -301,27 +336,70 @@ __global__ void AttentionKernel(const float* __restrict__ q,
       scores[i] = dot * scale;
     }
     __syncthreads();
-    // Serial single-writer softmax pass over the tile (the M1 race
-    // fix shape): thread 0 publishes the tile max, then the
-    // exponentiated scores and their sum, ordered by barriers.
-    if (tid == 0) {
-      float mx = -INFINITY;
-      for (std::uint32_t i = 0; i < tile_n; ++i) mx = fmaxf(mx, scores[i]);
-      tile_meta[0] = mx;
-    }
-    __syncthreads();
-    const float new_max = fmaxf(run_max, tile_meta[0]);
-    const float alpha = expf(run_max - new_max);  // expf(-inf)=0 first tile
-    if (tid == 0) {
-      float ts = 0.0F;
-      for (std::uint32_t i = 0; i < tile_n; ++i) {
+    float new_max;
+    float alpha;
+    if constexpr (kDppTileSoftmax) {
+      // F16-074 DPP variant of the per-tile softmax pass: every lane
+      // takes the max / exp-sum over its own strided share of the
+      // tile, each wave folds its 32 partials with the DPP tree
+      // above, and thread 0 combines only the <=8 wave partials.
+      // The exp values are the serial pass's own (same expf, same
+      // argument); only the sum's reduction order differs.
+      float local_max = -INFINITY;
+      for (std::uint32_t i = tid; i < tile_n; i += nth) {
+        local_max = fmaxf(local_max, scores[i]);
+      }
+      const float wave_max = WaveReduceMaxDpp74(local_max);
+      if ((tid & 31U) == 0U) wave_meta[tid / 32U] = wave_max;
+      __syncthreads();
+      if (tid == 0) {
+        float mx = -INFINITY;
+        for (std::uint32_t w = 0; w < nth / 32U; ++w) {
+          mx = fmaxf(mx, wave_meta[w]);
+        }
+        tile_meta[0] = mx;
+      }
+      __syncthreads();
+      new_max = fmaxf(run_max, tile_meta[0]);
+      alpha = expf(run_max - new_max);  // expf(-inf)=0 first tile
+      float local_sum = 0.0F;
+      for (std::uint32_t i = tid; i < tile_n; i += nth) {
         const float b = expf(scores[i] - new_max);
         scores[i] = b;
-        ts += b;
+        local_sum += b;
       }
-      tile_meta[1] = ts;
+      const float wave_sum = WaveReduceSumDpp74(local_sum);
+      if ((tid & 31U) == 0U) wave_meta[tid / 32U] = wave_sum;
+      __syncthreads();
+      if (tid == 0) {
+        float ts = 0.0F;
+        for (std::uint32_t w = 0; w < nth / 32U; ++w) ts += wave_meta[w];
+        tile_meta[1] = ts;
+      }
+      __syncthreads();
+    } else {
+      // Serial single-writer softmax pass over the tile (the M1 race
+      // fix shape): thread 0 publishes the tile max, then the
+      // exponentiated scores and their sum, ordered by barriers.
+      if (tid == 0) {
+        float mx = -INFINITY;
+        for (std::uint32_t i = 0; i < tile_n; ++i) mx = fmaxf(mx, scores[i]);
+        tile_meta[0] = mx;
+      }
+      __syncthreads();
+      new_max = fmaxf(run_max, tile_meta[0]);
+      alpha = expf(run_max - new_max);  // expf(-inf)=0 first tile
+      if (tid == 0) {
+        float ts = 0.0F;
+        for (std::uint32_t i = 0; i < tile_n; ++i) {
+          const float b = expf(scores[i] - new_max);
+          scores[i] = b;
+          ts += b;
+        }
+        tile_meta[1] = ts;
+      }
+      __syncthreads();
     }
-    __syncthreads();
     run_sum = run_sum * alpha + tile_meta[1];
     if (scalar_acc) {
       float a = acc0 * alpha;
@@ -545,6 +623,38 @@ bool LaunchLlamaAttention(const float* q, const float* k_cache,
   // admits any max_context the caller's KV cache admits -- the old
   // max_context-float score row capped launches at 16384 positions.
   const std::size_t shmem = 0;
+  // F16-074: the DPP tile-softmax variant is behind a default-off
+  // flag (GUFO_F16_074_DPP_EXP=1); the serial pass stays the
+  // production default unless the slice gate adopts the variant.
+  static const bool kUseDppTileSoftmax = [] {
+    const char* e = std::getenv("GUFO_F16_074_DPP_EXP");
+    return e != nullptr && e[0] == '1';
+  }();
+  if (kUseDppTileSoftmax) {
+    switch (head_dim) {
+      case 64:
+        AttentionKernel<64, true><<<num_heads, 64, shmem, stream>>>(
+            q, k_cache, v_cache, num_kv_heads, group, pos, max_context, head_dim, out);
+        break;
+      case 96:
+        AttentionKernel<96, true><<<num_heads, 96, shmem, stream>>>(
+            q, k_cache, v_cache, num_kv_heads, group, pos, max_context, head_dim, out);
+        break;
+      case 128:
+        AttentionKernel<128, true><<<num_heads, 128, shmem, stream>>>(
+            q, k_cache, v_cache, num_kv_heads, group, pos, max_context, head_dim, out);
+        break;
+      case 256:
+        AttentionKernel<256, true><<<num_heads, 256, shmem, stream>>>(
+            q, k_cache, v_cache, num_kv_heads, group, pos, max_context, head_dim, out);
+        break;
+      default:
+        AttentionKernel<0, true><<<num_heads, 64, shmem, stream>>>(
+            q, k_cache, v_cache, num_kv_heads, group, pos, max_context, head_dim, out);
+        break;
+    }
+    return Ok(hipGetLastError());
+  }
   switch (head_dim) {
     case 64:
       AttentionKernel<64><<<num_heads, 64, shmem, stream>>>(

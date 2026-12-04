@@ -140,6 +140,10 @@ enum class QwenGraphRejection : std::uint32_t {
   kNone = 0,
   kLogitsNotRequested = 1U << 0U,
   kSplitKAttentionRequired = 1U << 1U,
+  // F16-072: the graph decode attention launch instantiates only
+  // head_dim {128, 256} and launches nothing for other shapes;
+  // eligibility must reject them (see IsGraphDecodeAttentionSupported).
+  kUnsupportedGraphHeadDim = 1U << 2U,
   kGraphDisabled = 1U << 3U,
 };
 
@@ -162,13 +166,17 @@ constexpr QwenGraphRejection& operator|=(QwenGraphRejection& lhs,
 }
 
 [[nodiscard]] constexpr QwenGraphRejection ResolveQwenGraphRejections(
-    bool compute_logits, bool split_k_attention, bool graph_enabled) noexcept {
+    bool compute_logits, bool split_k_attention, bool graph_enabled,
+    bool graph_head_dim_supported) noexcept {
   QwenGraphRejection rejected = QwenGraphRejection::kNone;
   if (!compute_logits) {
     rejected |= QwenGraphRejection::kLogitsNotRequested;
   }
   if (split_k_attention) {
     rejected |= QwenGraphRejection::kSplitKAttentionRequired;
+  }
+  if (!graph_head_dim_supported) {
+    rejected |= QwenGraphRejection::kUnsupportedGraphHeadDim;
   }
   if (!graph_enabled) {
     rejected |= QwenGraphRejection::kGraphDisabled;

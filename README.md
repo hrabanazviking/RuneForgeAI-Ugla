@@ -27,6 +27,12 @@ Every number below was measured on the Strix Halo machine named above and is rec
 - Repeat-prompt time-to-first-token fell from **3005.66 ms to 5.92 ms** via the 8 GiB RAM prefix cache.
 - Gemma 4 E4B Q8_0+MTP serves at **70.8 tokens/second** in the resident.
 
+---
+
+![file_00000000e51c822f94c54d7fbeeae30f.png](file_00000000e51c822f94c54d7fbeeae30f.png)
+
+---
+
 ## Lineage
 
 Ugla is a fork of Gufo (gufo-org/gufo) from before upstream's change of direction — the fork line is the pre-0.39 tree, crossed build at extension API 0.3.56. Upstream's 0.39 line re-platformed (architecture relocated, CLI + sampler rewritten in Rust); both upstream merges were checked on 2026-12-03 and are blocked (irreconcilable without a full re-port), so the roads have parted and Ugla stands on its own.

@@ -1,0 +1,428 @@
+#include "weights.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <string>
+#include <utility>
+
+namespace gufo::models::gemma4 {
+namespace {
+
+using core::GgmlType;
+
+struct Format {
+  std::uint32_t block;
+  std::uint32_t bytes;
+};
+
+/// Storage geometry of the formats this runtime decodes. Unknown types get a
+/// zero block, which every validation below rejects.
+[[nodiscard]] Format FormatOf(GgmlType type) noexcept {
+  switch (type) {
+    case GgmlType::kF32:
+      return {1, 4};
+    case GgmlType::kF16:
+    case GgmlType::kBF16:
+      return {1, 2};
+    case GgmlType::kQ8_0:
+      return {32, 34};
+    case GgmlType::kQ4_0:
+      return {32, 18};
+    case GgmlType::kQ5_0:
+      return {32, 22};
+    case GgmlType::kQ5_1:
+      return {32, 24};
+    case GgmlType::kQ4_K:
+      return {256, 144};
+    case GgmlType::kQ5_K:
+      return {256, 176};
+    case GgmlType::kQ6_K:
+      return {256, 210};
+    default:
+      return {0, 0};
+  }
+}
+
+/// Projection formats with decode GEMV, batched verification and prefill
+/// GEMM kernels. BF16 projections run as binary16 (converted at upload).
+constexpr std::initializer_list<GgmlType> kProjection = {
+    GgmlType::kQ8_0, GgmlType::kQ4_0, GgmlType::kQ5_0, GgmlType::kQ4_K,
+    GgmlType::kQ5_K, GgmlType::kQ6_K, GgmlType::kF16,  GgmlType::kBF16};
+/// Embedding rows are decoded one token at a time; the tied LM head also
+/// needs a GEMV, which every listed format has.
+constexpr std::initializer_list<GgmlType> kEmbedding = {
+    GgmlType::kF16,  GgmlType::kBF16, GgmlType::kQ8_0, GgmlType::kQ4_0,
+    GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K};
+/// The PLE model projection is F16 in every ladder rung (PLE_CENSUS.md),
+/// including both quantized rungs; nothing else is admitted for it.
+constexpr std::initializer_list<GgmlType> kPleModelProj = {GgmlType::kF16};
+constexpr std::initializer_list<GgmlType> kVector = {GgmlType::kF32};
+/// Routed expert formats with decode, verification and prefill kernels: the
+/// fused gate/up projection reduces over the hidden width, the down
+/// projection over the (not 256-aligned) expert width. BF16 experts run as
+/// binary16, like BF16 projections.
+constexpr std::initializer_list<GgmlType> kExpertGateUp = {
+    GgmlType::kQ4_0, GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
+    GgmlType::kQ8_0, GgmlType::kF16,  GgmlType::kBF16};
+constexpr std::initializer_list<GgmlType> kExpertDown = {
+    GgmlType::kQ4_0, GgmlType::kQ5_0, GgmlType::kQ5_1,
+    GgmlType::kQ8_0, GgmlType::kF16,  GgmlType::kBF16};
+
+/// How a layer's KV projections bind: the layer owns them, the layer is a
+/// shared-KV target tail layer (config already cross-checked that it
+/// carries none), or the layer is a Q-only draft layer (carrying K/V is an
+/// error there).
+enum class KvBinding { kOwn, kSharedTarget, kDraftShared };
+
+struct Binder {
+  const core::GgufReader& reader;
+  std::string* error;
+  bool ok{true};
+
+  void Fail(const std::string& message) {
+    if (ok && error != nullptr) {
+      *error = message;
+    }
+    ok = false;
+  }
+
+  /// Binds `name` with the exact shape and one of the accepted formats;
+  /// `experts` > 1 expects a stack of that many [cols, rows] matrices.
+  TensorRef Get(const std::string& name, std::uint64_t cols, std::uint64_t rows,
+                std::initializer_list<GgmlType> types, bool required = true,
+                std::uint64_t experts = 1) {
+    TensorRef t;
+    const auto* info = reader.FindTensor(name);
+    if (info == nullptr) {
+      if (required) {
+        Fail("missing tensor " + name);
+      }
+      return t;
+    }
+    const auto& d = info->dimensions;
+    const std::uint64_t got_cols = d.size() > 0 ? d[0] : 1;
+    const std::uint64_t got_rows = d.size() > 1 ? d[1] : 1;
+    const std::uint64_t got_experts = d.size() > 2 ? d[2] : 1;
+    if (got_cols != cols || got_rows != rows || got_experts != experts ||
+        d.size() > 3) {
+      Fail("tensor " + name + " has shape [" + std::to_string(got_cols) + ", " +
+           std::to_string(got_rows) + ", " + std::to_string(got_experts) +
+           "], expected [" + std::to_string(cols) + ", " +
+           std::to_string(rows) + ", " + std::to_string(experts) + "]");
+      return t;
+    }
+    bool type_ok = false;
+    for (auto type : types) {
+      type_ok = type_ok || info->type == type;
+    }
+    const Format format = FormatOf(info->type);
+    if (!type_ok || format.block == 0 || cols % format.block != 0) {
+      Fail("tensor " + name + " has unsupported format " +
+           std::string(core::ToString(info->type)));
+      return t;
+    }
+    t.data = info->data;
+    t.type = info->type;
+    t.cols = cols;
+    t.rows = rows;
+    t.experts = experts;
+    t.name = info->name;
+    // Locate the shard so disk readers can address the payload directly and
+    // a payload running past its shard is caught here, not as a fault later.
+    const auto regions = reader.GetMappedRegions();
+    const auto address = reinterpret_cast<std::uintptr_t>(info->data);
+    bool inside = false;
+    for (std::uint32_t i = 0; i < regions.size(); ++i) {
+      const auto base = reinterpret_cast<std::uintptr_t>(regions[i].data);
+      if (address >= base && address < base + regions[i].size) {
+        t.shard = i;
+        t.file_offset = address - base;
+        inside = t.SizeBytes() <= regions[i].size - t.file_offset;
+        break;
+      }
+    }
+    if (!inside) {
+      Fail("tensor " + name + " is truncated");
+      return TensorRef{};
+    }
+    return t;
+  }
+
+  /// Reads a one-element F32 tensor such as layer_output_scale.
+  float Scalar(const std::string& name) {
+    const TensorRef t = Get(name, 1, 1, kVector);
+    if (!ok) {
+      return 0.0F;
+    }
+    float value = 0.0F;
+    std::memcpy(&value, t.data, sizeof(value));
+    if (!std::isfinite(value)) {
+      Fail("tensor " + name + " is not finite");
+    }
+    return value;
+  }
+
+  RopeFactors Factors(const Config& c) {
+    RopeFactors f;
+    const TensorRef t =
+        Get("rope_freqs.weight", c.head_dim_global / 2, 1, kVector);
+    if (!ok) {
+      return f;
+    }
+    f.values.resize(c.head_dim_global / 2);
+    std::memcpy(f.values.data(), t.data, f.values.size() * sizeof(float));
+    for (float v : f.values) {
+      if (!std::isfinite(v) || !(v > 0.0F)) {
+        Fail("rope_freqs.weight must contain positive finite divisors");
+        break;
+      }
+    }
+    return f;
+  }
+
+  /// Binds one block; `kv` says how the layer's KV projections bind.
+  LayerWeights Layer(const Config& c, std::uint32_t l, KvBinding kv) {
+    LayerWeights w;
+    const std::string p = "blk." + std::to_string(l) + ".";
+    const std::uint64_t hidden = c.hidden_size;
+    const std::uint64_t head_dim = c.HeadDim(l);
+    w.attn_norm = Get(p + "attn_norm.weight", hidden, 1, kVector);
+    w.attn_q = Get(p + "attn_q.weight", hidden, c.QDim(l), kProjection);
+    w.attn_q_norm = Get(p + "attn_q_norm.weight", head_dim, 1, kVector);
+    if (kv == KvBinding::kOwn) {
+      w.attn_k = Get(p + "attn_k.weight", hidden, c.KvDim(l), kProjection);
+      w.attn_v =
+          Get(p + "attn_v.weight", hidden, c.KvDim(l), kProjection, false);
+      w.attn_k_norm = Get(p + "attn_k_norm.weight", head_dim, 1, kVector);
+    } else if (kv == KvBinding::kDraftShared &&
+               (reader.FindTensor(p + "attn_k.weight") != nullptr ||
+                reader.FindTensor(p + "attn_v.weight") != nullptr)) {
+      Fail("shared-KV draft layer " + std::to_string(l) +
+           " must not carry K/V projections");
+    }
+    // A shared-KV target tail layer binds no KV of its own: the config stage
+    // already cross-checked the attn_k pattern against shared_kv_layers.
+    w.attn_output =
+        Get(p + "attn_output.weight", c.QDim(l), hidden, kProjection);
+    w.post_attn_norm =
+        Get(p + "post_attention_norm.weight", hidden, 1, kVector);
+    w.ffn_norm = Get(p + "ffn_norm.weight", hidden, 1, kVector);
+    w.ffn_gate = Get(p + "ffn_gate.weight", hidden, c.ffn_size, kProjection);
+    w.ffn_up = Get(p + "ffn_up.weight", hidden, c.ffn_size, kProjection);
+    w.ffn_down = Get(p + "ffn_down.weight", c.ffn_size, hidden, kProjection);
+    w.post_ffn_norm = Get(p + "post_ffw_norm.weight", hidden, 1, kVector);
+    if (reader.FindTensor(p + "layer_output_scale.weight") != nullptr) {
+      w.output_scale = Scalar(p + "layer_output_scale.weight");
+      w.has_output_scale = ok;
+    }
+    if (c.HasPerLayerEmbeddings()) {
+      const std::uint64_t ple = c.per_layer_input_dim;
+      w.ple_inp_gate = Get(p + "inp_gate.weight", hidden, ple, kProjection);
+      w.ple_proj = Get(p + "proj.weight", ple, hidden, kProjection);
+      w.ple_post_norm = Get(p + "post_norm.weight", hidden, 1, kVector);
+    }
+    if (c.HasExperts()) {
+      Experts(c, p, &w);
+    } else if (reader.FindTensor(p + "ffn_gate_inp.weight") != nullptr) {
+      Fail("layer " + std::to_string(l) + " carries experts in a dense model");
+    }
+    return w;
+  }
+
+  /// The router and the routed experts of an expert layer. Only the fused
+  /// gate/up layout is supported.
+  void Experts(const Config& c, const std::string& p, LayerWeights* w) {
+    const std::uint64_t hidden = c.hidden_size;
+    const std::uint64_t experts = c.num_experts;
+    const std::uint64_t width = c.expert_ffn_size;
+    w->router = Get(p + "ffn_gate_inp.weight", hidden, experts, kVector);
+    w->router_scale = Get(p + "ffn_gate_inp.scale", hidden, 1, kVector);
+    w->pre_ffn_norm_2 = Get(p + "pre_ffw_norm_2.weight", hidden, 1, kVector);
+    w->post_ffn_norm_1 = Get(p + "post_ffw_norm_1.weight", hidden, 1, kVector);
+    w->post_ffn_norm_2 = Get(p + "post_ffw_norm_2.weight", hidden, 1, kVector);
+    if (ok && reader.FindTensor(p + "ffn_gate_up_exps.weight") == nullptr) {
+      Fail("tensor " + p +
+           "ffn_gate_up_exps.weight is missing; separate gate and up "
+           "experts are not supported");
+      return;
+    }
+    w->gate_up_exps = Get(p + "ffn_gate_up_exps.weight", hidden, 2 * width,
+                          kExpertGateUp, true, experts);
+    w->down_exps = Get(p + "ffn_down_exps.weight", width, hidden, kExpertDown,
+                       true, experts);
+    w->down_exps_scale = Get(p + "ffn_down_exps.scale", experts, 1, kVector);
+  }
+};
+
+/// Vocabulary size from the embedding tensor, which every other vocabulary
+/// sized tensor must match.
+std::uint64_t VocabRows(const core::GgufReader& reader) {
+  const auto* info = reader.FindTensor("token_embd.weight");
+  if (info == nullptr || info->dimensions.size() != 2) {
+    return 0;
+  }
+  return info->dimensions[1];
+}
+
+}  // namespace
+
+std::size_t TensorRef::RowBytes() const noexcept {
+  const Format f = FormatOf(type);
+  return f.block == 0 ? 0 : static_cast<std::size_t>(cols / f.block) * f.bytes;
+}
+
+std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
+                                               std::string* error_msg) {
+  auto config = Config::FromGguf(reader, error_msg);
+  if (!config) {
+    return std::nullopt;
+  }
+  Binder b{reader, error_msg};
+  ModelWeights w;
+  w.config = std::move(*config);
+  const Config& c = w.config;
+  const std::uint64_t vocab = VocabRows(reader);
+  if (vocab == 0 || vocab > 0x7fffffffULL) {
+    b.Fail("token_embd.weight must be a [hidden, vocab] matrix");
+    return std::nullopt;
+  }
+  w.vocab_size = static_cast<std::uint32_t>(vocab);
+  w.token_embd = b.Get("token_embd.weight", c.hidden_size, vocab, kEmbedding);
+  w.output = b.Get("output.weight", c.hidden_size, vocab, kEmbedding, false);
+  if (w.output.empty()) {
+    w.output = w.token_embd;
+  }
+  w.output_norm = b.Get("output_norm.weight", c.hidden_size, 1, kVector);
+  w.rope_factors = b.Factors(c);
+  if (c.HasPerLayerEmbeddings()) {
+    const std::uint64_t total = c.PerLayerInputTotal();
+    w.per_layer_token_embd =
+        b.Get("per_layer_token_embd.weight", total, vocab, kEmbedding);
+    w.per_layer_model_proj = b.Get("per_layer_model_proj.weight",
+                                   c.hidden_size, total, kPleModelProj);
+    w.per_layer_proj_norm = b.Get("per_layer_proj_norm.weight",
+                                  c.per_layer_input_dim, 1, kVector);
+  }
+  const std::uint32_t own_kv = c.num_layers - c.shared_kv_layers;
+  for (std::uint32_t l = 0; b.ok && l < c.num_layers; ++l) {
+    const bool owns_kv = l < own_kv;
+    w.layers.push_back(
+        b.Layer(c, l, owns_kv ? KvBinding::kOwn : KvBinding::kSharedTarget));
+    // A missing V projection means V is the unnormalized K projection; that
+    // is only defined when K and V share a width. Shared-KV tail layers own
+    // no KV at all and are exempt.
+    if (b.ok && owns_kv && w.layers.back().attn_v.empty() && c.IsSliding(l)) {
+      b.Fail("sliding layer " + std::to_string(l) + " lacks attn_v");
+    }
+  }
+  if (!b.ok) {
+    return std::nullopt;
+  }
+  // Binding proof (F16-018): count what was bound and assert the PLE surface
+  // is whole. Get() already fails by name on a missing tensor; this is the
+  // second belt, so a future binder change cannot silently drop a tensor.
+  for (const LayerWeights& layer : w.layers) {
+    if (layer.has_output_scale) {
+      ++w.layer_output_scales_bound;
+    }
+  }
+  if (c.HasPerLayerEmbeddings()) {
+    std::vector<std::pair<std::string, const TensorRef*>> expected;
+    expected.emplace_back("per_layer_token_embd.weight", &w.per_layer_token_embd);
+    expected.emplace_back("per_layer_model_proj.weight", &w.per_layer_model_proj);
+    expected.emplace_back("per_layer_proj_norm.weight", &w.per_layer_proj_norm);
+    for (std::uint32_t l = 0; l < c.num_layers; ++l) {
+      const std::string p = "blk." + std::to_string(l) + ".";
+      expected.emplace_back(p + "inp_gate.weight", &w.layers[l].ple_inp_gate);
+      expected.emplace_back(p + "proj.weight", &w.layers[l].ple_proj);
+      expected.emplace_back(p + "post_norm.weight", &w.layers[l].ple_post_norm);
+    }
+    for (const auto& [name, ref] : expected) {
+      if (ref->empty()) {
+        b.Fail("PLE binding incomplete: tensor " + name +
+               " was not bound (bound " +
+               std::to_string(w.ple_tensors_bound) + " of " +
+               std::to_string(expected.size()) + " PLE tensors)");
+        return std::nullopt;
+      }
+      ++w.ple_tensors_bound;
+    }
+  }
+  return w;
+}
+
+std::string ModelWeights::PleBindReport() const {
+  if (!config.HasPerLayerEmbeddings()) {
+    return "PLE_BIND: none (target carries no per-layer embeddings)";
+  }
+  // FNV-1a over the bound PLE tensor names, in binding order.
+  std::uint64_t digest = 14695981039346656037ULL;
+  const auto mix = [&digest](std::string_view name) {
+    for (char ch : name) {
+      digest ^= static_cast<unsigned char>(ch);
+      digest *= 1099511628211ULL;
+    }
+    digest ^= 0xffU;
+    digest *= 1099511628211ULL;
+  };
+  if (!per_layer_token_embd.empty()) mix(per_layer_token_embd.name);
+  if (!per_layer_model_proj.empty()) mix(per_layer_model_proj.name);
+  if (!per_layer_proj_norm.empty()) mix(per_layer_proj_norm.name);
+  for (const LayerWeights& layer : layers) {
+    if (!layer.ple_inp_gate.empty()) mix(layer.ple_inp_gate.name);
+    if (!layer.ple_proj.empty()) mix(layer.ple_proj.name);
+    if (!layer.ple_post_norm.empty()) mix(layer.ple_post_norm.name);
+  }
+  const std::uint32_t ple_expected = 3 + 3 * config.num_layers;
+  // PLE_CENSUS.md counts the per-block layer_output_scale tensors inside
+  // its 171-tensor PLE surface (3 global + 42 x 4 per-block), so the report
+  // also states that combined census count.
+  const std::uint32_t census_bound =
+      ple_tensors_bound + layer_output_scales_bound;
+  const std::uint32_t census_expected = ple_expected + config.num_layers;
+  char buffer[224];
+  std::snprintf(buffer, sizeof(buffer),
+                "PLE_BIND: ple_bound=%u/%u layer_output_scale=%u/%u "
+                "census_bound=%u/%u digest=%016llx",
+                ple_tensors_bound, ple_expected, layer_output_scales_bound,
+                config.num_layers, census_bound, census_expected,
+                static_cast<unsigned long long>(digest));
+  return buffer;
+}
+
+std::optional<DraftWeights> DraftWeights::Bind(const core::GgufReader& reader,
+                                               const ModelWeights& target,
+                                               std::string* error_msg) {
+  auto config = Config::DraftFromGguf(reader, target.config, error_msg);
+  if (!config) {
+    return std::nullopt;
+  }
+  Binder b{reader, error_msg};
+  DraftWeights w;
+  w.config = std::move(*config);
+  const Config& c = w.config;
+  if (VocabRows(reader) != target.vocab_size) {
+    b.Fail("gemma4-assistant vocabulary differs from the target");
+    return std::nullopt;
+  }
+  const std::uint64_t target_hidden = c.target_hidden_size;
+  w.pre_projection = b.Get("nextn.pre_projection.weight", 2 * target_hidden,
+                           c.hidden_size, kProjection);
+  w.post_projection = b.Get("nextn.post_projection.weight", c.hidden_size,
+                            target_hidden, kProjection);
+  w.token_embd =
+      b.Get("token_embd.weight", c.hidden_size, target.vocab_size, kEmbedding);
+  w.output_norm = b.Get("output_norm.weight", c.hidden_size, 1, kVector);
+  w.rope_factors = b.Factors(c);
+  for (std::uint32_t l = 0; b.ok && l < c.num_layers; ++l) {
+    w.layers.push_back(b.Layer(c, l, KvBinding::kDraftShared));
+  }
+  if (!b.ok) {
+    return std::nullopt;
+  }
+  return w;
+}
+
+}  // namespace gufo::models::gemma4

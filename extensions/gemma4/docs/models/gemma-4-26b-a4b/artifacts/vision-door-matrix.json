@@ -1,0 +1,32 @@
+{
+  "campaign": "gufo-vision-2026-11-29",
+  "phase": 2,
+  "date": "2026-11-29",
+  "matrix": "12 cases against the side build (core 4938016 + campaign fixes ported; see fix note)",
+  "results": {
+    "jpeg_data_uri": "200, title read correctly",
+    "webp_data_uri": "200, title read correctly",
+    "malformed_base64": "400 invalid base64 image character",
+    "base64_non_image_bytes": "400 image must be PNG, JPEG or WebP",
+    "declared_gif_png_bytes": "400 image data URL type image/gif is not supported (declared type enforced)",
+    "oversized_pixels_36mpx": "400 image dimensions exceed the decoded pixel limit",
+    "oversized_bytes_36mb": "413 request body is too large (was: connection reset before the fix)",
+    "multiple_images_one_message": "200, second image identified as red",
+    "image_in_later_turn": "200, server address read as gungnir:8195",
+    "remote_http_url": "400 image URL must use HTTPS or a base64 data URL",
+    "empty_image_url": "400 same refusal",
+    "text_only_after_abuse": "200, door unharmed"
+  },
+  "graduated_sizes": {
+    "img_5mb_body_6.8mb": "200 (before and after)",
+    "img_15.2mb_body_20.3mb": "before: connection reset; after: 200",
+    "img_21.1mb_body_28.1mb": "after: 400 request image byte budget exceeded (image layer judges)",
+    "img_25.3mb_body_33.7mb": "after: 413 delivered to a write-then-read Python client (drain fix)"
+  },
+  "fix": {
+    "banked": "gufo fork (hrabanazviking/gufo-RuneForgeAI-Hacks-and-Experiments) yrsa/our-gufo e5fcda1d: serve llm default body cap 8 MiB -> 32 MiB (mirrors serve image); Rust http_server drains a bounded remainder before returning a head rejection so the 4xx reaches write-then-read clients",
+    "ported_to_pinned_core": "The extension builds against core 4938016 (C++ HTTP server). The same two changes were ported to a scratch worktree of 4938016 (DiscardN drain in http_server.cpp + the serve.cpp raise) for the proof build; the port is scaffolding, the fork commit is canonical.",
+    "api_finding": "The fork core HEAD reports Extension API 0.3.56; this extension declares >= 0.2.14 and its CMake gate refuses 0.3.56, so the extension cannot currently build against fork HEAD. Pre-existing (not caused by the fix): the resident binary (bd5abea core) predates the API bump. Porting the extension to API 0.3.x is a named open item, out of this campaign's scope."
+  },
+  "verdict": "12/12 behaved as expected; every refusal is a clear, delivered 4xx; no crash, no silent ignore."
+}

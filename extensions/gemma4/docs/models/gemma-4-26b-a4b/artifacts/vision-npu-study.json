@@ -1,0 +1,16 @@
+{
+  "campaign": "gufo-vision-2026-11-29",
+  "phase": "NPU road (added order 2026-11-29 ~19:47 EST)",
+  "date": "2026-11-29",
+  "inventory": {
+    "hardware": "/dev/accel0 present, amdxdna driver loaded, /usr/bin/xrt-smi present - the XDNA 2 NPU is live on purpleraider",
+    "house_api": "gufo/ext/experimental/npu.hpp - mlir-aie (IRON) designs on XDNA through XRT; an NPU program is one xclbin + instruction streams (fork docs/extension-api.md, 'NPU programs')",
+    "core_designs": "src/core/npu: BfpGemm and Q8Gemm designs, host ops, qwen3 prefill/decoder programs; cmake/npu-designs builds the xclbins",
+    "per_model_precedent": "src/models/{embedding_gemma2, qwen3_asr, qwen3_tts}/npu - including embedding_gemma2/npu/vision_npu: a VISION TOWER already running on the NPU in-house (matmuls + attention scores on BfpGemm; norms, RoPE, softmax, pooling on CPU; arithmetic follows the HIP vision ops)",
+    "not_present": "ONNX Runtime is not installed in the system python (no VitisAI EP road on this box); /opt/fastflowlm exists (third-party NPU runtime, not the house road)",
+    "gemma4_extension": "no NPU hooks anywhere in the extension's src/ (grep: none)"
+  },
+  "the_road_for_gemma4": "Mirror embedding_gemma2's VisionTower: a gemma4 vision_npu on gufo::npu::BfpGemm fed by the same sidecar weights, host-side norms/RoPE/softmax/pooling, validated by embedding parity against the HIP encoder plus the acceptance proof. Placement becomes a serve config choice; GPU stays the default until the NPU tower wins on measurements.",
+  "why_not_attempted_in_this_campaign": "It is a new per-model NPU implementation (weight arena layout for a 27-block 1152-wide tower, attention scratch, instruction streams for its GEMM shapes) plus a parity harness - a campaign slice of its own. The added order timeboxes the attempt and names the banked inventory + blockers as a completed result. Decisive measurement context: at the default budget the GPU encoder is 434 ms of prefill inside a 14.6 s acceptance answer - the wall is decode, which the Jarl's principle keeps on the GPU regardless. An NPU encoder would free the GPU during encode and honour the orchestra principle for concurrent work; it cannot move the audit wall materially.",
+  "verdict": "Study complete. Path: VIABLE and in-house (XRT/IRON + BfpGemm + a vision-tower precedent). Attempt: deferred to its own named slice, on evidence, not on a blocker. Default placement: GPU (proven, measured)."
+}

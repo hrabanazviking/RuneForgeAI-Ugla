@@ -1,3 +1,5 @@
+![file_00000000c5c8822f907813e29e309e5a.png](file_00000000c5c8822f907813e29e309e5a.png)
+
 # Ugla
 
 **Ugla** is Old Norse for "owl". *Gufo* is Italian for "owl" — the owl carries over.

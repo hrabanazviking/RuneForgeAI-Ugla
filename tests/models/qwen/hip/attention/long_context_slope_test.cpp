@@ -33,7 +33,7 @@ constexpr std::uint32_t kHeads = 32;
 constexpr std::uint32_t kKvHeads = 8;
 constexpr std::uint32_t kHeadDim = 128;
 constexpr std::uint32_t kCapacity = 66560;
-constexpr std::uint32_t kDepths[] = {8192, 24576, 32768, 49152, 65536};
+constexpr std::uint32_t kDepths[] = {8192, 16384, 24576, 32768, 49152, 65536};
 
 float PatternK(std::size_t i) {
   return 0.07F * std::sin(static_cast<float>(i % 751) * 0.013F);
@@ -161,6 +161,58 @@ int main() {
     std::cout << "ORACLE depth=" << depth << " max_diff=" << max_diff << "\n";
     if (max_diff >= 5e-4) {
       std::cerr << "SLOPE depth=" << depth << " oracle mismatch\n";
+      return 1;
+    }
+    // F16-078: grade BOTH dispatch variants against the FP64 oracle and
+    // the F16-007 band extrapolated by its sqrt(K) rule (filed 8e-8 at
+    // K=16384 for the attention output, F32 accumulate).
+    const double band78 = 8e-8 * std::sqrt(static_cast<double>(depth) / 16384.0);
+    std::cout << "NUM78 depth=" << depth << " path=splitk max_diff=" << max_diff
+              << " band=" << band78 << "\n";
+    if (max_diff > band78) {
+      std::cerr << "NUM78 depth=" << depth << " splitk breaks F16-007 band\n";
+      return 1;
+    }
+    launch(nullptr);
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipDeviceSynchronize());
+    HIP_CHECK(hipMemcpy(output.data(), d_out, q_width * sizeof(float),
+                        hipMemcpyDeviceToHost));
+    double max_diff_tiled = 0.0;
+    for (std::uint32_t head = 0; head < kHeads; ++head) {
+      const std::uint32_t kv_head = head / (kHeads / kKvHeads);
+      double max_score = -std::numeric_limits<double>::infinity();
+      for (std::uint32_t token = 0; token < depth; ++token) {
+        const std::size_t off =
+            std::size_t{token} * kv_width + std::size_t{kv_head} * kHeadDim;
+        double dot = 0.0;
+        for (std::uint32_t dim = 0; dim < kHeadDim; ++dim)
+          dot += static_cast<double>(h_q[std::size_t{head} * kHeadDim + dim]) *
+                 f_k_cache[off + dim];
+        scores[token] = dot * scale;
+        max_score = std::max(max_score, scores[token]);
+      }
+      double denominator = 0.0;
+      for (std::uint32_t token = 0; token < depth; ++token) {
+        scores[token] = std::exp(scores[token] - max_score);
+        denominator += scores[token];
+      }
+      for (std::uint32_t dim = 0; dim < kHeadDim; ++dim) {
+        double acc = 0.0;
+        for (std::uint32_t token = 0; token < depth; ++token) {
+          const std::size_t off = std::size_t{token} * kv_width +
+                                  std::size_t{kv_head} * kHeadDim;
+          acc += scores[token] * f_v_cache[off + dim];
+        }
+        const double ref = acc / denominator;
+        const double got = output[std::size_t{head} * kHeadDim + dim];
+        max_diff_tiled = std::max(max_diff_tiled, std::abs(got - ref));
+      }
+    }
+    std::cout << "NUM78 depth=" << depth << " path=tiled max_diff=" << max_diff_tiled
+              << " band=" << band78 << "\n";
+    if (max_diff_tiled > band78) {
+      std::cerr << "NUM78 depth=" << depth << " tiled breaks F16-007 band\n";
       return 1;
     }
 

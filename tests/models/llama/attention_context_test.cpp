@@ -108,16 +108,20 @@ void CheckDepth(std::uint32_t dim, std::uint32_t depth) {
   long rank = 0;
   for (std::size_t i = 0; i < oracle.size(); ++i)
     if (oracle[i] > oracle[gpu_argmax]) ++rank;
+  // F16-078 band: F16-007 filed attention-output bound 8e-8 at
+  // K=16384, extrapolated by its sqrt(K) accumulation rule.
+  const double band = 8e-8 * std::sqrt(static_cast<double>(depth) / 16384.0);
   std::printf("dim %u depth %u rank %ld gap %.6f worst_abs_err %.3e "
-              "sentinel_left %zu ok %d\n",
-              dim, depth, rank, worst, worst, sentinel_left, (int)ok);
-  if (!ok || sentinel_left != 0 || rank != 0 || worst >= 5e-7) ++failures;
+              "band %.3e sentinel_left %zu ok %d\n",
+              dim, depth, rank, worst, worst, band, sentinel_left, (int)ok);
+  if (!ok || sentinel_left != 0 || rank != 0 || worst > band) ++failures;
 }
 
 }  // namespace
 
 int main() {
   for (std::uint32_t dim : {64u, 128u, 512u}) {
+    CheckDepth(dim, 16384);  // F16-078: the F16-007 band anchor depth
     CheckDepth(dim, 32768);  // control: inside the old proven range
     CheckDepth(dim, 49152);
     CheckDepth(dim, 65536);

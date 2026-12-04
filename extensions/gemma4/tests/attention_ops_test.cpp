@@ -361,7 +361,7 @@ int main() {
     // of its error limit and must not be re-rolled by this gate).
     k::ResetAttentionPathTelemetry();
     std::mt19937 tele_rng(20261203);
-    for (std::uint32_t depth : {4096U, 16384U, 32768U}) {
+    for (std::uint32_t depth : {4096U, 16384U, 32768U, 65536U}) {
       CheckPathTelemetry(depth, tele_rng);
     }
     constexpr std::uint32_t kNoLimit =
@@ -418,6 +418,12 @@ int main() {
          true, 1, true},
         {512, 32, 4, 1, 32767, 0, 0, false, kNoLimit, "global decode 32K", true,
          1, true},
+        // F16-078: attention numerics at length -- the 65536 legs for
+        // the split decode road and the sliding ring at full depth.
+        {512, 32, 4, 1, 65535, 0, 0, false, kNoLimit, "global decode 64K",
+         true, 1, true},
+        {256, 32, 16, 1, 65535, 1024, 3072, false, kNoLimit,
+         "sliding decode 64K"},
         {512, 32, 4, 5, 32763, 0, 0, false, kNoLimit, "global verify 32K", true,
          1, true},
         {256, 32, 16, 1, 32767, 1024, 3072, false, kNoLimit,
@@ -450,6 +456,11 @@ int main() {
          "global prefill 512 rows at 16K", true, 97, true},
         {512, 32, 4, 512, 32768, 0, 0, false, kNoLimit, "global prefill 32K",
          true, 97, true},
+        // F16-078: WMMA prefill numerics at 65536 (FP16 operands; the
+        // governing limit is this suite's 1e-2 prefill band, graded
+        // for depth growth in the slice record).
+        {512, 32, 4, 512, 65024, 0, 0, false, kNoLimit,
+         "global prefill 64K", true, 389, true},
         {512, 32, 4, 2048, 32768, 0, 0, false, kNoLimit,
          "global prefill 2048 rows at 32K", true, 389, true},
         {256, 32, 16, 512, 32768, 1024, 1536, false, kNoLimit,

@@ -14,6 +14,12 @@ Ugla is built for all Strix-class machines, cross-platform.
 
 **proven on Strix Halo, built to travel** — proven on a Ryzen AI MAX+ 395 (gfx1151, ROG Flow Z13); Strix Point (gfx1150) is a build target, not yet proven.
 
+---
+
+![file_000000004f24822fb86716690685a81f.png](file_000000004f24822fb86716690685a81f.png)
+
+---
+
 ## The Gemma 4 extension is part of Ugla
 
 The Gemma 4 extension is part of Ugla now — one project, one repo. It lives in this tree under `extensions/gemma4/`, and Gemma 4 models serve through the same resident as everything else.

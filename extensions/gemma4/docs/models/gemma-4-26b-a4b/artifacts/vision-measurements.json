@@ -1,0 +1,19 @@
+{
+  "campaign": "gufo-vision-2026-11-29",
+  "phase": 3,
+  "date": "2026-11-29",
+  "subject": "test-screen.png 1000x700, side build (pinned core 4938016 + fixes), describe prompt, 220-token answers",
+  "cold_first_view": {
+    "budget_280": {"ttft_ms": 448, "prefill_ms": 434, "prompt_tokens": 301, "wall_s": 5.84},
+    "budget_560": {"ttft_ms": 776, "prefill_ms": 755, "prompt_tokens": 553, "wall_s": 6.12},
+    "budget_1120": {"ttft_ms": 1859, "prefill_ms": 1824, "prompt_tokens": 1141, "wall_s": 7.33}
+  },
+  "identical_repeat": {
+    "budget_280": {"ttft_ms": 14, "prefill_ms": 0, "cache_hit": true, "restore_ms": 2},
+    "budget_560": {"ttft_ms": 23, "prefill_ms": 0, "cache_hit": true, "restore_ms": 4},
+    "budget_1120": {"ttft_ms": 39, "prefill_ms": 0, "cache_hit": true, "restore_ms": 5}
+  },
+  "same_image_new_question_new_conversation": {"ttft_ms": 393, "prefill_ms": 379, "cache_hit": false, "note": "whole-prefix checkpoint identity does not reuse the image span across different questions; re-encode costs ~0.4 s at budget 280"},
+  "decode_tok_s_all_runs": "40.0-40.6 (unchanged from the text-only baseline)",
+  "verdict": "The engine's existing component cache is the optimization and it pays: repeat views are 10-47x cheaper on TTFT at every budget; every cold first view is far under audit-loop tolerance (worst case 1.9 s at the largest budget). No optimization code was warranted by the measurements. Named future slice: cross-conversation image-span reuse (saves ~0.4 s per fresh question at budget 280)."
+}

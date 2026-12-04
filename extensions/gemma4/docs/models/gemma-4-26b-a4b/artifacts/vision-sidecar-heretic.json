@@ -1,0 +1,29 @@
+{
+  "campaign": "gufo-vision-2026-11-29",
+  "purpose": "Vision sidecar pairing for the house heretic 26B-A4B install",
+  "language_model": {
+    "file": "gemma-4-26B-A4B-it-heretic.Q8_0.gguf",
+    "source_repo": "mradermacher/gemma-4-26B-A4B-it-heretic-GGUF",
+    "source_revision": "96ab8718fd84c63a6bb08e2a4d65dc1918c2e83f",
+    "bytes": 26859855008,
+    "sha256": "1f2e89b8382fd2182ef3a7e15a5cf272722f767a8a08a58dd69ae36c52edbf1c",
+    "local_path": "/home/volmarr/models/gufo/gemma-4-26B-A4B-it-heretic.Q8_0.gguf"
+  },
+  "sidecar": {
+    "file": "mmproj-BF16.gguf",
+    "source_repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+    "source_revision": "c099eb48e663fd284577b04978a94ffccb261841",
+    "bytes": 1194828256,
+    "sha256": "41926ed5f1403cf5add23b0684992805ea6f97253096132e769e65646b8cef9d",
+    "staged_path": "/home/volmarr/models/gufo-vision/mmproj-BF16.gguf",
+    "verified": "sha256sum on purpleraider, 2026-11-29",
+    "tower_evidence": "VISION.md (gemma-4-31b) 2026-09-29: same tower and processor as the 31B sidecar; only projection_dim differs (2816). Heretic source coder3101/gemma-4-26B-A4B-it-heretic abliterates language weights only; its config.json blob is identical to google/gemma-4-26B-A4B-it."
+  },
+  "fallback_sidecar": {
+    "file": "gemma-4-26B-A4B-it-heretic.mmproj-f16.gguf",
+    "source_repo": "Sapfir900/Gemma-4-26B-A4B-it-Heretic-Cerebellum-GGUF",
+    "source_revision": "e4c21537139334a2d68e364133a09868bba0e0f5",
+    "bytes": 1193058240,
+    "sha256": "ed0e132c0ec1c97437e7eef555f654fd17ee0c090fbd1ffeea54e30402680476"
+  }
+}

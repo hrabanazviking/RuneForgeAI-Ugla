@@ -488,6 +488,92 @@ __global__ void AttentionKernel(const float* __restrict__ q,
   }
 }
 
+// F16-091: batched prefill attention for the small templated head dims
+// {64, 96}. One block per (token, head); each block executes exactly
+// the serial AttentionKernel<kHeadDim> arithmetic for its token --
+// same 2048-position tile loop, same thread-0 serial softmax pass,
+// same scalar-register accumulation order -- so the output is
+// byte-identical to the per-token LaunchLlamaAttention loop it
+// replaces. The parallelism is across tokens x heads, never inside
+// the reductions. Profile basis (F16-085 census + this slice's
+// bench): the per-token road launches num_heads blocks of head_dim
+// threads per token, leaving the GPU nearly empty; the batched road
+// launches token_count x num_heads blocks in one launch.
+template <std::uint32_t kHeadDim>
+__global__ void PrefillAttentionKernel(const float* __restrict__ q,
+                                       const float* __restrict__ k_cache,
+                                       const float* __restrict__ v_cache,
+                                       std::uint32_t num_heads,
+                                       std::uint32_t group,
+                                       std::uint32_t pos0,
+                                       std::uint32_t max_context,
+                                       float* __restrict__ out) {
+  constexpr std::uint32_t kTile = 2048;
+  __shared__ float scores[kTile];
+  __shared__ float tile_meta[2];  // [0] tile max, [1] tile weight sum
+  const std::uint32_t t = blockIdx.y;
+  const std::uint32_t pos = pos0 + t;
+  const std::uint32_t h = blockIdx.x;
+  const std::uint32_t kvh = h / group;
+  const float* qh =
+      q + (static_cast<std::size_t>(t) * num_heads + h) * kHeadDim;
+  const float scale = rsqrtf(static_cast<float>(kHeadDim));
+  const std::size_t cache_stride =
+      static_cast<std::size_t>(max_context) * kHeadDim;
+  const float* kb = k_cache + static_cast<std::size_t>(kvh) * cache_stride;
+  const float* vb = v_cache + static_cast<std::size_t>(kvh) * cache_stride;
+  const std::uint32_t tid = threadIdx.x;
+  const std::uint32_t nth = blockDim.x;
+  float acc0 = 0.0F;
+  float run_max = -INFINITY;
+  float run_sum = 0.0F;
+  for (std::uint32_t t0 = 0; t0 <= pos; t0 += kTile) {
+    const std::uint32_t tile_n =
+        (kTile < pos + 1 - t0) ? kTile : pos + 1 - t0;
+    for (std::uint32_t i = tid; i < tile_n; i += nth) {
+      const float* kt = kb + static_cast<std::size_t>(t0 + i) * kHeadDim;
+      float dot = 0.0F;
+      for (std::uint32_t d = 0; d < kHeadDim; ++d) dot += qh[d] * kt[d];
+      scores[i] = dot * scale;
+    }
+    __syncthreads();
+    float new_max;
+    float alpha;
+    if (tid == 0) {
+      float mx = -INFINITY;
+      for (std::uint32_t i = 0; i < tile_n; ++i) mx = fmaxf(mx, scores[i]);
+      tile_meta[0] = mx;
+    }
+    __syncthreads();
+    new_max = fmaxf(run_max, tile_meta[0]);
+    alpha = expf(run_max - new_max);  // expf(-inf)=0 first tile
+    if (tid == 0) {
+      float ts = 0.0F;
+      for (std::uint32_t i = 0; i < tile_n; ++i) {
+        const float b = expf(scores[i] - new_max);
+        scores[i] = b;
+        ts += b;
+      }
+      tile_meta[1] = ts;
+    }
+    __syncthreads();
+    run_sum = run_sum * alpha + tile_meta[1];
+    float a = acc0 * alpha;
+    if (tid < kHeadDim) {
+      for (std::uint32_t i = 0; i < tile_n; ++i) {
+        a += scores[i] * vb[static_cast<std::size_t>(t0 + i) * kHeadDim + tid];
+      }
+    }
+    acc0 = a;
+    run_max = new_max;
+    __syncthreads();
+  }
+  float* oh =
+      out + (static_cast<std::size_t>(t) * num_heads + h) * kHeadDim;
+  const float inv = 1.0F / run_sum;
+  if (tid < kHeadDim) oh[tid] = acc0 * inv;
+}
+
 __global__ void SiluMulKernel(const float* __restrict__ gate,
                               const float* __restrict__ up, std::size_t n,
                               float* __restrict__ out) {
@@ -706,6 +792,43 @@ bool LaunchLlamaAttention(const float* q, const float* k_cache,
       AttentionKernel<0><<<num_heads, 64, shmem, stream>>>(
           q, k_cache, v_cache, num_kv_heads, group, pos, max_context, head_dim, out);
       break;
+  }
+  return Ok(hipGetLastError());
+}
+
+bool LaunchLlamaPrefillAttention(const float* q, const float* k_cache,
+                                 const float* v_cache,
+                                 std::uint32_t num_heads,
+                                 std::uint32_t num_kv_heads,
+                                 std::uint32_t head_dim, std::uint32_t pos0,
+                                 std::uint32_t token_count,
+                                 std::uint32_t max_context, float* out,
+                                 hipStream_t stream) {
+  // F16-091: the batched prefill road owns head_dim {64, 96} only;
+  // every other shape declines (returns false) and the caller keeps
+  // the per-token loop. The F16-074 DPP tile-softmax experiment also
+  // declines: it has no batched instantiation, and its reduction
+  // order differs from the serial oracle this road is byte-identical
+  // to.
+  if (token_count == 0) return false;
+  if (head_dim != 64 && head_dim != 96) return false;
+  static const bool kDpp = [] {
+    const char* e = std::getenv("GUFO_F16_074_DPP_EXP");
+    return e != nullptr && e[0] == '1';
+  }();
+  if (kDpp) return false;
+  const std::uint32_t group = num_heads / num_kv_heads;
+  gufo::hip::detail::RecordAttentionPath(
+      {"llama", "llama_prefill_batched", false, num_heads, num_kv_heads,
+       head_dim, static_cast<std::uint64_t>(pos0) + token_count,
+       token_count});
+  const dim3 grid(num_heads, token_count);
+  if (head_dim == 64) {
+    PrefillAttentionKernel<64><<<grid, 64, 0, stream>>>(
+        q, k_cache, v_cache, num_heads, group, pos0, max_context, out);
+  } else {
+    PrefillAttentionKernel<96><<<grid, 96, 0, stream>>>(
+        q, k_cache, v_cache, num_heads, group, pos0, max_context, out);
   }
   return Ok(hipGetLastError());
 }

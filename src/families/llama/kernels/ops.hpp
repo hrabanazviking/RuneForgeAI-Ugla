@@ -107,6 +107,23 @@ bool LaunchLlamaAttention(const float* q, const float* k_cache,
                           std::uint32_t pos, std::uint32_t max_context,
                           float* out, hipStream_t stream);
 
+/// F16-091: batched prefill attention for head_dim {64, 96}: q is
+/// [token_count][num_heads x head_dim] for the consecutive positions
+/// pos0 .. pos0+token_count-1 (all of whose K/V rows must already be
+/// stored in the caches); out has the same layout as q. Each output
+/// row is byte-identical to the per-token LaunchLlamaAttention call
+/// for that position. Returns false (declines) for any other
+/// head_dim, an empty batch, or the F16-074 DPP experiment -- the
+/// caller then keeps the per-token loop.
+bool LaunchLlamaPrefillAttention(const float* q, const float* k_cache,
+                                 const float* v_cache,
+                                 std::uint32_t num_heads,
+                                 std::uint32_t num_kv_heads,
+                                 std::uint32_t head_dim, std::uint32_t pos0,
+                                 std::uint32_t token_count,
+                                 std::uint32_t max_context, float* out,
+                                 hipStream_t stream);
+
 /// Batched RMS norm: `rows` independent rows of `n` elements each.
 bool LaunchLlamaRmsNormRows(const float* x, const float* w, float eps,
                             std::size_t n, std::size_t rows, float* out,

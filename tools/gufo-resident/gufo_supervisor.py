@@ -132,6 +132,30 @@ def env_kv_cache_type():
         % raw)
 
 
+# GUFO_SPECULATIVE / GUFO_MTP_MODEL, the Ollama way: unset, empty or
+# "off" means autoregressive serving -- the historical behaviour, and
+# speculation is never silently on. "lookup" enables prompt-lookup
+# speculation (no draft model); "mtp" drafts with the
+# gemma4-assistant GGUF named by GUFO_MTP_MODEL. Like
+# GUFO_KV_CACHE_TYPE, an invalid value is a clear named error at
+# startup, never a silent fallback to a different mode.
+def env_speculative():
+    raw = os.environ.get('GUFO_SPECULATIVE', '').strip().lower()
+    if raw == '' or raw == 'off':
+        return 'off', ''
+    if raw == 'lookup':
+        return 'lookup', ''
+    if raw == 'mtp':
+        path = os.environ.get('GUFO_MTP_MODEL', '').strip()
+        if not path or not os.path.isfile(path):
+            raise ValueError(
+                "GUFO_SPECULATIVE=mtp requires GUFO_MTP_MODEL to name "
+                "an existing draft GGUF file (got %r)" % path)
+        return 'mtp', path
+    raise ValueError(
+        "GUFO_SPECULATIVE: unknown mode %r; use off, lookup or mtp" % raw)
+
+
 class Config:
     def __init__(self):
         self.host = env_str("GUFO_HOST", "127.0.0.1")
@@ -147,8 +171,10 @@ class Config:
         self.load_timeout_s = env_float("GUFO_LOAD_TIMEOUT_S", 180.0)
         self.max_request_bytes = env_int("GUFO_MAX_REQUEST_BYTES", 32 * 1024 * 1024)
         self.max_prompt_tokens = env_int("GUFO_MAX_PROMPT_TOKENS", 131072)
+        self.context_trim = env_str("GUFO_CONTEXT_TRIM", "oldest")  # oldest|off (Volmarr 2026-11-20: drop OLDEST first; character prompt + system messages are protected, never dropped)
         self.cache_ram_bytes = env_cache_ram_bytes()  # None = no cap
         self.kv_cache_type = env_kv_cache_type()  # f16 default (Decision 3)
+        self.speculative_mode, self.mtp_model = env_speculative()  # off default; explicit opt-in only
         self.max_concurrent = env_int("GUFO_MAX_CONCURRENT", 4)
         self.throttled_max_tokens = env_int("GUFO_THROTTLED_MAX_TOKENS", 1024)
         self.temp_throttle_c = env_float("GUFO_TEMP_THROTTLE_C", 83.0)
@@ -483,6 +509,10 @@ class ResidentState:
                "--model", path,
                "--served-model-name", base,
                "--cache-ram-bytes", "off" if CFG.cache_ram_bytes is None else str(CFG.cache_ram_bytes)]
+        if CFG.speculative_mode != "off":
+            cmd += ["--speculative", CFG.speculative_mode]
+            if CFG.speculative_mode == "mtp":
+                cmd += ["--mtp-model", CFG.mtp_model]
         if CFG.trace_file:
             cmd += ["--trace", CFG.trace_file]
         env = dict(os.environ)
@@ -667,6 +697,33 @@ def apply_prompt_discipline(messages):
     total = sum(estimate_tokens(message_text(m)) for m in msgs)
     if total <= CFG.max_prompt_tokens:
         return msgs, 0
+    if CFG.context_trim == "off":
+        log.info("context over budget (~%d tokens over) but context trim is OFF "
+                 "(GUFO_CONTEXT_TRIM=off); passing all %d messages through untrimmed",
+                 total - CFG.max_prompt_tokens, len(msgs))
+        return msgs, 0
+    if CFG.context_trim == "oldest":
+        # Volmarr 2026-11-20: drop the OLDEST unprotected messages first.
+        # Protected data -- the pinned character prompt and every system
+        # message -- is never dropped, even if it alone exceeds budget.
+        protected = {i for i, m in enumerate(msgs) if m.get("role") == "system"}
+        kept = list(range(len(msgs)))
+        dropped_oldest = 0
+        cur = total
+        for i in range(len(msgs)):
+            if cur <= CFG.max_prompt_tokens:
+                break
+            if i in protected or i == len(msgs) - 1:
+                continue
+            cur -= estimate_tokens(message_text(msgs[i]))
+            kept.remove(i)
+            dropped_oldest += 1
+        if dropped_oldest > 0:
+            log.info("context trim: dropped %d oldest message(s) (~%d tokens over budget); "
+                     "character prompt + system messages protected, recent tail preserved",
+                     dropped_oldest, total - CFG.max_prompt_tokens)
+            return [msgs[i] for i in kept], dropped_oldest
+        return msgs, 0
     system_idx = {i for i, m in enumerate(msgs) if m.get("role") == "system"}
     # Always keep: all system messages + the last message (current turn).
     keep = set(system_idx)
@@ -804,7 +861,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_text(200, "Gufo is running")
             if method == "GET" and path == "/api/version":
                 return self._send_json(200, {"version": STATE.gufo_version,
-                                             "kv_cache_type": CFG.kv_cache_type})
+                                             "kv_cache_type": CFG.kv_cache_type,
+                                             "speculative": CFG.speculative_mode})
             if method == "GET" and path == "/api/tags":
                 return self._tags()
             if method == "GET" and path == "/api/ps":
@@ -1386,6 +1444,8 @@ def main():
              CFG.idle_unload_s, CFG.keep_alive_ceiling_s, CFG.child_port)
     log.info("kv cache type: %s (from GUFO_KV_CACHE_TYPE; f16 is the default)",
              CFG.kv_cache_type)
+    log.info("speculative decoding: %s (from GUFO_SPECULATIVE; off is the default)",
+             CFG.speculative_mode)
     StrainWatcher(STATE).start()
     Reaper(STATE).start()
     server = ThreadingHTTPServer((CFG.host, CFG.port), Handler)

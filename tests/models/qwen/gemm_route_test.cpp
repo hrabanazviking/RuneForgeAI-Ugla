@@ -15,6 +15,7 @@ using gufo::models::qwen::QwenGemmRejection;
 using gufo::models::qwen::QwenGemmRequest;
 using gufo::models::qwen::QwenGemmRoute;
 using gufo::models::qwen::ResolveQwenGemmRoute;
+using gufo::models::qwen::UseDenseWmmaGemm;
 
 void Check(bool condition, const char* message) {
   if (!condition) {
@@ -407,15 +408,15 @@ void TestRejections() {
 }  // namespace
 
 void TestDenseWmmaPredicate() {
-  Check(models::qwen::UseDenseWmmaGemm(2048, 2560, 2560),
+  Check(UseDenseWmmaGemm(2048, 2560, 2560),
         "dense WMMA admits Zen projection shape");
-  Check(models::qwen::UseDenseWmmaGemm(8192, 8192, 8192),
+  Check(UseDenseWmmaGemm(8192, 8192, 8192),
         "dense WMMA admits yardstick shape");
-  Check(!models::qwen::UseDenseWmmaGemm(128, 2560, 2560),
+  Check(!UseDenseWmmaGemm(128, 2560, 2560),
         "dense WMMA declines small batch");
-  Check(!models::qwen::UseDenseWmmaGemm(2048, 2560, 2552),
+  Check(!UseDenseWmmaGemm(2048, 2560, 2552),
         "dense WMMA declines k not divisible by 16");
-  Check(!models::qwen::UseDenseWmmaGemm(2048, 128, 2560),
+  Check(!UseDenseWmmaGemm(2048, 128, 2560),
         "dense WMMA declines small m");
 }
 

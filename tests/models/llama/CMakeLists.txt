@@ -179,3 +179,13 @@ if(ENGINE_ENABLE_HIP)
   set_tests_properties(llama_prefill_long_test PROPERTIES
     LABELS "gpu;llama;models;attention;prefill;f16-093" SKIP_RETURN_CODE 77)
 endif()
+if(ENGINE_ENABLE_HIP)
+  add_executable(llama_dequant_cache_test
+    ${PROJECT_SOURCE_DIR}/tests/models/llama/dequant_cache_test.cpp)
+  target_link_libraries(llama_dequant_cache_test PRIVATE gufo_core
+    gufo_llama gufo_llama_config gufo_llama_text)
+  add_test(NAME llama_dequant_cache_test
+    COMMAND llama_dequant_cache_test)
+  set_tests_properties(llama_dequant_cache_test PROPERTIES
+    LABELS "gpu;llama;models;prefill;cache;f16-094" SKIP_RETURN_CODE 77)
+endif()

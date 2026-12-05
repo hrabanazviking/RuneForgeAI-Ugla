@@ -1,8 +1,10 @@
 #include "src/models/llama/gpu_forward.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
+#include <unordered_map>
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
@@ -64,12 +66,56 @@ struct LlamaGpuForward::Impl {
       : weights(w), max_context(ctx) {}
 
   ~Impl() {
+    for (auto& [_, e] : deq_cache) hipFree(e.dev);
     for (auto& [_, t] : uploaded) hipFree(t.dev);
     for (float* p : {k_cache, v_cache, deq_scratch, x, residual, q, k, v,
                      attn, gate, up, mid, xb, rb, qb, kb, vb, ab, gb, ub, mb,
                      last_hidden_dev, logits_dev}) {
       if (p) hipFree(p);
     }
+  }
+
+  // F16-094: session-lifetime cache of fp32 weight expansions,
+  // generalizing item 2's Qwen BF16-expansion cache pattern
+  // (QwenGpuArena::Bf16WeightCacheAcquire) to the llama prefill
+  // dequant fallback. GemmDeq otherwise re-dequantizes every weight
+  // tensor on every chunk of every Prefill call: Prefill chunks at
+  // max_batch and the serve runner feeds prompts as successive
+  // Prefill calls, so a tensor's expansion -- a pure function of the
+  // immutable uploaded bytes -- was recomputed chunk after chunk.
+  // Keyed by the uploaded tensor's device pointer (+type+elements
+  // guard; a mismatched key never aliases). Admission is bounded by
+  // a byte budget (default min(free/2, 48 GiB) at construction;
+  // GUFO_BF16_CACHE_MB overrides in MiB, 0 disables and restores the
+  // exact scratch path). Over-budget tensors keep the scratch path.
+  struct DeqEntry {
+    float* dev = nullptr;
+    std::size_t elems = 0;
+    core::GgmlType type = core::GgmlType::kF32;
+  };
+  std::unordered_map<const void*, DeqEntry> deq_cache;
+  std::size_t deq_cache_bytes = 0;
+  std::size_t deq_cache_budget_bytes = 0;
+  bool deq_cache_disabled = true;
+  std::uint64_t deq_hits = 0;
+  std::uint64_t deq_misses = 0;
+  std::uint64_t deq_fallbacks = 0;
+
+  void InitDeqCacheBudget() {
+    std::size_t free_bytes = 0, total_bytes = 0;
+    if (hipMemGetInfo(&free_bytes, &total_bytes) == hipSuccess) {
+      deq_cache_budget_bytes =
+          std::min<std::size_t>(free_bytes / 2, 48ULL << 30);
+    } else {
+      (void)hipGetLastError();
+      deq_cache_budget_bytes = 8ULL << 30;
+    }
+    if (const char* env = std::getenv("GUFO_BF16_CACHE_MB")) {
+      char* end = nullptr;
+      const unsigned long long mb = std::strtoull(env, &end, 10);
+      if (end != env) deq_cache_budget_bytes = std::size_t(mb) << 20;
+    }
+    deq_cache_disabled = deq_cache_budget_bytes == 0;
   }
 
   const DevTensor* Upload(const LlamaTensorRef& ref) {
@@ -97,12 +143,47 @@ struct LlamaGpuForward::Impl {
   }
 
   // Prefill GEMM through the dequant fallback: dequantize the tensor
-  // into the shared fp32 scratch, then dense GEMM.
+  // into the shared fp32 scratch, then dense GEMM. F16-094: the
+  // expansion comes from the session cache when admitted (see
+  // deq_cache above); a cached expansion is bit-identical to a fresh
+  // dequant of the same immutable bytes, so the GEMM consumes
+  // identical data and outputs are byte-identical.
   bool GemmDeq(const LlamaTensorRef& ref, const float* xv, std::size_t rows,
                std::size_t cols, std::size_t tokens, float* y) {
     const DevTensor* t = Upload(ref);
     if (!t) return false;
-    if (!llama_hip::LaunchLlamaDequantize(t->dev, ref.type, rows * cols,
+    const std::size_t elems = rows * cols;
+    if (!deq_cache_disabled) {
+      const auto it = deq_cache.find(t->dev);
+      if (it != deq_cache.end()) {
+        if (it->second.type == ref.type && it->second.elems == elems) {
+          ++deq_hits;
+          return llama_hip::LaunchLlamaDenseGemm(it->second.dev, xv, rows,
+                                                  cols, tokens, y, nullptr);
+        }
+        ++deq_fallbacks;  // same pointer, different shape: never alias
+      } else if (elems * sizeof(float) <=
+                 deq_cache_budget_bytes - deq_cache_bytes) {
+        float* buf = nullptr;
+        if (hipMalloc(reinterpret_cast<void**>(&buf),
+                      elems * sizeof(float)) == hipSuccess) {
+          if (!llama_hip::LaunchLlamaDequantize(t->dev, ref.type, elems,
+                                                buf, nullptr)) {
+            hipFree(buf);
+            return false;
+          }
+          deq_cache.emplace(t->dev, DeqEntry{buf, elems, ref.type});
+          deq_cache_bytes += elems * sizeof(float);
+          ++deq_misses;
+          return llama_hip::LaunchLlamaDenseGemm(buf, xv, rows, cols,
+                                                  tokens, y, nullptr);
+        }
+        ++deq_fallbacks;  // allocation failed: scratch path
+      } else {
+        ++deq_fallbacks;  // over budget: scratch path
+      }
+    }
+    if (!llama_hip::LaunchLlamaDequantize(t->dev, ref.type, elems,
                                           deq_scratch, nullptr)) {
       return false;
     }
@@ -118,6 +199,7 @@ LlamaGpuForward::LlamaGpuForward(const LlamaModelWeights& weights,
   const std::uint32_t ctx =
       max_context == 0 ? cfg.context_length : max_context;
   auto impl = std::make_unique<Impl>(weights, ctx);
+  impl->InitDeqCacheBudget();
   const std::size_t hidden = cfg.hidden_size;
   const std::size_t qw = static_cast<std::size_t>(cfg.num_attention_heads) *
                          cfg.head_dim;
@@ -202,6 +284,18 @@ const std::vector<std::vector<float>>& LlamaGpuForward::LayerHiddens()
     const noexcept {
   static const std::vector<std::vector<float>> kEmpty;
   return impl_ ? impl_->layer_hiddens : kEmpty;
+}
+
+LlamaGpuForward::DequantCacheStats LlamaGpuForward::GetDequantCacheStats()
+    const noexcept {
+  DequantCacheStats st;
+  if (!impl_) return st;
+  st.hits = impl_->deq_hits;
+  st.misses = impl_->deq_misses;
+  st.fallbacks = impl_->deq_fallbacks;
+  st.entries = impl_->deq_cache.size();
+  st.bytes = impl_->deq_cache_bytes;
+  return st;
 }
 
 std::size_t LlamaGpuForward::KvRowBytes() const noexcept {
@@ -561,6 +655,10 @@ const std::vector<std::vector<float>>& LlamaGpuForward::LayerHiddens()
     const noexcept {
   static const std::vector<std::vector<float>> kEmpty;
   return kEmpty;
+}
+LlamaGpuForward::DequantCacheStats LlamaGpuForward::GetDequantCacheStats()
+    const noexcept {
+  return {};
 }
 std::size_t LlamaGpuForward::KvRowBytes() const noexcept { return 0; }
 bool LlamaGpuForward::CopyKvRowsOut(std::uint32_t, std::uint32_t,

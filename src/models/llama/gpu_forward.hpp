@@ -54,6 +54,21 @@ public:
   /// reconcile; see LlamaForward::SetLength).
   void SetLength(std::uint32_t length) noexcept;
 
+  /// F16-094: session dequant-expansion cache counters (see
+  /// gpu_forward.cpp GemmDeq). hits = GemmDeq calls served by a
+  /// cached fp32 expansion (one dequant launch removed each);
+  /// misses = expansions computed once and admitted; fallbacks =
+  /// calls that kept the shared scratch path (disabled, over
+  /// budget, shape-mismatched key, or allocation failure).
+  struct DequantCacheStats {
+    std::uint64_t hits = 0;
+    std::uint64_t misses = 0;
+    std::uint64_t fallbacks = 0;
+    std::size_t entries = 0;
+    std::size_t bytes = 0;
+  };
+  [[nodiscard]] DequantCacheStats GetDequantCacheStats() const noexcept;
+
   /// Post-norm hidden of the last processed token (host copy).
   [[nodiscard]] std::span<const float> LastHidden() const noexcept;
   /// Per-layer post-residual hidden states of the last processed

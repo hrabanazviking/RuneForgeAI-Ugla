@@ -272,8 +272,12 @@ __device__ __forceinline__ float SegmentReduce(float v, Op op) {
 /// from the K cache, which frees the registers two blocks per WGP need.
 template<std::uint32_t D, std::uint32_t kHeads, std::uint32_t kQueryBlocks,
          bool kGlobal, bool kQ8 = false>
+// F16-090: the non-global D=512 instantiation asks for 4 waves/EU (was 1):
+// measured +19% at pp4096 on the plain (32,4) shape, neutral at 16384;
+// 8 waves spills (plain 16384 fell ~29%), 2 is mixed. The global template
+// keeps 8 via kGlobal; the D=256 shapes keep 8 via the D == 256 leg.
 __global__ void __launch_bounds__((kPrefillThreads<D, kHeads, kQueryBlocks>))
-    __attribute__((amdgpu_waves_per_eu(kGlobal || D == 256 ? 8 : 1)))
+    __attribute__((amdgpu_waves_per_eu(kGlobal || D == 256 ? 8 : 4)))
     WmmaPrefillAttentionKernel(AttentionArgs a) {
   if constexpr (kGlobal) {
     a.window = 0;
@@ -1421,6 +1425,11 @@ bool LaunchWmmaPrefillAttention(const AttentionArgs& a, hipStream_t stream) {
   }
   if (a.head_dim == 512) {
     // Four heads x one 16-query block, four waves per row block.
+    // F16-090: BLOCK_M is already minimal here (16 queries); the legal
+    // redistributions of the fixed 512 threads -- (2 heads x 32 queries)
+    // and (1 head x 64 queries) -- measured within noise of this one at
+    // pp4096/16384 on every production shape (the kernel is K/V-traffic
+    // bound), so the original blocking stands.
     return Launch<512, 4, 1>(a, stream, q8);
   }
   return false;

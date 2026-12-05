@@ -1,3 +1,4 @@
+#include "src/families/qwen/hip_common/gemm_dispatch_rules.hpp"
 #include "src/families/qwen/hip_common/gemm_route.hpp"
 
 #include <array>
@@ -15,7 +16,10 @@ using gufo::models::qwen::QwenGemmRejection;
 using gufo::models::qwen::QwenGemmRequest;
 using gufo::models::qwen::QwenGemmRoute;
 using gufo::models::qwen::ResolveQwenGemmRoute;
+using gufo::models::qwen::DenseGemmOwner;
+using gufo::models::qwen::ResolveDenseGemmDispatch;
 using gufo::models::qwen::UseDenseWmmaGemm;
+using gufo::models::qwen::kDenseGemmDispatchTable;
 
 void Check(bool condition, const char* message) {
   if (!condition) {
@@ -420,9 +424,63 @@ void TestDenseWmmaPredicate() {
         "dense WMMA declines small m");
 }
 
+void TestDenseGemmDispatchRules() {
+  // F16-089: the table is data, and it must obey the gate rule it
+  // encodes -- a library-owned row would need hipBLASLt ahead of the
+  // best hand variant by >20%; every table row is hand-owned, and the
+  // one row where the library leads at all ((256,256,256)) leads by
+  // less than the 20% routing threshold.
+  for (const auto& rule : kDenseGemmDispatchTable) {
+    Check(rule.owner == DenseGemmOwner::kHandWmma,
+          "dispatch table rows are hand-owned (F16-089 gate)");
+    Check(rule.wmma_variant >= 0, "hand-owned row names a variant");
+    Check(!(rule.hipblaslt_tflops > rule.hand_tflops * 1.2f),
+          "no table row leaves a >20% library win unrouted");
+    Check(UseDenseWmmaGemm(rule.batch, rule.m, rule.k),
+          "dispatch table rows are inside WMMA admission");
+    const auto dispatch =
+        ResolveDenseGemmDispatch(rule.batch, rule.m, rule.k);
+    Check(dispatch.owner == rule.owner &&
+              dispatch.wmma_variant == rule.wmma_variant,
+          "resolve returns the table row for census shapes");
+  }
+  // Measured variant ownership off-table (general rule).
+  Check(ResolveDenseGemmDispatch(1024, 1024, 2560).wmma_variant == 10,
+        "narrow-M kv projection takes the 128-tile stack");
+  Check(ResolveDenseGemmDispatch(16384, 16384, 16384).wmma_variant == 1,
+        "cube-class shapes take the plain 128 tile");
+  Check(ResolveDenseGemmDispatch(1000, 2560, 2560).wmma_variant == 10,
+        "edge-masked shapes take the 128-tile stack");
+  Check(ResolveDenseGemmDispatch(2048, 2560, 2560).wmma_variant == 7,
+        "generic admitted shapes keep the production variant");
+  // Below the admission floor the library owns the shape.
+  Check(ResolveDenseGemmDispatch(128, 4096, 2560).owner ==
+            DenseGemmOwner::kLibraryHipBlas,
+        "small batch is library-owned");
+  Check(ResolveDenseGemmDispatch(64, 2560, 2560).owner ==
+            DenseGemmOwner::kLibraryHipBlas,
+        "decode-class batch is library-owned");
+  Check(ResolveDenseGemmDispatch(2048, 2560, 2552).owner ==
+            DenseGemmOwner::kLibraryHipBlas,
+        "k not divisible by 16 is library-owned");
+  // Owner agrees with the F16-088 admission predicate everywhere on a
+  // coarse grid: hand-owned exactly where WMMA is admitted.
+  for (std::size_t b : {64, 128, 256, 512, 2048}) {
+    for (std::size_t m : {128, 256, 1024, 4096}) {
+      for (std::size_t k : {128, 256, 2560}) {
+        const bool hand = ResolveDenseGemmDispatch(b, m, k).owner ==
+                          DenseGemmOwner::kHandWmma;
+        Check(hand == UseDenseWmmaGemm(b, m, k),
+              "dispatch owner matches WMMA admission");
+      }
+    }
+  }
+}
+
 int main() {
   TestFormatCapabilities();
   TestDenseWmmaPredicate();
+  TestDenseGemmDispatchRules();
   TestCpuRoutes();
   TestDecodeAndMtpRoutes();
   TestPrefillRoutes();

@@ -7,6 +7,9 @@
 #include <stdexcept>
 
 #include "src/families/qwen/kernels/ops/prefill_dense_wmma.hpp"
+#if defined(ENGINE_ENABLE_HIP)
+#include "src/families/qwen/hip_common/gemm_dispatch_rules.hpp"
+#endif
 
 namespace gufo::hip {
 namespace {
@@ -327,8 +330,21 @@ void LaunchBatchedDenseGEMMF16Variant(int variant, const void* weights_f16,
 void LaunchBatchedDenseGEMMF16(const void* weights_f16, const void* input_f16,
                                float* output, std::size_t batch, std::size_t m,
                                std::size_t k, hipStream_t stream) {
+  // F16-089: per-shape variant from the measured dispatch table
+  // (hip_common/gemm_dispatch_rules.hpp); the standalone bench build
+  // has no route headers and keeps the adopted production variant.
+#if defined(ENGINE_ENABLE_HIP)
+  const int variant =
+      ::gufo::models::qwen::ResolveDenseGemmDispatch(batch, m, k)
+          .wmma_variant;
+  LaunchBatchedDenseGEMMF16Variant(variant >= 0 ? variant
+                                                : kDenseWmmaProductionVariant,
+                                   weights_f16, input_f16, output, batch, m,
+                                   k, stream);
+#else
   LaunchBatchedDenseGEMMF16Variant(kDenseWmmaProductionVariant, weights_f16,
                                    input_f16, output, batch, m, k, stream);
+#endif
 }
 }  // namespace gufo::hip
 #endif

@@ -23,7 +23,10 @@ __global__ void EmbeddingLookupKernel(const void* __restrict__ table,
 
   const std::size_t offset =
       static_cast<std::size_t>(token_id) * hidden_size + idx;
-  if (type == core::GgmlType::kBF16) {
+  if (type == core::GgmlType::kF16) {
+    const auto* f16_ptr = static_cast<const __half*>(table);
+    out_hidden[idx] = __half2float(f16_ptr[offset]);
+  } else if (type == core::GgmlType::kBF16) {
     const auto* bf_ptr = static_cast<const hip_bfloat16*>(table);
     out_hidden[idx] = static_cast<float>(bf_ptr[offset]);
   } else if (type == core::GgmlType::kF32) {
@@ -58,7 +61,10 @@ __global__ void EmbeddingLookupPtrKernel(
   const std::uint32_t token_id = *d_token_id;
   const std::size_t offset =
       static_cast<std::size_t>(token_id) * hidden_size + idx;
-  if (type == core::GgmlType::kBF16) {
+  if (type == core::GgmlType::kF16) {
+    const auto* f16_ptr = static_cast<const __half*>(table);
+    out_hidden[idx] = __half2float(f16_ptr[offset]);
+  } else if (type == core::GgmlType::kBF16) {
     const auto* bf_ptr = static_cast<const hip_bfloat16*>(table);
     out_hidden[idx] = static_cast<float>(bf_ptr[offset]);
   } else if (type == core::GgmlType::kF32) {

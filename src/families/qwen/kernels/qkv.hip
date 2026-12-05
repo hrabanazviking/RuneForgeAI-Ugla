@@ -57,7 +57,28 @@ __launch_bounds__(WavesPerBlock * 32, 4) __global__
 
   float dot = 0.0F;
 
-  if (weight_type == core::GgmlType::kBF16) {
+  if (weight_type == core::GgmlType::kF16) {
+    // F16-087: exact __half widening in the BF16 branch's vector order.
+    const auto* row = static_cast<const __half*>(A) + (row_idx * hidden_size);
+    const std::size_t K_vec = hidden_size / 8;
+    const auto* row_vec = reinterpret_cast<const uint4*>(row);
+
+    for (std::size_t vi = lane_id; vi < K_vec; vi += 32) {
+      const uint4 v = row_vec[vi];
+      const auto* vals = reinterpret_cast<const __half*>(&v);
+      const std::size_t k = vi * 8;
+      const float4 x0 = *reinterpret_cast<const float4*>(&x[k + 0]);
+      const float4 x1 = *reinterpret_cast<const float4*>(&x[k + 4]);
+
+      dot += (__half2float(vals[0]) * x0.x) + (__half2float(vals[1]) * x0.y) +
+             (__half2float(vals[2]) * x0.z) + (__half2float(vals[3]) * x0.w) +
+             (__half2float(vals[4]) * x1.x) + (__half2float(vals[5]) * x1.y) +
+             (__half2float(vals[6]) * x1.z) + (__half2float(vals[7]) * x1.w);
+    }
+    for (std::size_t k = (K_vec * 8) + lane_id; k < hidden_size; k += 32) {
+      dot += __half2float(row[k]) * x[k];
+    }
+  } else if (weight_type == core::GgmlType::kBF16) {
     const auto* row =
         static_cast<const hip_bfloat16*>(A) + (row_idx * hidden_size);
     const std::size_t K_vec = hidden_size / 8;
@@ -117,6 +138,7 @@ __launch_bounds__(WavesPerBlock * 32, 4) __global__
   }
 
   if (weight_type == core::GgmlType::kBF16 ||
+      weight_type == core::GgmlType::kF16 ||
       weight_type == core::GgmlType::kF32 ||
       weight_type == core::GgmlType::kQ8_0) {
     for (int offset = 16; offset > 0; offset >>= 1) {
@@ -170,7 +192,29 @@ __global__ void FusedQKVProjectionsKernel(
 
   float dot = 0.0F;
 
-  if (weight_type == core::GgmlType::kBF16) {
+  if (weight_type == core::GgmlType::kF16) {
+    // F16-087: exact __half widening in the BF16 branch's vector order.
+    const auto* row = static_cast<const __half*>(A) + (row_idx * hidden_size);
+    const std::size_t K_vec = hidden_size / 8;
+    const auto* row_vec = reinterpret_cast<const uint4*>(row);
+
+    for (std::size_t vi = tid; vi < K_vec; vi += block_threads) {
+      const uint4 v = row_vec[vi];
+      const auto* vals = reinterpret_cast<const __half*>(&v);
+      const std::size_t k = vi * 8;
+      const float4 x0 = *reinterpret_cast<const float4*>(&x[k + 0]);
+      const float4 x1 = *reinterpret_cast<const float4*>(&x[k + 4]);
+
+      dot += (__half2float(vals[0]) * x0.x) + (__half2float(vals[1]) * x0.y) +
+             (__half2float(vals[2]) * x0.z) + (__half2float(vals[3]) * x0.w) +
+             (__half2float(vals[4]) * x1.x) + (__half2float(vals[5]) * x1.y) +
+             (__half2float(vals[6]) * x1.z) + (__half2float(vals[7]) * x1.w);
+    }
+    for (std::size_t k = (K_vec * 8) + tid; k < hidden_size;
+         k += block_threads) {
+      dot += __half2float(row[k]) * x[k];
+    }
+  } else if (weight_type == core::GgmlType::kBF16) {
     const auto* row =
         static_cast<const hip_bfloat16*>(A) + (row_idx * hidden_size);
     const std::size_t K_vec = hidden_size / 8;

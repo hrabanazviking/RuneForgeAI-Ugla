@@ -66,7 +66,11 @@ enum class TensorRole : std::uint8_t {
       // wrong block layout.
       // opt-q4kxl: token_embd.weight is Q4_K in the UD-Q4_K_XL shard; the
       // lookup kernels decode any DecodeQuantSub16-backed format directly.
+      // F16-087: F16 joins on the same terms -- the lookup kernels carry an
+      // exact __half branch beside the BF16 one (embed.hip /
+      // prefill_embed.hip), so an F16 embedding table decodes exactly.
       return type == core::GgmlType::kF32 || type == core::GgmlType::kBF16 ||
+             type == core::GgmlType::kF16 ||
              type == core::GgmlType::kQ8_0 || type == core::GgmlType::kQ4_K ||
              type == core::GgmlType::kQ3_K || type == core::GgmlType::kQ5_K ||
              type == core::GgmlType::kQ6_K || type == core::GgmlType::kIQ4_NL ||
@@ -85,7 +89,11 @@ enum class TensorRole : std::uint8_t {
       // ffn_down tensors of the IQ2_XS file); each has a DecodeQuantSub16
       // decoder proven against the CPU DequantizeRow oracle, so all are
       // accepted here too.
+      // F16-087: F16 projections are admitted with their HIP roads: prefill
+      // takes the F16 hipBLAS GEMM (kHipPrefillF16Fp32) and decode the
+      // FastGEMVBlockKernel __half branch (kHipF16Baseline*).
       return type == core::GgmlType::kF32 || type == core::GgmlType::kBF16 ||
+             type == core::GgmlType::kF16 ||
              type == core::GgmlType::kQ8_K || type == core::GgmlType::kQ8_0 ||
              type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K ||
              type == core::GgmlType::kQ4_K || type == core::GgmlType::kQ3_K ||

@@ -30,7 +30,10 @@ __global__ void BatchedEmbeddingLookupKernel(
   float* out_row = out_hidden + (b * hidden_size);
   const std::size_t row_off = static_cast<std::size_t>(tok) * hidden_size;
 
-  if (type == core::GgmlType::kBF16) {
+  if (type == core::GgmlType::kF16) {
+    const auto* table_f16 = static_cast<const __half*>(table);
+    out_row[tid] = __half2float(table_f16[row_off + tid]);
+  } else if (type == core::GgmlType::kBF16) {
     const auto* table_bf16 = static_cast<const hip_bfloat16*>(table);
     out_row[tid] = static_cast<float>(table_bf16[row_off + tid]);
   } else if (type == core::GgmlType::kF32) {

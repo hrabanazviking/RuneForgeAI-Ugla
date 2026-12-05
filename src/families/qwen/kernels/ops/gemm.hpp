@@ -317,6 +317,15 @@ void LaunchHipblasGEMM(hipblasHandle_t handle, const void* A, bool is_bf16,
 
 /// Direct BF16 GEMM without input conversion: Y[B, M] = X_bf16[B, K] *
 /// A_bf16[M, K]^T
+/// Direct F16 GEMM without weight conversion: Y[B, M] = X_f16[B, K] *
+/// A_f16[M, K]^T with FP32 compute and FP32 output (F16-087). The FP32
+/// activation is rounded to F16 into d_x_f16_buf, mirroring the BF16
+/// hipBLAS route's activation conversion; weights are read natively.
+void LaunchHipblasGEMMF16(hipblasHandle_t handle, const void* A_f16,
+                          const float* X, float* Y, std::size_t batch_size,
+                          std::size_t M, std::size_t K, void* d_x_f16_buf,
+                          hipStream_t stream = nullptr);
+
 void LaunchHipblasGEMMBF16(hipblasHandle_t handle, const void* A_bf16,
                            const void* d_x_bf16, float* Y,
                            std::size_t batch_size, std::size_t M, std::size_t K,

@@ -77,8 +77,10 @@ void TestFormatCapabilities() {
   Check(DescribeQwenGemmFormat(GgmlType::kQ6_K).block_elements == 256,
         "K-quant block geometry");
   Check(DescribeQwenGemmFormat(GgmlType::kF16).cpu_direct, "CPU F16 support");
-  Check(!DescribeQwenGemmFormat(GgmlType::kF16).hip_decode_direct,
-        "HIP F16 rejection");
+  Check(DescribeQwenGemmFormat(GgmlType::kF16).hip_decode_direct,
+        "HIP F16 decode support");
+  Check(DescribeQwenGemmFormat(GgmlType::kF16).hip_prefill_direct,
+        "HIP F16 prefill support");
   Check(DescribeQwenGemmFormat(GgmlType::kQ5_K).hip_prefill_direct,
         "HIP prefill K-quant support");
   // opt-q4kxl: every format the UD-Q4_K_XL shard uses is decoded in-kernel, so
@@ -243,6 +245,9 @@ void TestPrefillRoutes() {
   Check(Route(GgmlType::kF32, 1024, 1024, QwenGemmMode::kHipPrefill) ==
             QwenGemmRoute::kHipPrefillF32Blas,
         "prefill F32 BLAS route");
+  Check(Route(GgmlType::kF16, 1024, 1024, QwenGemmMode::kHipPrefill) ==
+            QwenGemmRoute::kHipPrefillF16Fp32,
+        "prefill F16 BLAS route");
   Check(Route(GgmlType::kQ5_K, 1024, 256, QwenGemmMode::kHipPrefill) ==
             QwenGemmRoute::kHipPrefillQuantDirect,
         "prefill quant direct route");
@@ -388,9 +393,15 @@ void TestRejections() {
               QwenGemmRejection::kMisalignedQuantK,
           "t1-iq K=128 rejection");
   }
+  Check(Route(GgmlType::kF16, 1, 256, QwenGemmMode::kHipDecode) ==
+            QwenGemmRoute::kHipF16Baseline256,
+        "F16 decode baseline 256 route");
+  Check(Route(GgmlType::kF16, 1, 16384, QwenGemmMode::kHipDecode) ==
+            QwenGemmRoute::kHipF16Baseline512,
+        "F16 decode baseline 512 route");
   Check(Route(GgmlType::kF16, 1, 256, QwenGemmMode::kHipMtp) ==
-            QwenGemmRoute::kRejected,
-        "unsupported MTP F16 rejection");
+            QwenGemmRoute::kHipF16Baseline256,
+        "F16 MTP shares the decode GEMV route");
 }
 
 }  // namespace

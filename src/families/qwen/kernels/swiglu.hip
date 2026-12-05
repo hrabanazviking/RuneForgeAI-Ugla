@@ -255,7 +255,26 @@ __global__ void FastFusedSwiGLUGEMVBlockKernel(const void* __restrict__ gate_w,
     // (HEAD) semantics. For Q8 the full row dot is computed in thread 0 only;
     // every other lane contributes 0 so the block reduction below collapses to
     // exactly the row dot (not multiplied by block/thread count).
-    if (gate_type == core::GgmlType::kBF16) {
+    if (gate_type == core::GgmlType::kF16) {
+      const auto* g_row = static_cast<const __half*>(gate_w) + (m * K);
+      const std::size_t K_vec = K / 8;
+      const auto* g_vec = reinterpret_cast<const uint4*>(g_row);
+      for (std::size_t vi = tid; vi < K_vec; vi += block_threads) {
+        const uint4 gv = g_vec[vi];
+        const auto* g_vals = reinterpret_cast<const __half*>(&gv);
+        const std::size_t k = vi * 8;
+        const float4 x0 = *reinterpret_cast<const float4*>(&x[k + 0]);
+        const float4 x1 = *reinterpret_cast<const float4*>(&x[k + 4]);
+        dot_gate += (__half2float(g_vals[0]) * x0.x) +
+                    (__half2float(g_vals[1]) * x0.y) +
+                    (__half2float(g_vals[2]) * x0.z) +
+                    (__half2float(g_vals[3]) * x0.w) +
+                    (__half2float(g_vals[4]) * x1.x) +
+                    (__half2float(g_vals[5]) * x1.y) +
+                    (__half2float(g_vals[6]) * x1.z) +
+                    (__half2float(g_vals[7]) * x1.w);
+      }
+    } else if (gate_type == core::GgmlType::kBF16) {
       const auto* g_row = static_cast<const hip_bfloat16*>(gate_w) + (m * K);
       const std::size_t K_vec = K / 8;
       const auto* g_vec = reinterpret_cast<const uint4*>(g_row);
@@ -283,7 +302,26 @@ __global__ void FastFusedSwiGLUGEMVBlockKernel(const void* __restrict__ gate_w,
     }
     // else (kF32 / legacy fp32) keeps dot_gate == 0.0, matching HEAD semantics.
 
-    if (up_type == core::GgmlType::kBF16) {
+    if (up_type == core::GgmlType::kF16) {
+      const auto* u_row = static_cast<const __half*>(up_w) + (m * K);
+      const std::size_t K_vec = K / 8;
+      const auto* u_vec = reinterpret_cast<const uint4*>(u_row);
+      for (std::size_t vi = tid; vi < K_vec; vi += block_threads) {
+        const uint4 uv = u_vec[vi];
+        const auto* u_vals = reinterpret_cast<const __half*>(&uv);
+        const std::size_t k = vi * 8;
+        const float4 x0 = *reinterpret_cast<const float4*>(&x[k + 0]);
+        const float4 x1 = *reinterpret_cast<const float4*>(&x[k + 4]);
+        dot_up += (__half2float(u_vals[0]) * x0.x) +
+                  (__half2float(u_vals[1]) * x0.y) +
+                  (__half2float(u_vals[2]) * x0.z) +
+                  (__half2float(u_vals[3]) * x0.w) +
+                  (__half2float(u_vals[4]) * x1.x) +
+                  (__half2float(u_vals[5]) * x1.y) +
+                  (__half2float(u_vals[6]) * x1.z) +
+                  (__half2float(u_vals[7]) * x1.w);
+      }
+    } else if (up_type == core::GgmlType::kBF16) {
       const auto* u_row = static_cast<const hip_bfloat16*>(up_w) + (m * K);
       const std::size_t K_vec = K / 8;
       const auto* u_vec = reinterpret_cast<const uint4*>(u_row);
@@ -514,7 +552,11 @@ void LaunchFusedSwiGLUGEMV(const void* gate_w, core::GgmlType gate_type,
     return;
   }
 
-  if (gate_type != core::GgmlType::kF32 && up_type != core::GgmlType::kF32) {
+  // F16-087: an F16 projection is dense, not quantized -- pairs touching
+  // F16 fall through to FastFusedSwiGLUGEMVBlockKernel's __half branches
+  // instead of the quant wave32 road below.
+  if (gate_type != core::GgmlType::kF32 && up_type != core::GgmlType::kF32 &&
+      gate_type != core::GgmlType::kF16 && up_type != core::GgmlType::kF16) {
     constexpr std::uint32_t kWavesPerBlock = 4;
     constexpr std::uint32_t kBlockThreads = kWavesPerBlock * 32;
 

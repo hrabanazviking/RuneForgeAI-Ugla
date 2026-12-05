@@ -12,7 +12,7 @@ namespace {
 void CheckProfile() {
   // The host rejects a runner at load when any field is zero (S1).
   const auto wide = g4::GemmaSchedulingProfile(131072);
-  Require(wide.pass_tokens == 512, "pass tokens beside decoders");
+  Require(wide.pass_tokens == 256, "pass tokens beside decoders");
   Require(wide.max_layer_groups == 1, "pass runs unsplit: no prefill yield");
   Require(wide.max_yield_decode_width == 8, "decode width = session width");
   // A context shorter than one pass still yields a loadable profile.

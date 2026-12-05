@@ -228,6 +228,9 @@ _gemma4_test(kv_cache_format "cpu"
   SOURCES tests/kv_cache_format_test.cpp LINK_LIBRARIES gufo_gemma4)
 _gemma4_test(scheduling_profile "cpu;scheduling"
   SOURCES tests/scheduling_profile_test.cpp LINK_LIBRARIES gufo_gemma4)
+_gemma4_test(chunked_prefill_scheduling "cpu;scheduling"
+  SOURCES tests/chunked_prefill_scheduling_test.cpp
+  LINK_LIBRARIES gufo_gemma4)
 _gemma4_test(cycle_trace "cpu;speculative"
   SOURCES tests/cycle_trace_test.cpp LINK_LIBRARIES gufo_gemma4)
 _gemma4_test(draft_policy "cpu;speculative"
@@ -357,6 +360,9 @@ _gemma4_tool(gemma4_gpu_probe
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 _gemma4_tool(gemma4_batch_decode_bench
   SOURCES tools/batch_decode_bench.cpp
+  LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
+_gemma4_tool(gemma4_chunked_prefill_sweep_bench
+  SOURCES tools/chunked_prefill_sweep_bench.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 
 install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"

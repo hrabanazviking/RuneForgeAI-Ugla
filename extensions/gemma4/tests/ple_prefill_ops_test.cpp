@@ -204,6 +204,129 @@ int main() {
     }
     std::cout << "gather_2048 bit-identical\n";
   }
+
+  // F16-096: the fused-gather batched path must be BYTE-IDENTICAL to
+  // gather + batched for every admitted table format, and must decline
+  // narrow rows (the executor keeps the sequential road there).
+  {
+    const std::uint32_t total = static_cast<std::uint32_t>(f.dims.Total());
+    constexpr std::uint32_t kVocab = 64;
+    std::vector<std::int32_t> tokens(kRows);
+    std::uint32_t state = 0xF16096U;
+    for (std::int32_t& t : tokens) {
+      state = state * 1664525U + 1013904223U;
+      t = static_cast<std::int32_t>((state >> 8) % kVocab);
+    }
+    auto* dtokens = Device(tokens.data(), tokens.size());
+    float* dfused = nullptr;
+    HIP_CHECK(hipMalloc(&dfused, std::size_t{kRows} * total * sizeof(float)));
+    auto check_format = [&](const void* table, gufo::core::GgmlType type,
+                            const char* name) {
+      Req(rocm::PleGatherPerLayerEmbeddings(table, type, dtokens, kRows,
+                                            total, d.dr, nullptr));
+      RunBatched(f, d, kRows);
+      Req(rocm::PleProjectPerLayerInputsFused(
+          f.dims, d.dx, d.dw, d.dn, table, type, dtokens, f.eps, kRows,
+          d.dscratch, dfused, d.dhalf, nullptr));
+      HIP_CHECK(hipStreamSynchronize(nullptr));
+      const std::vector<float> bat = Host(d.dbat, std::size_t{kRows} * total);
+      const std::vector<float> fus = Host(dfused, std::size_t{kRows} * total);
+      Req(std::memcmp(bat.data(), fus.data(),
+                      bat.size() * sizeof(float)) == 0);
+      std::cout << "fused_" << name
+                << "_2048 bit-identical to gather+batched\n";
+    };
+    std::vector<_Float16> table16(std::size_t{kVocab} * total);
+    for (_Float16& v : table16) {
+      v = static_cast<_Float16>(ple_proj_test::LcgValue(state, -1.0F, 1.0F));
+    }
+    auto* dt16 = Device(table16.data(), table16.size());
+    check_format(dt16, gufo::core::GgmlType::kF16, "f16");
+    std::vector<std::uint8_t> table8(std::size_t{kVocab} * (total / 32) * 34);
+    for (std::uint8_t& b : table8) {
+      state = state * 1664525U + 1013904223U;
+      b = static_cast<std::uint8_t>((state >> 8) & 0xFF);
+    }
+    for (std::size_t blk = 0; blk < table8.size() / 34; ++blk) {
+      table8[blk * 34] = 0x00;
+      table8[blk * 34 + 1] = 0x38;  // d = 0.5 in binary16
+    }
+    auto* dt8 = Device(table8.data(), table8.size());
+    check_format(dt8, gufo::core::GgmlType::kQ8_0, "q8_0");
+    std::vector<std::uint8_t> table6(std::size_t{kVocab} * (total / 256) * 210);
+    for (std::uint8_t& b : table6) {
+      state = state * 1664525U + 1013904223U;
+      b = static_cast<std::uint8_t>((state >> 8) & 0xFF);
+    }
+    for (std::size_t blk = 0; blk < table6.size() / 210; ++blk) {
+      table6[blk * 210 + 208] = 0x00;
+      table6[blk * 210 + 209] = 0x38;  // d = 0.5 in binary16
+    }
+    auto* dt6 = Device(table6.data(), table6.size());
+    check_format(dt6, gufo::core::GgmlType::kQ6_K, "q6_k");
+    Req(!rocm::PleProjectPerLayerInputsFused(
+        f.dims, d.dx, d.dw, d.dn, dt16, gufo::core::GgmlType::kF16, dtokens,
+        f.eps, 16, d.dscratch, dfused, d.dhalf, nullptr));
+    std::cout << "fused_16 declined (sequential road kept)\n";
+  }
+  // F16-096 profile at the real E4B geometry (hidden 2560, ple_dim 256,
+  // 42 layers, ple_total 10752) at the 2048-row serve chunk: the PLE
+  // step-0+1 cost the gate divides by the pp2048 prefill time.
+  {
+    g4::PleProjDims rd;
+    rd.hidden = 2560;
+    rd.ple_dim = 256;
+    rd.layers = 42;
+    const Fixture rf = MakeFixture(rd, kRows, 0xF16096U);
+    const Dev rdev(rf);
+    const std::uint32_t rtotal = static_cast<std::uint32_t>(rd.Total());
+    constexpr std::uint32_t kVocab = 64;
+    std::vector<_Float16> table16(std::size_t{kVocab} * rtotal);
+    std::uint32_t state = 0xF16096U;
+    for (_Float16& v : table16) {
+      v = static_cast<_Float16>(ple_proj_test::LcgValue(state, -1.0F, 1.0F));
+    }
+    std::vector<std::int32_t> tokens(kRows);
+    for (std::int32_t& t : tokens) {
+      state = state * 1664525U + 1013904223U;
+      t = static_cast<std::int32_t>((state >> 8) % kVocab);
+    }
+    auto* dtable = Device(table16.data(), table16.size());
+    auto* dtokens = Device(tokens.data(), tokens.size());
+    float* dfused = nullptr;
+    HIP_CHECK(hipMalloc(&dfused, std::size_t{kRows} * rtotal * sizeof(float)));
+    auto gather = [&] {
+      Req(rocm::PleGatherPerLayerEmbeddings(
+          dtable, gufo::core::GgmlType::kF16, dtokens, kRows, rtotal,
+          rdev.dr, nullptr));
+    };
+    auto batched = [&] {
+      Req(rocm::PleProjectPerLayerInputsBatched(
+          rd, rdev.dx, rdev.dw, rdev.dn, rdev.dr, rf.eps, kRows,
+          rdev.dscratch, rdev.dbat, rdev.dhalf, nullptr));
+    };
+    auto fused = [&] {
+      Req(rocm::PleProjectPerLayerInputsFused(
+          rd, rdev.dx, rdev.dw, rdev.dn, dtable, gufo::core::GgmlType::kF16,
+          dtokens, rf.eps, kRows, rdev.dscratch, dfused, rdev.dhalf,
+          nullptr));
+    };
+    gather();
+    batched();
+    fused();
+    HIP_CHECK(hipStreamSynchronize(nullptr));
+    const std::vector<float> bat = Host(rdev.dbat, std::size_t{kRows} * rtotal);
+    const std::vector<float> fus = Host(dfused, std::size_t{kRows} * rtotal);
+    Req(std::memcmp(bat.data(), fus.data(), bat.size() * sizeof(float)) == 0);
+    std::cout << "fused_real2048 bit-identical to gather+batched\n";
+    const double g_ms = TimeMs(gather, 20);
+    const double b_ms = TimeMs(batched, 20);
+    const double gb_ms = TimeMs([&] { gather(); batched(); }, 20);
+    const double fu_ms = TimeMs(fused, 20);
+    std::cout << "real2048 gather_ms=" << g_ms << " batched_ms=" << b_ms
+              << " gather+batched_ms=" << gb_ms << " fused_ms=" << fu_ms
+              << "\n";
+  }
   std::cout << "PLE_PREFILL_OPS_PASS\n";
   return 0;
 }

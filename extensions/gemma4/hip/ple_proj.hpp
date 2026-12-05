@@ -5,6 +5,8 @@
 
 #include <cstdint>
 
+#include <gufo/ext/gguf_reader.hpp>
+
 #include "../ple_proj.hpp"
 
 namespace gufo::models::gemma4::rocm {
@@ -47,6 +49,30 @@ namespace gufo::models::gemma4::rocm {
 [[nodiscard]] bool PleProjectPerLayerInputsBatched(
     const PleProjDims& dims, const float* x0, const void* model_proj,
     const float* norm_weight, const float* ple_raw, float eps,
+    std::uint32_t rows, float* proj_scratch, float* ple_in,
+    void* half_scratch, hipStream_t stream);
+
+
+/// Fused-gather batched form (F16-096): the F16-024 batched path with
+/// the PLE embedding gather fused into the norm + combine stage. The
+/// standalone gather materializes ple_raw ([rows][ple_total] FP32 --
+/// 88 MiB of write + read traffic at the 2048-row serve chunk on the
+/// E4B geometry) only for the combine kernel to read it back once;
+/// here each combine thread dequantizes its own table element in
+/// place, with the gather kernels' exact per-element arithmetic
+/// (hip/ple_gather.hip.cpp), so ple_in is BYTE-IDENTICAL to the
+/// gather + batched path for every admitted table format (F16, Q8_0,
+/// Q6_K). The projection itself is the identical NarrowActivations +
+/// UnquantizedF16Gemm sequence as PleProjectPerLayerInputsBatched.
+/// Wide forwards only: rows at or below kMaxHalfGemvRows return
+/// false (the executor keeps the sequential road there, untouched).
+/// Any unsupported table format or shape returns false BEFORE any
+/// launch, so the executor falls back to gather + batched, never a
+/// silent skip.
+[[nodiscard]] bool PleProjectPerLayerInputsFused(
+    const PleProjDims& dims, const float* x0, const void* model_proj,
+    const float* norm_weight, const void* table,
+    core::GgmlType table_type, const std::int32_t* tokens, float eps,
     std::uint32_t rows, float* proj_scratch, float* ple_in,
     void* half_scratch, hipStream_t stream);
 

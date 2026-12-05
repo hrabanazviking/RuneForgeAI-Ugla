@@ -24,6 +24,7 @@ struct PleTelemetry {
   std::uint64_t gathers{0};              ///< one per token row
   std::uint64_t projections_batched{0};  ///< forwards on the batched road
   std::uint64_t projections_chunked{0};  ///< forwards on the chunked road
+  std::uint64_t projections_fused{0};    ///< wide forwards on the F16-096 fused-gather road (also counted in projections_batched)
   std::uint64_t projections_cpu{0};      ///< reference-path projections
   std::vector<std::uint64_t> injections_per_layer;
 

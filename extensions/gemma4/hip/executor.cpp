@@ -1095,6 +1095,32 @@ void Executor::ForwardEager(std::span<const Segment> segments,
     ple_telemetry_.Init(c.num_layers);
     ple_telemetry_.forwards += 1;
     ple_telemetry_.token_rows += n;
+    PleProjDims ple_dims;
+    ple_dims.hidden = c.hidden_size;
+    ple_dims.ple_dim = c.per_layer_input_dim;
+    ple_dims.layers = c.num_layers;
+    const std::size_t ple_total = c.PerLayerInputTotal();
+    // F16-096: wide forwards (prefill chunks) try the fused-gather
+    // batched projection first -- the gather runs inside the norm +
+    // combine kernel, so the ple_raw round trip never happens. Its
+    // ple_in is byte-identical to the gather + batched path below;
+    // a decline (unsupported format/shape) falls through to that path
+    // unchanged, never a skip. The gather counter is credited on the
+    // fused road too: one gather per token row still happens, fused.
+    bool ple_projected = false;
+    if (n > rocm::kMaxHalfGemvRows &&
+        rocm::PleProjectPerLayerInputsFused(
+            ple_dims, x_, model_.per_layer_model_proj().data,
+            model_.per_layer_proj_norm().f32(),
+            model_.per_layer_token_embd().data,
+            model_.per_layer_token_embd().type, tokens_, eps, n,
+            ple_scratch_, ple_in_, ple_half_, stream_)) {
+      ple_telemetry_.gathers += n;
+      ple_telemetry_.projections_batched += 1;
+      ple_telemetry_.projections_fused += 1;
+      ple_projected = true;
+    }
+    if (!ple_projected) {
     ple_telemetry_.gathers += n;
     if (!rocm::PleGatherPerLayerEmbeddings(
             model_.per_layer_token_embd().data,
@@ -1103,11 +1129,6 @@ void Executor::ForwardEager(std::span<const Segment> segments,
       throw std::runtime_error(
           "gemma4 PLE gather: unsupported per-layer table format");
     }
-    PleProjDims ple_dims;
-    ple_dims.hidden = c.hidden_size;
-    ple_dims.ple_dim = c.per_layer_input_dim;
-    ple_dims.layers = c.num_layers;
-    const std::size_t ple_total = c.PerLayerInputTotal();
     // F16-024: one batched pass over the whole chunk (the projection
     // weight streams once); rows <= kMaxHalfGemvRows delegate inside
     // to the sequential op unchanged. A declined GEMM shape falls back
@@ -1132,6 +1153,7 @@ void Executor::ForwardEager(std::span<const Segment> segments,
       }
       }
     }
+    }  // end if (!ple_projected)
   }
   // Image rows take their embeddings unscaled; each image's rows see all of
   // its keys in sliding layers.

@@ -17,7 +17,7 @@ namespace gufo::hip {
 //   9 stack+g5+iglp+DB (128) 10 same, no DB (128)
 inline constexpr int kDenseWmmaVariantCount = 11;
 // Adopted production variant; updated per measured step in F16-088.
-inline constexpr int kDenseWmmaProductionVariant = 2;
+inline constexpr int kDenseWmmaProductionVariant = 7;
 
 void LaunchBatchedDenseGEMMF16Variant(int variant, const void* weights_f16,
                                       const void* input_f16, float* output,

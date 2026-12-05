@@ -466,15 +466,22 @@ bool LlamaGpuForward::Prefill(std::span<const std::uint32_t> tokens,
                                          cfg.num_key_value_heads,
                                          cfg.head_dim, pos0, tcount,
                                          im.max_context, nullptr);
-      // F16-091: head_dim {64, 96} takes the batched prefill road
-      // (one launch for the whole chunk; every K/V row of the chunk
-      // is already stored above). Any decline keeps the per-token
-      // loop below, unchanged.
+      // F16-092: head_dim 128 GQA shapes take the group-batched road
+      // first (each KV tile loaded once per group; every K/V row of
+      // the chunk is already stored above). A decline falls through
+      // to F16-091's batched road (head_dim {64, 96}), then to the
+      // per-token loop below, unchanged.
       bool attn_ok =
-          ok && llama_hip::LaunchLlamaPrefillAttention(
+          ok && llama_hip::LaunchLlamaPrefillGqaAttention(
                     im.qb, kc, vc, cfg.num_attention_heads,
                     cfg.num_key_value_heads, cfg.head_dim, pos0, tcount,
                     im.max_context, im.ab, nullptr);
+      if (ok && !attn_ok) {
+        attn_ok = llama_hip::LaunchLlamaPrefillAttention(
+            im.qb, kc, vc, cfg.num_attention_heads,
+            cfg.num_key_value_heads, cfg.head_dim, pos0, tcount,
+            im.max_context, im.ab, nullptr);
+      }
       if (ok && !attn_ok) {
         attn_ok = true;
         for (std::uint32_t t = 0; t < tcount; ++t) {

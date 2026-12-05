@@ -124,6 +124,24 @@ bool LaunchLlamaPrefillAttention(const float* q, const float* k_cache,
                                  std::uint32_t max_context, float* out,
                                  hipStream_t stream);
 
+/// F16-092: GQA-aware group-batched prefill attention for head_dim
+/// 128: one block per (token, kv_head) walks the position tiles once
+/// for the whole GQA group (group in {2, 4, 6, 8}), loading each KV
+/// tile once per group instead of once per query head. Outputs round
+/// within the A-111 band of the per-token LaunchLlamaAttention oracle
+/// (1024-position online-softmax tiles). Returns false (declines)
+/// for any other head_dim or group, an empty batch, or the F16-074
+/// DPP experiment -- the caller then keeps the F16-091 batched road
+/// or the per-token loop.
+bool LaunchLlamaPrefillGqaAttention(const float* q, const float* k_cache,
+                                    const float* v_cache,
+                                    std::uint32_t num_heads,
+                                    std::uint32_t num_kv_heads,
+                                    std::uint32_t head_dim, std::uint32_t pos0,
+                                    std::uint32_t token_count,
+                                    std::uint32_t max_context, float* out,
+                                    hipStream_t stream);
+
 /// Batched RMS norm: `rows` independent rows of `n` elements each.
 bool LaunchLlamaRmsNormRows(const float* x, const float* w, float eps,
                             std::size_t n, std::size_t rows, float* out,

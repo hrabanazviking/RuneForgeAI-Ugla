@@ -574,6 +574,122 @@ __global__ void PrefillAttentionKernel(const float* __restrict__ q,
   if (tid < kHeadDim) oh[tid] = acc0 * inv;
 }
 
+// F16-092: GQA-aware group-batched prefill tiling for head_dim 128.
+// One block per (token, kv_head): the block stages the group's Q rows
+// in shared memory once, then walks the position tiles a single time
+// for all kGroup query heads of the group -- each K tile element and
+// each V tile element is loaded from the cache exactly once per block
+// and used for every head in the group, so the schedule's KV traffic
+// per prefill token falls by the group factor versus the per-head
+// schedules (both F16-091's batched kernel and the per-token loop
+// re-load the same KV tile once per query head). The online softmax
+// keeps the serial kernel's per-tile structure (thread-0 pass, same
+// expf) at a 1024-position tile, so outputs round within the A-111
+// band of the serial oracle rather than bit-identically -- the
+// fidelity rule the roadmap files for this slice.
+template <std::uint32_t kGroup>
+__global__ void PrefillGqaAttentionKernel(const float* __restrict__ q,
+                                          const float* __restrict__ k_cache,
+                                          const float* __restrict__ v_cache,
+                                          std::uint32_t num_heads,
+                                          std::uint32_t pos0,
+                                          std::uint32_t max_context,
+                                          float* __restrict__ out) {
+  constexpr std::uint32_t kDim = 128;
+  constexpr std::uint32_t kTile = 1024;
+  __shared__ float q_stage[kGroup * kDim];
+  __shared__ float scores[kGroup][kTile];
+  __shared__ float tile_meta[kGroup][3];  // [0] alpha, [1] sum, [2] new max
+  const std::uint32_t t = blockIdx.y;
+  const std::uint32_t pos = pos0 + t;
+  const std::uint32_t kvh = blockIdx.x;
+  const std::uint32_t h0 = kvh * kGroup;
+  const std::size_t cache_stride =
+      static_cast<std::size_t>(max_context) * kDim;
+  const float* kb = k_cache + static_cast<std::size_t>(kvh) * cache_stride;
+  const float* vb = v_cache + static_cast<std::size_t>(kvh) * cache_stride;
+  const std::uint32_t tid = threadIdx.x;
+  const float scale = rsqrtf(static_cast<float>(kDim));
+  for (std::uint32_t i = tid; i < kGroup * kDim; i += kDim) {
+    q_stage[i] =
+        q[(static_cast<std::size_t>(t) * num_heads + h0) * kDim + i];
+  }
+  __syncthreads();
+  float acc[kGroup];
+  float run_max[kGroup];
+  float run_sum[kGroup];
+#pragma unroll
+  for (std::uint32_t g = 0; g < kGroup; ++g) {
+    acc[g] = 0.0F;
+    run_max[g] = -INFINITY;
+    run_sum[g] = 0.0F;
+  }
+  for (std::uint32_t t0 = 0; t0 <= pos; t0 += kTile) {
+    const std::uint32_t tile_n =
+        (kTile < pos + 1 - t0) ? kTile : pos + 1 - t0;
+    // Scores: each K element of the tile is read once per block and
+    // dotted against every head of the group from the staged Q rows.
+    for (std::uint32_t i = tid; i < tile_n; i += kDim) {
+      const float* kt = kb + static_cast<std::size_t>(t0 + i) * kDim;
+#pragma unroll
+      for (std::uint32_t g = 0; g < kGroup; ++g) {
+        const float* qg = q_stage + g * kDim;
+        float dot = 0.0F;
+        for (std::uint32_t d = 0; d < kDim; ++d) dot += qg[d] * kt[d];
+        scores[g][i] = dot * scale;
+      }
+    }
+    __syncthreads();
+    // Serial thread-0 softmax pass, one head after another (the
+    // serial kernel's own pass shape); every thread then folds the
+    // published alpha/sum/max into its replicated per-head state.
+    if (tid == 0) {
+#pragma unroll
+      for (std::uint32_t g = 0; g < kGroup; ++g) {
+        float mx = -INFINITY;
+        for (std::uint32_t i = 0; i < tile_n; ++i) {
+          mx = fmaxf(mx, scores[g][i]);
+        }
+        const float new_max = fmaxf(run_max[g], mx);
+        const float alpha = expf(run_max[g] - new_max);
+        float ts = 0.0F;
+        for (std::uint32_t i = 0; i < tile_n; ++i) {
+          const float b = expf(scores[g][i] - new_max);
+          scores[g][i] = b;
+          ts += b;
+        }
+        tile_meta[g][0] = alpha;
+        tile_meta[g][1] = ts;
+        tile_meta[g][2] = new_max;
+      }
+    }
+    __syncthreads();
+#pragma unroll
+    for (std::uint32_t g = 0; g < kGroup; ++g) {
+      const float alpha = tile_meta[g][0];
+      run_sum[g] = run_sum[g] * alpha + tile_meta[g][1];
+      run_max[g] = tile_meta[g][2];
+      acc[g] *= alpha;
+    }
+    // P.V: each V element of the tile is read once per block (by the
+    // thread owning its dimension) and accumulated into every head.
+    for (std::uint32_t i = 0; i < tile_n; ++i) {
+      const float vv = vb[static_cast<std::size_t>(t0 + i) * kDim + tid];
+#pragma unroll
+      for (std::uint32_t g = 0; g < kGroup; ++g) {
+        acc[g] += scores[g][i] * vv;
+      }
+    }
+    __syncthreads();
+  }
+#pragma unroll
+  for (std::uint32_t g = 0; g < kGroup; ++g) {
+    float* oh =
+        out + (static_cast<std::size_t>(t) * num_heads + h0 + g) * kDim;
+    oh[tid] = acc[g] / run_sum[g];
+  }
+}
+
 __global__ void SiluMulKernel(const float* __restrict__ gate,
                               const float* __restrict__ up, std::size_t n,
                               float* __restrict__ out) {
@@ -829,6 +945,55 @@ bool LaunchLlamaPrefillAttention(const float* q, const float* k_cache,
   } else {
     PrefillAttentionKernel<96><<<grid, 96, 0, stream>>>(
         q, k_cache, v_cache, num_heads, group, pos0, max_context, out);
+  }
+  return Ok(hipGetLastError());
+}
+
+bool LaunchLlamaPrefillGqaAttention(const float* q, const float* k_cache,
+                                    const float* v_cache,
+                                    std::uint32_t num_heads,
+                                    std::uint32_t num_kv_heads,
+                                    std::uint32_t head_dim, std::uint32_t pos0,
+                                    std::uint32_t token_count,
+                                    std::uint32_t max_context, float* out,
+                                    hipStream_t stream) {
+  // F16-092: the group-batched prefill road owns head_dim 128 with
+  // GQA group in {2, 4, 6, 8} only; every other shape declines
+  // (returns false) and the caller keeps the F16-091 batched road or
+  // the per-token loop. The F16-074 DPP tile-softmax experiment also
+  // declines: it has no group-batched instantiation.
+  if (token_count == 0) return false;
+  if (head_dim != 128) return false;
+  if (num_kv_heads == 0 || num_heads % num_kv_heads != 0) return false;
+  const std::uint32_t group = num_heads / num_kv_heads;
+  if (group != 2 && group != 4 && group != 6 && group != 8) return false;
+  static const bool kDpp = [] {
+    const char* e = std::getenv("GUFO_F16_074_DPP_EXP");
+    return e != nullptr && e[0] == '1';
+  }();
+  if (kDpp) return false;
+  gufo::hip::detail::RecordAttentionPath(
+      {"llama", "llama_prefill_gqa_grouped", false, num_heads, num_kv_heads,
+       head_dim, static_cast<std::uint64_t>(pos0) + token_count,
+       token_count});
+  const dim3 grid(num_kv_heads, token_count);
+  switch (group) {
+    case 2:
+      PrefillGqaAttentionKernel<2><<<grid, 128, 0, stream>>>(
+          q, k_cache, v_cache, num_heads, pos0, max_context, out);
+      break;
+    case 4:
+      PrefillGqaAttentionKernel<4><<<grid, 128, 0, stream>>>(
+          q, k_cache, v_cache, num_heads, pos0, max_context, out);
+      break;
+    case 6:
+      PrefillGqaAttentionKernel<6><<<grid, 128, 0, stream>>>(
+          q, k_cache, v_cache, num_heads, pos0, max_context, out);
+      break;
+    default:
+      PrefillGqaAttentionKernel<8><<<grid, 128, 0, stream>>>(
+          q, k_cache, v_cache, num_heads, pos0, max_context, out);
+      break;
   }
   return Ok(hipGetLastError());
 }

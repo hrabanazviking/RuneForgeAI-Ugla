@@ -30,8 +30,11 @@ enum class QwenGemmRoute : std::uint8_t {
   kHipBf16Baseline256,
   kHipBf16Baseline512,
   kHipBf16Wave32Single,
+  kHipF16Baseline256,
+  kHipF16Baseline512,
   kHipPrefillF32Blas,
   kHipPrefillBf16Fp32,
+  kHipPrefillF16Fp32,
   kHipPrefillQuantDirect,
 };
 
@@ -67,7 +70,13 @@ struct QwenGemmFormatCapabilities {
               .hip_decode_direct = true,
               .hip_prefill_direct = true};
     case core::GgmlType::kF16:
-      return {.dense = true, .cpu_direct = true};
+      // F16-087: F16 weights take the HIP roads beside BF16 -- prefill via
+      // the F16 hipBLAS GEMM (FP32 compute) and decode/MTP via the
+      // FastGEMVBlockKernel __half branch (one shared GEMV road).
+      return {.dense = true,
+              .cpu_direct = true,
+              .hip_decode_direct = true,
+              .hip_prefill_direct = true};
     // Every quantized format below has an in-kernel decoder
     // (src/families/qwen/hip_common/quant_ops.hpp DecodeQuantSub16) and is
     // therefore direct on the CPU and on both GPU paths. opt-q4kxl added Q3_K,
@@ -162,6 +171,8 @@ struct QwenGemmRequest {
     case QwenGemmRoute::kHipF32Baseline512:
     case QwenGemmRoute::kHipBf16Baseline256:
     case QwenGemmRoute::kHipBf16Baseline512:
+    case QwenGemmRoute::kHipF16Baseline256:
+    case QwenGemmRoute::kHipF16Baseline512:
       return "baseline_block";
     case QwenGemmRoute::kHipBf16Wave32Single:
       return "wave32_single_row";
@@ -169,6 +180,8 @@ struct QwenGemmRequest {
       return "hipblas";
     case QwenGemmRoute::kHipPrefillBf16Fp32:
       return "bf16_fp32";
+    case QwenGemmRoute::kHipPrefillF16Fp32:
+      return "f16_fp32";
   }
   return "unknown";
 }
@@ -256,6 +269,9 @@ struct QwenGemmResolution {
     if (request.type == core::GgmlType::kF32) {
       return {.route = QwenGemmRoute::kHipPrefillF32Blas};
     }
+    if (request.type == core::GgmlType::kF16) {
+      return {.route = QwenGemmRoute::kHipPrefillF16Fp32};
+    }
     return {.route = QwenGemmRoute::kHipPrefillBf16Fp32};
   }
 
@@ -265,6 +281,10 @@ struct QwenGemmResolution {
   if (request.type == core::GgmlType::kF32) {
     return {.route = request.k >= 16384 ? QwenGemmRoute::kHipF32Baseline512
                                         : QwenGemmRoute::kHipF32Baseline256};
+  }
+  if (request.type == core::GgmlType::kF16) {
+    return {.route = request.k >= 16384 ? QwenGemmRoute::kHipF16Baseline512
+                                        : QwenGemmRoute::kHipF16Baseline256};
   }
   if (request.k % 8 == 0 && request.k < 8192) {
     return {.route = QwenGemmRoute::kHipBf16Wave32Single};

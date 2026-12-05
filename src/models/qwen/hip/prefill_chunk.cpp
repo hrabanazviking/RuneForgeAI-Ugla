@@ -145,6 +145,14 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
                           output, batch_size, m, k, arena_.d_scratch_bf16,
                           arena_.stream);
         return;
+      case models::qwen::QwenGemmRoute::kHipPrefillF16Fp32:
+        // F16-087: native F16 weights through the F16 hipBLAS GEMM (FP32
+        // compute, FP32 output); the FP32 activation is rounded to F16 in
+        // the shared scratch, mirroring the BF16 BLAS route's conversion.
+        LaunchHipblasGEMMF16(arena_.hipblas_handle, w.data, fp32_input,
+                             output, batch_size, m, k, arena_.d_scratch_bf16,
+                             arena_.stream);
+        return;
       case models::qwen::QwenGemmRoute::kHipPrefillQuantDirect: {
         if (w.type == core::GgmlType::kQ8_0 ||
             detail::IsNativeWmmaQuant(w.type)) {

@@ -80,7 +80,29 @@ __global__ void FastGEMVBlockKernel(const void* __restrict__ A,
 
   float dot = 0.0F;
 
-  if (a_type == core::GgmlType::kBF16) {
+  if (a_type == core::GgmlType::kF16) {
+    // F16-087: exact __half widening in the BF16 branch's vector order, so
+    // an F16 row dots bit-identically to the same values stored as F32.
+    const auto* row = static_cast<const __half*>(A) + (m * K);
+    const std::size_t K_vec = K / 8;
+    const auto* row_vec = reinterpret_cast<const uint4*>(row);
+
+    for (std::size_t vi = tid; vi < K_vec; vi += block_threads) {
+      const uint4 v = row_vec[vi];
+      const auto* vals = reinterpret_cast<const __half*>(&v);
+      const std::size_t k = vi * 8;
+      const float4 x0 = *reinterpret_cast<const float4*>(&x[k + 0]);
+      const float4 x1 = *reinterpret_cast<const float4*>(&x[k + 4]);
+
+      dot += (__half2float(vals[0]) * x0.x) + (__half2float(vals[1]) * x0.y) +
+             (__half2float(vals[2]) * x0.z) + (__half2float(vals[3]) * x0.w) +
+             (__half2float(vals[4]) * x1.x) + (__half2float(vals[5]) * x1.y) +
+             (__half2float(vals[6]) * x1.z) + (__half2float(vals[7]) * x1.w);
+    }
+    for (std::size_t k = (K_vec * 8) + tid; k < K; k += block_threads) {
+      dot += __half2float(row[k]) * x[k];
+    }
+  } else if (a_type == core::GgmlType::kBF16) {
     const auto* row = static_cast<const hip_bfloat16*>(A) + (m * K);
     const std::size_t K_vec = K / 8;
     const auto* row_vec = reinterpret_cast<const uint4*>(row);
@@ -165,7 +187,8 @@ void ExecuteDenseGemv(models::qwen::QwenGemmRoute route, const void* A,
                            models::qwen::QwenGemmRouteName(route));
   const std::size_t block_size =
       route == models::qwen::QwenGemmRoute::kHipF32Baseline512 ||
-              route == models::qwen::QwenGemmRoute::kHipBf16Baseline512
+              route == models::qwen::QwenGemmRoute::kHipBf16Baseline512 ||
+              route == models::qwen::QwenGemmRoute::kHipF16Baseline512
           ? 512
           : 256;
   FastGEMVBlockKernel<<<M, block_size, 0, stream>>>(A, a_type, x, y, M, K);
@@ -187,6 +210,8 @@ void LaunchGEMV(const void* A, core::GgmlType a_type, const float* x, float* y,
     case models::qwen::QwenGemmRoute::kHipBf16Baseline256:
     case models::qwen::QwenGemmRoute::kHipBf16Baseline512:
     case models::qwen::QwenGemmRoute::kHipBf16Wave32Single:
+    case models::qwen::QwenGemmRoute::kHipF16Baseline256:
+    case models::qwen::QwenGemmRoute::kHipF16Baseline512:
       ExecuteDenseGemv(resolution.route, A, a_type, x, y, M, K, stream);
       return;
     default:

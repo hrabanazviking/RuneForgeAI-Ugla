@@ -3,6 +3,7 @@
 
 #include "src/core/hip/hip_utils.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
+#include "src/families/qwen/kernels/ops/prefill_fp16.hpp"
 
 namespace gufo::hip {
 
@@ -37,6 +38,30 @@ void LaunchHipblasGEMM(hipblasHandle_t handle, const void* A, bool is_bf16,
         HIP_R_32F, static_cast<int>(M), HIPBLAS_COMPUTE_32F,
         HIPBLAS_GEMM_DEFAULT));
   }
+}
+
+void LaunchHipblasGEMMF16(hipblasHandle_t handle, const void* A_f16,
+                          const float* X, float* Y, std::size_t batch_size,
+                          std::size_t M, std::size_t K, void* d_x_f16_buf,
+                          hipStream_t stream) {
+  if (batch_size == 0 || M == 0 || K == 0) {
+    return;
+  }
+
+  if (stream != nullptr) {
+    HIPBLAS_CHECK(hipblasSetStream(handle, stream));
+  }
+
+  const float alpha = 1.0F;
+  const float beta = 0.0F;
+
+  LaunchFloatToFp16(X, d_x_f16_buf, batch_size * K, stream);
+  HIPBLAS_CHECK(hipblasGemmEx(
+      handle, HIPBLAS_OP_T, HIPBLAS_OP_N, static_cast<int>(M),
+      static_cast<int>(batch_size), static_cast<int>(K), &alpha, A_f16,
+      HIP_R_16F, static_cast<int>(K), d_x_f16_buf, HIP_R_16F,
+      static_cast<int>(K), &beta, Y, HIP_R_32F, static_cast<int>(M),
+      HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
 }
 
 void LaunchHipblasGEMMBF16(hipblasHandle_t handle, const void* A_bf16,

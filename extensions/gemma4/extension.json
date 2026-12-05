@@ -96,6 +96,7 @@
     "gemma4_artifact_test":           {"requires": ["testing"], "role": "test"},
     "gemma4_attention_ops_test":      {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_attention_regression_test": {"requires": ["hip", "testing"], "role": "test"},
+    "gemma4_prefill_attention_512_test": {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_prefill_decode_consistency_test": {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_chunked_prefill_boundary_test": {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_kernel_ops_test":         {"requires": ["hip", "testing"], "role": "test"},

@@ -406,8 +406,22 @@ void TestRejections() {
 
 }  // namespace
 
+void TestDenseWmmaPredicate() {
+  Check(models::qwen::UseDenseWmmaGemm(2048, 2560, 2560),
+        "dense WMMA admits Zen projection shape");
+  Check(models::qwen::UseDenseWmmaGemm(8192, 8192, 8192),
+        "dense WMMA admits yardstick shape");
+  Check(!models::qwen::UseDenseWmmaGemm(128, 2560, 2560),
+        "dense WMMA declines small batch");
+  Check(!models::qwen::UseDenseWmmaGemm(2048, 2560, 2552),
+        "dense WMMA declines k not divisible by 16");
+  Check(!models::qwen::UseDenseWmmaGemm(2048, 128, 2560),
+        "dense WMMA declines small m");
+}
+
 int main() {
   TestFormatCapabilities();
+  TestDenseWmmaPredicate();
   TestCpuRoutes();
   TestDecodeAndMtpRoutes();
   TestPrefillRoutes();

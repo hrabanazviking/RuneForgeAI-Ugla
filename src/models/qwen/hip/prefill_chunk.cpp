@@ -8,6 +8,7 @@
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/hip_common/gemm_route.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
+#include "src/families/qwen/kernels/ops/prefill_dense_wmma.hpp"
 #include "src/families/qwen/kernels/ops/prefill_fp16.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 
@@ -149,9 +150,20 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
         // F16-087: native F16 weights through the F16 hipBLAS GEMM (FP32
         // compute, FP32 output); the FP32 activation is rounded to F16 in
         // the shared scratch, mirroring the BF16 BLAS route's conversion.
-        LaunchHipblasGEMMF16(arena_.hipblas_handle, w.data, fp32_input,
-                             output, batch_size, m, k, arena_.d_scratch_bf16,
-                             arena_.stream);
+        // F16-088: admitted shapes take the dense WMMA GEMM (FP32
+        // accumulate, K16 order) instead; the predicate is structural
+        // (UseDenseWmmaGemm) and the hipBLAS route remains the loud
+        // fallback for unadmitted shapes.
+        if (models::qwen::UseDenseWmmaGemm(batch_size, m, k)) {
+          LaunchFloatToFp16(fp32_input, arena_.d_scratch_bf16,
+                            batch_size * k, arena_.stream);
+          LaunchBatchedDenseGEMMF16(w.data, arena_.d_scratch_bf16, output,
+                                    batch_size, m, k, arena_.stream);
+        } else {
+          LaunchHipblasGEMMF16(arena_.hipblas_handle, w.data, fp32_input,
+                               output, batch_size, m, k, arena_.d_scratch_bf16,
+                               arena_.stream);
+        }
         return;
       case models::qwen::QwenGemmRoute::kHipPrefillQuantDirect: {
         if (w.type == core::GgmlType::kQ8_0 ||

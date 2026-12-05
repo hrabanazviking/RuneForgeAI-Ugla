@@ -18,6 +18,7 @@ add_library(gufo_qwen_kernels STATIC
   hipblaslt_gemm.hip
   norm.hip
   prefill_embed.hip
+  prefill_dense_wmma.hip
   prefill_fp16.hip
   prefill_gemm.hip
   prefill_norm.hip

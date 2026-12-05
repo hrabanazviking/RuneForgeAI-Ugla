@@ -293,6 +293,16 @@ struct QwenGemmResolution {
                                       : QwenGemmRoute::kHipBf16Baseline256};
 }
 
+// F16-088 admission predicate for the dense F16 WMMA prefill GEMM
+// (F16-086 pattern: structural, with the F16 hipBLAS route as the loud
+// fallback when false). The WMMA kernel stages K in 16-wide steps and
+// masks edge tiles; below these floors the BLAS route's fixed cost beats
+// a tiled launch. Measured-derived floors live in F16-088_RECORD.
+[[nodiscard]] constexpr bool UseDenseWmmaGemm(std::size_t batch, std::size_t m,
+                                              std::size_t k) noexcept {
+  return k % 16 == 0 && batch >= 256 && m >= 256 && k >= 256;
+}
+
 }  // namespace gufo::models::qwen
 
 #endif  // GUFO_MODELS_QWEN_GEMM_ROUTE_HPP_

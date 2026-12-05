@@ -170,4 +170,12 @@ if(ENGINE_ENABLE_HIP)
     COMMAND llama_prefill_attention_gqa_test)
   set_tests_properties(llama_prefill_attention_gqa_test PROPERTIES
     LABELS "gpu;llama;models;attention;prefill;f16-092" SKIP_RETURN_CODE 77)
+  add_executable(llama_prefill_long_test
+    ${PROJECT_SOURCE_DIR}/tests/models/llama/prefill_long_test.cpp)
+  target_link_libraries(llama_prefill_long_test PRIVATE gufo_core
+    gufo_llama gufo_llama_config gufo_llama_text)
+  add_test(NAME llama_prefill_long_test
+    COMMAND llama_prefill_long_test)
+  set_tests_properties(llama_prefill_long_test PROPERTIES
+    LABELS "gpu;llama;models;attention;prefill;f16-093" SKIP_RETURN_CODE 77)
 endif()

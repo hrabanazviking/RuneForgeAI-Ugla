@@ -308,6 +308,26 @@ if(TARGET gufo AND ENGINE_ENABLE_HIP)
     ENVIRONMENT "GUFO_BIN=$<TARGET_FILE:gufo>;REG_OUT=${CMAKE_CURRENT_BINARY_DIR}/decode_regression")
 endif()
 
+# F16-098: prefill regression battery. The logic check is host-only
+# and always runs: it proves the checker's bands and validate gates
+# bite. The full check runs the pinned per-shape pp fixtures (llama
+# SmolLM2 + gemma4 E4B) and the qwen driver's --validate-prefill
+# gates against the locked baseline
+# (tools/prefill_regression_baseline.json); it skips (77) without
+# the fixtures, like every model-backed check.
+add_test(NAME gemma4.prefill_regression_logic
+  COMMAND python3 "${GUFO_EXTENSION_BUILD_ROOT}/tools/prefill_regression.py" self-test)
+set_tests_properties(gemma4.prefill_regression_logic PROPERTIES
+  LABELS "gemma4;cpu" SKIP_RETURN_CODE 77)
+if(TARGET gufo AND ENGINE_ENABLE_HIP)
+  add_test(NAME gemma4.prefill_regression
+    COMMAND bash "${GUFO_EXTENSION_BUILD_ROOT}/tools/run_prefill_regression.sh")
+  set_tests_properties(gemma4.prefill_regression PROPERTIES
+    LABELS "gemma4;hip;gpu;gfx1151;external-model;slow"
+    SKIP_RETURN_CODE 77 RESOURCE_LOCK gemma4
+    ENVIRONMENT "GUFO_BIN=$<TARGET_FILE:gufo>;REG_OUT=${CMAKE_CURRENT_BINARY_DIR}/prefill_regression")
+endif()
+
 if(TARGET gemma4_continuation_test)
   # The same run with freed memory overwritten: waiting on a transfer after
   # its slot is destroyed passes only by reading the settled result.

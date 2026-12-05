@@ -1,0 +1,54 @@
+{
+ "band": "[0.97, 1.03] x baseline -- F16-010 null-result derivation, inherited from F16-064 decode battery; see tools/prefill_regression.py header",
+ "fixture": "llama: gufo bench -m SmolLM2-1.7B-Instruct-heretic.i1-IQ2_M.gguf (sha256 71b43b8bdfa92496df78834484393ade3199d8ec0c74a38849a593a27cddad9d) -p <shape> -n 1 -d 0 -r 1, pp shapes 128/512/2048/4096; qwen zen-4b.i1-IQ2_M.gguf (sha256 d5ba2657a99a43003129edd983f76360f5072691d84b73e742d08bb3619f76b1) --validate-prefill 512/2048; gemma4: gufo bench -m gemma4-e4b-heretic-housetuned.F16.gguf (sha256 b1945ca2bf4b1855059ddf761e435379b165463edc0028d529674132e18bf8f3) -p <shape> -n 1 -r 1, pp shapes 128/512/2048",
+ "gufo_sha256": "bc0f1dd0d97cd6a2f436baccf30975e572dc638d5e74b252eecd6a1ed86b6117",
+ "measured_from": "~/src/gufo-f16-bench/battery98/measure2/ (MEASURE=1 run, 2026-12-05; control pair llama_pp512 263.40/258.59, drift 1.83% inside band; resident 3453405 alive throughout)",
+ "pp": {
+  "gemma_pp128": {
+   "shape": 128,
+   "tps": 1135.09
+  },
+  "gemma_pp2048": {
+   "shape": 2048,
+   "tps": 2708.23
+  },
+  "gemma_pp512": {
+   "shape": 512,
+   "tps": 2270.14
+  },
+  "llama_pp128": {
+   "shape": 128,
+   "tps": 216.92
+  },
+  "llama_pp2048": {
+   "shape": 2048,
+   "tps": 250.79
+  },
+  "llama_pp4096": {
+   "shape": 4096,
+   "tps": 183.18
+  },
+  "llama_pp512": {
+   "shape": 512,
+   "tps": 263.4
+  }
+ },
+ "slice": "F16-098",
+ "tree": "yrsa/f16-098-prefill-battery at fe71fccb (F16-096 tip) + F16-098 tooling",
+ "validate": {
+  "v2048": {
+   "cosine_similarity": 0.99989903,
+   "finite": true,
+   "rmse": 0.0367863,
+   "tokens": 2048,
+   "top1_match": true
+  },
+  "v512": {
+   "cosine_similarity": 0.99999845,
+   "finite": true,
+   "rmse": 0.01758423,
+   "tokens": 512,
+   "top1_match": true
+  }
+ }
+}

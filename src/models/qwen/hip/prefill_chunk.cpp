@@ -393,6 +393,21 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
       }
 
       if (!wmma_attention) {
+        // F16-086: a shape admitted by no per-kernel predicate falls
+        // back LOUDLY -- the telemetry record lands before the
+        // baseline launcher throws on its online-leg admission check.
+        if (detail::ClassifyPrefillAttention(
+                {.batch_size = batch_size,
+                 .start_pos = start_pos,
+                 .max_context = arena_.GetMaxContext(),
+                 .num_heads = config.num_attention_heads,
+                 .num_kv_heads = config.num_key_value_heads,
+                 .head_dim = config.head_dim,
+                 .has_k_cache_f16 = arena_.d_attention_kv_f16 != nullptr,
+                 .has_v_cache_f16 = arena_.d_attention_kv_f16 != nullptr}) ==
+            detail::PrefillAttentionKernel::kNone) {
+          detail::RecordAttentionPath({"qwen", "prefill_unadmitted", true, config.num_attention_heads, config.num_key_value_heads, config.head_dim, visible_context, batch_size});
+        }
         bool tiled_attention = false;
         detail::DispatchPrefillAttention(
             visible_context,

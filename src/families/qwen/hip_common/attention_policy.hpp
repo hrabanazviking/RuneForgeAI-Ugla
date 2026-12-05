@@ -38,6 +38,60 @@ struct AttentionSupportParams {
   bool has_v_cache_f16{false};
 };
 
+// F16-086: per-kernel admission is structural, not remembered. Each
+// prefill kernel owns exactly one predicate, and each predicate reads
+// its admitted shapes from its own compile-time table below -- widening
+// one kernel's admission never edits another kernel's table. A shape
+// admitted by no table and not admitted by the online leg is classified
+// PrefillAttentionKernel::kNone by ClassifyPrefillAttention and falls
+// back LOUDLY: prefill dispatch records a `prefill_unadmitted` telemetry
+// record (F16-081) before the baseline launcher throws, and the policy
+// test fails on any table or classification drift.
+struct AttentionShape {
+  std::uint32_t num_heads{0};
+  std::uint32_t num_kv_heads{0};
+  std::uint32_t head_dim{0};
+  [[nodiscard]] constexpr bool operator==(
+      const AttentionShape&) const noexcept = default;
+};
+
+inline constexpr AttentionShape kWmmaAttentionShapes[]{
+    {kTiledAttentionQueryHeads, kTiledAttentionKvHeads,
+     kTiledAttentionHeadDim}};
+inline constexpr AttentionShape kTiledAttentionShapes[]{
+    {kTiledAttentionQueryHeads, kTiledAttentionKvHeads,
+     kTiledAttentionHeadDim},
+    {kTiledAttentionZenQueryHeads, kTiledAttentionZenKvHeads,
+     kTiledAttentionZenHeadDim}};
+// The online (bounded-memory) leg of the baseline launcher instantiates
+// exactly one head_dim; every other shape at a context whose score row
+// overflows LDS is admitted nowhere.
+inline constexpr std::uint32_t kOnlineAttentionHeadDim{256};
+
+template <std::size_t N>
+[[nodiscard]] constexpr bool ShapeInTable(
+    const AttentionShape (&table)[N],
+    const AttentionSupportParams& params) noexcept {
+  const AttentionShape shape{params.num_heads, params.num_kv_heads,
+                             params.head_dim};
+  for (const AttentionShape& entry : table) {
+    if (entry == shape) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The runtime conditions every table-admitted prefill kernel shares:
+// a non-empty batch that fits the context, on F16 cache planes.
+[[nodiscard]] constexpr bool AttentionRuntimeAdmitted(
+    const AttentionSupportParams& params) noexcept {
+  return params.batch_size != 0 &&
+         static_cast<std::size_t>(params.start_pos) + params.batch_size <=
+             params.max_context &&
+         params.has_k_cache_f16 && params.has_v_cache_f16;
+}
+
 [[nodiscard]] constexpr bool ShouldAttemptOptimizedAttention(
     std::size_t visible_context) noexcept {
   return visible_context >= kOptimizedAttentionMinBatch;
@@ -97,30 +151,64 @@ struct AttentionSupportParams {
 
 [[nodiscard]] constexpr bool IsTiledAttentionSupported(
     const AttentionSupportParams& params) noexcept {
-  const bool shape_supported =
-      (params.num_heads == kTiledAttentionQueryHeads &&
-       params.num_kv_heads == kTiledAttentionKvHeads &&
-       params.head_dim == kTiledAttentionHeadDim) ||
-      (params.num_heads == kTiledAttentionZenQueryHeads &&
-       params.num_kv_heads == kTiledAttentionZenKvHeads &&
-       params.head_dim == kTiledAttentionZenHeadDim);
-  return params.batch_size != 0 && shape_supported &&
-         static_cast<std::size_t>(params.start_pos) + params.batch_size <=
-             params.max_context &&
-         params.has_k_cache_f16 && params.has_v_cache_f16;
+  return AttentionRuntimeAdmitted(params) &&
+         ShapeInTable(kTiledAttentionShapes, params);
 }
 
 // WMMA attention stays specialised to the original 24/4/256 shape; the
 // tiled path's wider admission must not leak into it.
 [[nodiscard]] constexpr bool IsWmmaAttentionSupported(
     const AttentionSupportParams& params) noexcept {
-  return params.batch_size != 0 &&
-         params.num_heads == kTiledAttentionQueryHeads &&
-         params.num_kv_heads == kTiledAttentionKvHeads &&
-         params.head_dim == kTiledAttentionHeadDim &&
-         static_cast<std::size_t>(params.start_pos) + params.batch_size <=
-             params.max_context &&
-         params.has_k_cache_f16 && params.has_v_cache_f16;
+  return AttentionRuntimeAdmitted(params) &&
+         ShapeInTable(kWmmaAttentionShapes, params);
+}
+
+/// The online leg of the baseline launcher (attention_batched.hip):
+/// when the score row overflows LDS, the bounded-memory online kernel
+/// is instantiated only for kOnlineAttentionHeadDim with a valid GQA
+/// grouping. This predicate is the single source for that condition;
+/// the launcher throws on exactly its negation.
+[[nodiscard]] constexpr bool IsOnlineAttentionSupported(
+    const AttentionSupportParams& params) noexcept {
+  const std::size_t visible_context =
+      static_cast<std::size_t>(params.start_pos) + params.batch_size;
+  return !BatchedAttentionScoresFitLds(visible_context) &&
+         params.head_dim == kOnlineAttentionHeadDim &&
+         params.num_heads != 0 && params.num_kv_heads != 0 &&
+         (params.num_heads % params.num_kv_heads) == 0;
+}
+
+enum class PrefillAttentionKernel : std::uint8_t {
+  kWmma,
+  kTiled,
+  kOnline,
+  kBaseline,
+  kNone,
+};
+
+/// Predicate-level admission, in prefill dispatch order (WMMA, tiled,
+/// baseline): kOnline / kBaseline are the baseline launcher's two legs,
+/// split by the LDS score-row bound. Launcher-level declines (scratch,
+/// workspace) still fall through exactly as before; kNone is the loud
+/// case -- no kernel admits the shape at this context, and the baseline
+/// launcher will throw rather than compute it.
+[[nodiscard]] constexpr PrefillAttentionKernel ClassifyPrefillAttention(
+    const AttentionSupportParams& params) noexcept {
+  if (IsWmmaAttentionSupported(params)) {
+    return PrefillAttentionKernel::kWmma;
+  }
+  const std::size_t visible_context =
+      static_cast<std::size_t>(params.start_pos) + params.batch_size;
+  if (ShouldAttemptOptimizedAttention(visible_context) &&
+      IsTiledAttentionSupported(params)) {
+    return PrefillAttentionKernel::kTiled;
+  }
+  if (!BatchedAttentionScoresFitLds(visible_context)) {
+    return IsOnlineAttentionSupported(params)
+               ? PrefillAttentionKernel::kOnline
+               : PrefillAttentionKernel::kNone;
+  }
+  return PrefillAttentionKernel::kBaseline;
 }
 
 /// The row-split recurrence needs two scratch planes and a 128 x 128 state

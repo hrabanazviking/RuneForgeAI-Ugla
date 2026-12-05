@@ -254,7 +254,12 @@ int Generate(const ext::TextPromptOptions& opt, Model& model, Session& session,
                 << " lookup_proposed=" << stats.copied
                 << " lookup_accepted=" << stats.copied_accepted
                 << " siblings=" << stats.siblings
-                << " siblings_accepted=" << stats.siblings_accepted << '\n';
+                << " siblings_accepted=" << stats.siblings_accepted
+                << " draft_requests=" << stats.draft_requests
+                << " draft_requests_engaged=" << stats.draft_requests_engaged
+                << " last_request_drafted=" << stats.last_request_drafted
+                << " last_request_accepted=" << stats.last_request_accepted
+                << '\n';
     }
     {
       const auto& stats = session.Statistics();

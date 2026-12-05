@@ -412,6 +412,36 @@ std::optional<DraftWeights> DraftWeights::Bind(const core::GgufReader& reader,
                            c.hidden_size, kProjection);
   w.post_projection = b.Get("nextn.post_projection.weight", c.hidden_size,
                             target_hidden, kProjection);
+  // F16-102 — MTP head precision assertion. The draft LM head must bind
+  // at its filed precision: a head filed in a packed format the draft
+  // path cannot execute as filed fails the load HERE, by name — it is
+  // never silently skipped, repacked or rebound at another precision
+  // (the silent-0%-acceptance loader trap this slice closes).
+  const auto* head_info = reader.FindTensor("token_embd.weight");
+  if (head_info == nullptr) {
+    b.Fail("missing tensor token_embd.weight");
+    return std::nullopt;
+  }
+  bool head_filed_ok = false;
+  std::string head_formats;
+  for (const auto type : kEmbedding) {
+    head_filed_ok = head_filed_ok || head_info->type == type;
+    if (!head_formats.empty()) {
+      head_formats += ", ";
+    }
+    head_formats += core::ToString(type);
+  }
+  if (!head_filed_ok) {
+    b.Fail("MTP head precision assertion failed: the draft LM head "
+           "'token_embd.weight' is filed as " +
+           std::string(core::ToString(head_info->type)) +
+           ", a packed precision the draft path cannot execute at its "
+           "filed precision (the MTP head must be filed as one of " +
+           head_formats +
+           "); refusing to skip, repack or rebind the MTP head silently");
+    return std::nullopt;
+  }
+  w.head_filed_type = head_info->type;
   w.token_embd =
       b.Get("token_embd.weight", c.hidden_size, target.vocab_size, kEmbedding);
   w.output_norm = b.Get("output_norm.weight", c.hidden_size, 1, kVector);

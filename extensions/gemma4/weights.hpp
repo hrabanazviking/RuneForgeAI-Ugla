@@ -118,6 +118,10 @@ struct DraftWeights {
   TensorRef pre_projection;   ///< [2 * target_hidden -> hidden]
   TensorRef post_projection;  ///< [hidden -> target_hidden]
   TensorRef token_embd;       ///< [hidden -> vocab], the draft LM head.
+  /// F16-102: the precision `token_embd` (the MTP head) is filed at in the
+  /// GGUF, recorded by Bind; Model::Load asserts the resident head bound
+  /// at exactly this precision and fails the load loudly otherwise.
+  core::GgmlType head_filed_type{core::GgmlType::kF32};
   TensorRef output_norm;      ///< [hidden]
   RopeFactors rope_factors;
   std::vector<LayerWeights> layers;

@@ -321,6 +321,24 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     Fail(error_msg, error);
     return nullptr;
   }
+  if (m->draft_weights_) {
+    // F16-102 — MTP head precision assertion (resident side): the head
+    // that reached the device must be the head the artifact filed, at
+    // the filed precision. Anything else fails the load loudly, by name.
+    const core::GgmlType filed = m->draft_weights_->head_filed_type;
+    const core::GgmlType resident = m->device_->draft().token_embd.type;
+    if (resident != filed) {
+      Fail(error_msg,
+           "MTP head precision assertion failed: the draft LM head "
+           "'token_embd.weight' is filed as " +
+               std::string(core::ToString(filed)) +
+               " but bound resident as " +
+               std::string(core::ToString(resident)) +
+               "; the MTP head must bind at its filed precision — "
+               "refusing to run a silently repacked or rebound MTP head");
+      return nullptr;
+    }
+  }
   try {
     // A final remainder of up to kSplitRows rows joins the last prefill
     // chunk (Session::Extend).
@@ -333,6 +351,20 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     return nullptr;
   }
   return m;
+}
+
+std::optional<core::GgmlType> Model::MtpHeadFiledPrecision() const {
+  if (!draft_weights_) {
+    return std::nullopt;
+  }
+  return draft_weights_->head_filed_type;
+}
+
+std::optional<core::GgmlType> Model::MtpHeadResidentPrecision() const {
+  if (!device_ || !device_->has_draft()) {
+    return std::nullopt;
+  }
+  return device_->draft().token_embd.type;
 }
 
 std::unique_ptr<Session> Model::CreateSession(std::uint32_t max_context,
@@ -1764,6 +1796,18 @@ void Session::FinishCycle(Cycle& cycle, std::span<const float> logits,
   stats_.verified += chain > 1 ? 1 : 0;
   stats_.drafted += chain - 1;
   stats_.accepted += accepted;
+  // F16-102: per-request draft engagement — every verify cycle on an
+  // MTP session is one request unit at this surface, and a cycle that
+  // proposed nothing while MTP is configured is the silent-0% trap,
+  // now counted instead of silent.
+  if (model_->HasMtp()) {
+    stats_.draft_requests += 1;
+    stats_.last_request_drafted = chain - 1;
+    stats_.last_request_accepted = accepted;
+    if (chain > 1) {
+      stats_.draft_requests_engaged += 1;
+    }
+  }
   stats_.siblings += siblings;
   // Copies trail the MTP drafts.
   const std::size_t mtp = chain - 1 - cycle.copied;

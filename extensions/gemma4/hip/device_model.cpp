@@ -607,27 +607,10 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     // decides every emitted one. Read as Q4_K it moves half the bytes per
     // draft step.
     DeviceTensor& head = m->draft_.token_embd;
-    if (head.type == core::GgmlType::kQ8_0 && head.cols % 256 == 0) {
-      const std::size_t size = std::size_t{head.rows} * head.cols / 256 * 144;
-      void* q4 = up.Allocate(size, "draft vocabulary head (Q4_K)");
-      if (q4 == nullptr) {
-        return nullptr;
-      }
-      RepackQ8_0AsQ4K(head.data, q4, head.rows, head.cols, nullptr);
-      if (hipDeviceSynchronize() != hipSuccess) {
-        if (error_msg != nullptr) {
-          *error_msg = "draft vocabulary head repack failed";
-        }
-        return nullptr;
-      }
-      auto& allocations = m->allocations_;
-      allocations.erase(
-          std::find(allocations.begin(), allocations.end(), head.data));
-      (void)hipFree(head.data);
-      m->bytes_ -= std::size_t{head.rows} * head.cols / 32 * 34 + kTailMargin;
-      head.data = q4;
-      head.type = core::GgmlType::kQ4_K;
-    }
+    // F16-102: the draft head stays at its filed precision — the former
+    // silent Q8_0 -> Q4_K repack of the head at this point is gone.
+    // Model::Load asserts the resident head type equals the filed type
+    // and fails the load loudly on any mismatch.
     // Rows in `draft_order`, so a draft step can score a leading range.
     const std::size_t row_bytes =
         quant::QuantizedRowBytes(head.type, head.cols);

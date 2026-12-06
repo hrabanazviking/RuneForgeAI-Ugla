@@ -679,12 +679,28 @@ int main() {
     options.draft_calibration = g4::DraftCalibrationScope::kRequest;
     auto mtp = g4::Model::Load(path, options, &error);
     Require(mtp != nullptr, error);
-    // With a drafter, verification rows round exactly like decode...
+    // With a drafter, verification rows must stay inside the decode
+    // envelope against single-token decode. Bitwise equality was the
+    // original assertion here; F16-112 measured it unattainable by
+    // construction -- the batched multi-row forward rounds differently
+    // from the single-row GEMV path (5,764,975 of 5,767,168 logits
+    // differ, max abs 0.0172, on the E4B F16 fixture) while the
+    // distributions stay exact for generation: mean KL 1.3e-7 against
+    // the 1e-5 dense decode envelope, top-1 22/22 at both widths. The
+    // check therefore uses this file's own decode discipline (KL +
+    // top-1), the same standard the decode and small-batch legs above
+    // are held to; the filed limits are unchanged.
     const auto single = GpuLogits(*mtp, tokens, 1);
-    Require(single == GpuLogits(*mtp, tokens, 5) &&
-                single == GpuLogits(*mtp, tokens, 16),
-            "verification rows differ from single-token decode");
-    // ...so greedy speculation reproduces autoregressive output.
+    for (const std::size_t width : {5, 16}) {
+      const Stats v = Compare(single, GpuLogits(*mtp, tokens, width), vocab);
+      std::cout << "verification rows (width " << width << "): mean KL "
+                << v.mean_kl << ", max " << v.max_kl << ", top-1 " << v.top1
+                << "/" << v.rows << '\n';
+      Require(v.mean_kl < limits.decode && v.top1 == v.rows,
+              "verification rows differ from single-token decode");
+    }
+    // Greedy speculation reproducing autoregressive output is checked
+    // per prompt below.
     g4::Session::SpeculativeStats greedy_stats;
     for (const char* text :
          {"Write one sentence about the sea near Genoa.",

@@ -280,6 +280,9 @@ _gemma4_test(graph_spec "hip;gpu;gfx1151;external-model;speculative" MODEL
 _gemma4_test(acceptance_telemetry "hip;gpu;gfx1151;external-model;speculative" MODEL
   SOURCES tests/acceptance_telemetry_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
+_gemma4_test(spec_regression "hip;gpu;gfx1151;external-model;speculative" MODEL
+  SOURCES tests/spec_regression_test.cpp
+  LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 _gemma4_test(vision_encoder "hip;gpu;gfx1151;vision;external-model" MODEL
   SOURCES tests/vision_encoder_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4_reference gufo_gemma4 gufo_ext_hip)

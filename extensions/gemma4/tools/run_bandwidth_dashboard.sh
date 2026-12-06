@@ -28,7 +28,7 @@ for d in 0 2048; do
   nix --extra-experimental-features 'nix-command flakes' develop ~/src/gufo-f16-verify -c rocprofv3 --kernel-trace --output-format csv -d "prof_dec_d${d}" -o prof -- "$GUFO_BIN" bench -m "$MODEL" -p 128 -n 256 -d $d -r 1 > "bench_d${d}_prof.log" 2>&1
   echo "prof_d${d} exit=$?" >> state.txt
 done
-python3 "$HERE/bandwidth_dashboard.py" d0=prof_dec_d0/prof_kernel_trace.csv d2048=prof_dec_d2048/prof_kernel_trace.csv --json dashboard.json | tee dashboard.txt
+python3 "$HERE/bandwidth_dashboard.py" d0=prof_dec_d0/prof_kernel_trace.csv d2048=prof_dec_d2048/prof_kernel_trace.csv --json dashboard.json ${SERVE_LOG:+--serve-log "$SERVE_LOG"} | tee dashboard.txt
 grep MemAvailable /proc/meminfo >> state.txt
 ps -p 3453405 -o pid,etime,cmd >> state.txt 2>&1 || true
 echo DASHBOARD_RUNS_DONE

@@ -111,6 +111,7 @@
     "gemma4_mtp_precision_test":      {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_graph_decode_test":       {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_graph_spec_test":         {"requires": ["hip", "testing"], "role": "test"},
+    "gemma4_acceptance_telemetry_test": {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_vision_encoder_test":     {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_vision_session_test":     {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_kv13_movekey_test":       {"requires": ["hip", "testing"], "role": "test"},

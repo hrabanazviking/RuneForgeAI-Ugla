@@ -17,10 +17,15 @@
 # Usage:
 #   bandwidth_dashboard.py LABEL=trace.csv [LABEL=trace.csv ...]
 #                          [--roofline 242.2] [--tokens N] [--json OUT]
+#                          [--serve-log serve.log]
+# F16-111: --serve-log aggregates the serve log's per-step
+# ACCEPTANCE lines (per-request draft/accept counters by request
+# class/backend, emitted by the gemma4 serve runner) into an
+# acceptance section beside the bandwidth tables.
 # With no --tokens, the decode segment is isolated exactly as in
 # F16-047: the last N single-row forwards, delimited by PleGather
 # dispatches with Grid_Size_X == 256 (one per decode forward).
-import csv, json, sys
+import csv, json, re, sys
 from collections import defaultdict
 
 ROOF = 242.2  # GB/s pure READ, F16-001 (gfx1151, this machine)
@@ -169,15 +174,43 @@ def analyze(path, label, roof, tokens_arg):
         print(f'   dialect=legacy; layers counted (qkv dispatches) = {cons["fused_qkv"][1]} (expect 42*ntok = {42*ntok}); anomalies: {dict(anomalies)}')
     return out
 
+ACCEPTANCE_RE = re.compile(
+    r'ACCEPTANCE class=(\S+) requests=(\d+) engaged=(\d+) '
+    r'drafted=(\d+) accepted=(\d+) rate=([0-9.]+)')
+
+def acceptance(path):
+    agg = {}
+    with open(path) as f:
+        for line in f:
+            m = ACCEPTANCE_RE.search(line)
+            if not m: continue
+            c = agg.setdefault(m.group(1), [0, 0, 0, 0])
+            c[0] += int(m.group(2)); c[1] += int(m.group(3))
+            c[2] += int(m.group(4)); c[3] += int(m.group(5))
+    print(f'== ACCEPTANCE TELEMETRY (F16-111) serve log = {path}')
+    if not agg:
+        print('   no ACCEPTANCE lines in this log')
+        return {}
+    print(f'   {"class":10s} {"requests":>9s} {"engaged":>8s} {"drafted":>8s} {"accepted":>9s} {"rate":>7s}')
+    out = {}
+    for name in sorted(agg):
+        r, e, d, a = agg[name]
+        rate = a / d if d else 0.0
+        print(f'   {name:10s} {r:9d} {e:8d} {d:8d} {a:9d} {rate:7.4f}')
+        out[name] = {'requests': r, 'engaged': e, 'drafted': d,
+                     'accepted': a, 'rate': rate}
+    return out
+
 def main():
     args = sys.argv[1:]
-    roof = ROOF; tokens = None; json_out = None; specs = []
+    roof = ROOF; tokens = None; json_out = None; specs = []; serve_logs = []
     i = 0
     while i < len(args):
         a = args[i]
         if a == '--roofline': roof = float(args[i + 1]); i += 2
         elif a == '--tokens': tokens = int(args[i + 1]); i += 2
         elif a == '--json': json_out = args[i + 1]; i += 2
+        elif a == '--serve-log': serve_logs.append(args[i + 1]); i += 2
         else: specs.append(a); i += 1
     print(f'ACHIEVED-BANDWIDTH DASHBOARD  roofline = {roof:.1f} GB/s pure READ (F16-001)')
     results = {}
@@ -185,6 +218,9 @@ def main():
         label, path = s.split('=', 1)
         r = analyze(path, label, roof, tokens)
         if r: results[label] = r
+    for path in serve_logs:
+        acc = acceptance(path)
+        if acc: results.setdefault('acceptance', {}).update(acc)
     if json_out:
         with open(json_out, 'w') as f: json.dump(results, f, indent=1)
     return 0

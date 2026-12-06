@@ -275,6 +275,32 @@ int Generate(const ext::TextPromptOptions& opt, Model& model, Session& session,
     }
     {
       const auto& stats = session.Statistics();
+      bool any_acceptance = false;
+      for (std::size_t i = 0; i < Session::kAcceptanceClassCount; ++i) {
+        any_acceptance = any_acceptance ||
+                         stats.acceptance_by_class[i].drafted > 0;
+      }
+      if (any_acceptance) {
+        std::cout << "[Acceptance]:";
+        for (std::size_t i = 0; i < Session::kAcceptanceClassCount;
+             ++i) {
+          const auto& klass = stats.acceptance_by_class[i];
+          if (klass.requests == 0) continue;
+          std::cout << ' ' << Session::AcceptanceClassName(i)
+                    << "(requests=" << klass.requests
+                    << " drafted=" << klass.drafted
+                    << " accepted=" << klass.accepted << " rate="
+                    << (klass.drafted != 0
+                            ? static_cast<double>(klass.accepted) /
+                                  static_cast<double>(klass.drafted)
+                            : 0.0)
+                    << ')';
+        }
+        std::cout << '\n';
+      }
+    }
+    {
+      const auto& stats = session.Statistics();
       if (stats.ple_layers > 0) {
         std::cout << "[PLE]: token_rows=" << stats.ple_token_rows
                   << " gathers=" << stats.ple_gathers

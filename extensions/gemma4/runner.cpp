@@ -631,6 +631,7 @@ public:
     const auto after = session.Statistics();
     Count(before, after, &step);
     LogGraph(before, after);
+    LogAcceptance(before, after);
     return step;
   }
 
@@ -715,6 +716,7 @@ public:
       const auto after_b = batch[k].session->Statistics();
       Count(before[i], after_b, &step);
       LogGraph(before[i], after_b);
+      LogAcceptance(before[i], after_b);
       step.execution_plan = plan;
     }
     return steps;
@@ -891,6 +893,31 @@ private:
                              before.graph_verify_replays),
         (unsigned long long)(after.graph_verify_fallbacks -
                              before.graph_verify_fallbacks));
+  }
+
+  // F16-111: the serve-side acceptance surface. Per speculative
+  // step, each request class whose counters moved lands on stderr
+  // (the serve log) as one ACCEPTANCE line, so production can SEE
+  // acceptance per class/backend instead of one blended total:
+  // the F16-063 dashboard aggregates these lines.
+  static void LogAcceptance(const Session::SpeculativeStats& before,
+                            const Session::SpeculativeStats& after) {
+    for (std::size_t i = 0; i < Session::kAcceptanceClassCount; ++i) {
+      const auto& b = before.acceptance_by_class[i];
+      const auto& a = after.acceptance_by_class[i];
+      if (a.requests == b.requests) continue;
+      const auto drafted = a.drafted - b.drafted;
+      const auto accepted = a.accepted - b.accepted;
+      std::fprintf(
+          stderr,
+          "ACCEPTANCE class=%s requests=%llu engaged=%llu drafted=%llu "
+          "accepted=%llu rate=%.4f\n",
+          Session::AcceptanceClassName(i),
+          (unsigned long long)(a.requests - b.requests),
+          (unsigned long long)(a.engaged - b.engaged),
+          (unsigned long long)drafted, (unsigned long long)accepted,
+          drafted != 0 ? (double)accepted / (double)drafted : 0.0);
+    }
   }
 
   static void Count(const Session::SpeculativeStats& before,

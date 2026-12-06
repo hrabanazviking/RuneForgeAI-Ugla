@@ -1844,6 +1844,36 @@ void Session::FinishCycle(Cycle& cycle, std::span<const float> logits,
     stats_.small_head_drafted += mtp;
     stats_.small_head_accepted += std::min(accepted, mtp);
   }
+  // F16-111: aggregate this cycle into the per-class acceptance
+  // counters. Accepted drafts form a prefix of the chain with the
+  // MTP drafts first and the copies trailing, so the lookup share
+  // of `accepted` is exactly copies_kept and the MTP share is the
+  // remainder. Telemetry only.
+  {
+    const std::uint64_t mtp_accepted =
+        accepted >= copies_kept ? accepted - copies_kept : 0;
+    if (model_->HasMtp()) {
+      auto& klass = stats_.acceptance_by_class[kAcceptanceMtp];
+      klass.requests += 1;
+      if (mtp > 0) klass.engaged += 1;
+      klass.drafted += mtp;
+      klass.accepted += mtp_accepted;
+    }
+    if (cycle.copied != 0) {
+      auto& klass = stats_.acceptance_by_class[kAcceptanceLookup];
+      klass.requests += 1;
+      klass.engaged += 1;
+      klass.drafted += cycle.copied;
+      klass.accepted += copies_kept;
+    }
+    auto& klass = stats_.acceptance_by_class[cycle.sampled
+                                                 ? kAcceptanceSampled
+                                                 : kAcceptanceGreedy];
+    klass.requests += 1;
+    if (chain > 1) klass.engaged += 1;
+    klass.drafted += chain - 1;
+    klass.accepted += accepted;
+  }
   if (cycle.trace) {
     CycleRecord& trace = *cycle.trace;
     trace.position = cycle.position;

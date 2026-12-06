@@ -339,6 +339,28 @@ public:
                             std::span<const TokenId> tokens,
                             std::string* error_msg = nullptr);
 
+  /// F16-111: request classes for the aggregated acceptance
+  /// telemetry in SpeculativeStats. The drafting-backend classes
+  /// (kAcceptanceMtp / kAcceptanceLookup) partition `drafted` and
+  /// `accepted`: MTP drafts are the verify chain minus the copied
+  /// tokens, lookup drafts are the copies. The sampling classes
+  /// (kAcceptanceGreedy / kAcceptanceSampled) partition every
+  /// FinishCycle by the cycle's sampler mode.
+  static constexpr std::size_t kAcceptanceMtp = 0;
+  static constexpr std::size_t kAcceptanceLookup = 1;
+  static constexpr std::size_t kAcceptanceGreedy = 2;
+  static constexpr std::size_t kAcceptanceSampled = 3;
+  static constexpr std::size_t kAcceptanceClassCount = 4;
+  static constexpr const char* AcceptanceClassName(std::size_t index) {
+    switch (index) {
+      case kAcceptanceMtp: return "mtp";
+      case kAcceptanceLookup: return "lookup";
+      case kAcceptanceGreedy: return "greedy";
+      case kAcceptanceSampled: return "sampled";
+      default: return "unknown";
+    }
+  }
+
   struct SpeculativeStats {
     std::uint64_t cycles{0};
     std::uint64_t verified{0};  ///< cycles that verified at least one draft
@@ -356,6 +378,18 @@ public:
     std::uint64_t draft_requests_engaged{0};
     std::uint64_t last_request_drafted{0};
     std::uint64_t last_request_accepted{0};
+    /// F16-111: the per-request counters above, aggregated per
+    /// request class (see the kAcceptance* constants). `requests`
+    /// counts FinishCycle units in the class, `engaged` those that
+    /// proposed at least one draft, `drafted`/`accepted` the class's
+    /// share of the totals. Telemetry only; no behaviour change.
+    struct AcceptanceCounters {
+      std::uint64_t requests{0};
+      std::uint64_t engaged{0};
+      std::uint64_t drafted{0};
+      std::uint64_t accepted{0};
+    };
+    AcceptanceCounters acceptance_by_class[kAcceptanceClassCount];
     /// Siblings verified beside MTP drafts, and those whose token and
     /// following one were emitted.
     std::uint64_t siblings{0};

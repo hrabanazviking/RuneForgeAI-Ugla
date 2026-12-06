@@ -27,6 +27,13 @@ namespace gufo::models::gemma4::rocm {
 /// LaunchHalfGemv + GeGluPacked on admitted shapes.
 /// Admission: rows in [1, kMaxHalfGemvRows], k % 256 == 0,
 /// k <= 4096, ffn > 0. Returns false without launching otherwise.
+/// One named exception to the bit-identity above (F16-108): at
+/// rows >= 2 with ffn >= 8192 the LDS-staged kernel serves the call;
+/// its per-row units accumulate in increasing order (the F16-049
+/// HalfGemvLdsKernel order) instead of the slice-interleaved order,
+/// so batch rows there round within the A-111 band of the generic
+/// result rather than bit-identically. Rows == 1 never takes that
+/// path, so single-stream decode rounds exactly as before.
 [[nodiscard]] bool LaunchFusedSwiGluHalfGemv(const void* w, const float* x,
                                              float* y, std::uint32_t rows,
                                              std::uint32_t ffn,

@@ -155,10 +155,26 @@ void CheckDraft(const std::string& path, const g4::ModelWeights& target) {
   Require(d->config.num_layers == 4 && d->config.hidden_size == 1024 &&
               d->config.target_hidden_size == target.config.hidden_size,
           "drafter dimensions");
-  const std::uint32_t last = target.config.num_layers - 1;
-  Require(d->config.SharedKvSource(0, target.config) == last - 1 &&
-              d->config.SharedKvSource(3, target.config) == last,
-          "drafter reads the last sliding and global target layers");
+  // F16-105: the sources are the last KV-owning layers of each kind; a
+  // target's shared-KV tail layers own no KV and are never sources (the
+  // pre-fix expectation named the tail layers themselves).
+  const std::uint32_t owning =
+      target.config.num_layers - target.config.shared_kv_layers;
+  std::uint32_t last_sliding = target.config.num_layers;
+  std::uint32_t last_global = target.config.num_layers;
+  for (std::uint32_t l = owning; l-- > 0;) {
+    if (target.config.IsSliding(l) &&
+        last_sliding == target.config.num_layers) {
+      last_sliding = l;
+    }
+    if (!target.config.IsSliding(l) &&
+        last_global == target.config.num_layers) {
+      last_global = l;
+    }
+  }
+  Require(d->config.SharedKvSource(0, target.config) == last_sliding &&
+              d->config.SharedKvSource(3, target.config) == last_global,
+          "drafter reads the last KV-owning sliding and global layers");
 }
 
 }  // namespace

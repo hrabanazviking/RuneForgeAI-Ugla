@@ -306,7 +306,15 @@ std::uint32_t Config::GlobalLayerCount() const noexcept {
 std::uint32_t Config::SharedKvSource(std::uint32_t draft_layer,
                                      const Config& target) const noexcept {
   const bool want_sliding = IsSliding(draft_layer);
-  for (std::uint32_t l = target.num_layers; l-- > 0;) {
+  // F16-105 (port of the F16-045-B candidate fix, aa84aa2e): a target's
+  // shared-KV tail layers own no KV of their own (no attn_k/attn_v/
+  // attn_k_norm tensors; their KV lives in the last owning layers).
+  // Returning a tail layer here made DraftChains pass that layer's null
+  // attn_k_norm as QueryPost's key_weight, so the first E4B draft
+  // generation faulted (HSA, QueryPostWaveKernel) on the un-fixed tree.
+  // Only KV-owning layers are KV sources.
+  const std::uint32_t owning = target.num_layers - target.shared_kv_layers;
+  for (std::uint32_t l = owning; l-- > 0;) {
     if (target.IsSliding(l) == want_sliding) {
       return l;
     }

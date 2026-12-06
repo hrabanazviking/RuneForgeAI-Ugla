@@ -653,6 +653,7 @@ bool CheckSpeculativeConfig() {
       is("dflash2", "d", Backend::kDFlash, "d") &&
       is("dspark", "d", Backend::kDSpark, "d") &&
       is("lookup", "d", Backend::kLookup, "") &&
+      is("combined", "d", Backend::kCombined, "d") &&
       is("mtp", "", Backend::kMtp, "");
   bool required = true;
   try {
@@ -660,6 +661,7 @@ bool CheckSpeculativeConfig() {
     gufo::cli::RequireDraftModel("off", {}, {}, {});
     gufo::cli::RequireDraftModel("mtp", "m", {}, {});
     gufo::cli::RequireDraftModel("lookup", {}, {}, {});
+    gufo::cli::RequireDraftModel("combined", "m", {}, {});
   } catch (const std::invalid_argument&) {
     required = false;
   }
@@ -667,6 +669,7 @@ bool CheckSpeculativeConfig() {
       required && rejects("mtp", "MTP requires --mtp-model") &&
       rejects("dflash2", "DFlash2 requires --dflash-model") &&
       rejects("dspark", "DSpark requires --dspark-model") &&
+      rejects("combined", "Combined drafting requires --mtp-model") &&
       rejects("eagle", "speculative backend 'eagle' is not supported");
   return mapped && rejected
              ? true

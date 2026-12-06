@@ -1806,6 +1806,8 @@ int RunServe(std::span<const char* const> args) {
       speculative_config.backend = server::TextSpeculativeBackend::kMtp;
     } else if (speculative_backend == "lookup") {
       speculative_config.backend = server::TextSpeculativeBackend::kLookup;
+    } else if (speculative_backend == "combined") {
+      speculative_config.backend = server::TextSpeculativeBackend::kCombined;
     } else {
       std::cerr << "Error: speculative backend '" << speculative_backend
                 << "' is not supported by the HTTP server\n";
@@ -1822,7 +1824,9 @@ int RunServe(std::span<const char* const> args) {
     speculative_config.draft_model_path =
         speculative_config.backend == server::TextSpeculativeBackend::kDSpark
             ? dspark_model_path
-        : speculative_config.backend == server::TextSpeculativeBackend::kMtp
+        : speculative_config.backend == server::TextSpeculativeBackend::kMtp ||
+                  speculative_config.backend ==
+                      server::TextSpeculativeBackend::kCombined
             ? mtp_model_path
         : speculative_config.backend == server::TextSpeculativeBackend::kLookup
             ? std::string{}
@@ -1942,6 +1946,8 @@ int RunServe(std::span<const char* const> args) {
             ? "mtp"
         : speculative_config.backend == server::TextSpeculativeBackend::kLookup
             ? "lookup"
+        : speculative_config.backend == server::TextSpeculativeBackend::kCombined
+            ? "combined"
             : "off";
     std::string served_names;
     if (const auto ids = backend->model_ids(); ids.size() > 1) {

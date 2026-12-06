@@ -968,24 +968,33 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
   // enum's removal described an older API surface.)
   const bool lookup =
       speculative.backend == ext::TextSpeculativeBackend::kLookup;
+  // F16-107: kCombined sets both halves -- the model loads its MTP
+  // drafter AND lookup speculation; the engine's existing composition
+  // (lookup copies take precedence when a >=3-copy continuation exists,
+  // otherwise the MTP chain drafts, and copies fill any slots the chain
+  // leaves) verifies both drafters in one step.
+  const bool combined =
+      speculative.backend == ext::TextSpeculativeBackend::kCombined;
   if (speculative.backend != ext::TextSpeculativeBackend::kDisabled && !mtp &&
-      !lookup) {
+      !lookup && !combined) {
     SetError(error,
-             "Gemma 4 HTTP models support only MTP or prompt-lookup "
-             "speculative decoding on this API (--speculative mtp "
-             "--mtp-model, or --speculative lookup)");
+             "Gemma 4 HTTP models support only MTP, prompt-lookup, or "
+             "combined speculative decoding on this API (--speculative "
+             "mtp --mtp-model, --speculative lookup, or --speculative "
+             "combined --mtp-model)");
     return nullptr;
   }
-  if (mtp && (speculative.draft_model_path.empty() ||
-              speculative.max_draft_tokens == 0)) {
+  if ((mtp || combined) && (speculative.draft_model_path.empty() ||
+                            speculative.max_draft_tokens == 0)) {
     SetError(error,
              "Gemma 4 MTP requires --mtp-model and a positive draft limit");
     return nullptr;
   }
   ModelOptions model_options{
       .max_context = options.max_context,
-      .mtp_model_path = mtp ? speculative.draft_model_path : std::string{},
-      .lookup_speculation = lookup,
+      .mtp_model_path =
+          (mtp || combined) ? speculative.draft_model_path : std::string{},
+      .lookup_speculation = lookup || combined,
       .draft_tokens = speculative.max_draft_tokens,
       .min_draft_tokens = speculative.min_draft_tokens,
   };
@@ -1022,7 +1031,7 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
     SetError(error, "Gemma 4 HTTP sessions or context exceed the loaded model");
     return nullptr;
   }
-  if (mtp != model->HasMtp()) {
+  if ((mtp || combined) != model->HasMtp()) {
     SetError(error, "Gemma 4 MTP requires a model loaded with its drafter");
     return nullptr;
   }
@@ -1036,14 +1045,14 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
         return nullptr;
       }
     }
-    if (mtp && draft.empty()) {
+    if ((mtp || combined) && draft.empty()) {
       draft = Fingerprint(options, "Gemma 4 MTP", speculative.draft_model_path,
                           false, error);
       if (draft.empty()) {
         return nullptr;
       }
     }
-    if (!IsSha256Hex(artifact) || (mtp && !IsSha256Hex(draft)) ||
+    if (!IsSha256Hex(artifact) || ((mtp || combined) && !IsSha256Hex(draft)) ||
         options.disk_cache.capacity_bytes == 0) {
       SetError(error, "Gemma 4 persistent disk cache configuration is invalid");
       return nullptr;

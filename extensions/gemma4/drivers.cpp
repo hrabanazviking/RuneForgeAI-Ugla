@@ -93,14 +93,15 @@ std::shared_ptr<Model> LoadModel(const ext::TextPromptOptions& opt,
     std::cerr << "Gemma 4 is supported only by the ROCm backend\n";
     return nullptr;
   }
-  const bool mtp = opt.speculative_backend == "mtp";
-  const bool lookup = opt.speculative_backend == "lookup";
+  const bool combined = opt.speculative_backend == "combined";
+  const bool mtp = opt.speculative_backend == "mtp" || combined;
+  const bool lookup = opt.speculative_backend == "lookup" || combined;
   if (!opt.speculative_backend.empty() && !mtp && !lookup) {
-    std::cerr << "Gemma 4 supports only --speculative mtp or lookup\n";
+    std::cerr << "Gemma 4 supports only --speculative mtp, lookup, or combined\n";
     return nullptr;
   }
   if (mtp && opt.mtp_model_path.empty()) {
-    std::cerr << "--speculative mtp requires --mtp-model\n";
+    std::cerr << "--speculative mtp/combined requires --mtp-model\n";
     return nullptr;
   }
   ModelOptions options{.max_context = kDefaultContext,
@@ -426,15 +427,16 @@ int RunGemma4Chat(const ext::TextPromptOptions& opt, const core::GgufReader&,
 int RunGemma4Bench(const ext::TextBenchOptions& options,
                    const std::shared_ptr<const core::GgufReader>& reader,
                    Clock::time_point model_load_start) {
-  const bool mtp = options.speculative_backend == "mtp";
-  const bool lookup = options.speculative_backend == "lookup";
+  const bool combined = options.speculative_backend == "combined";
+  const bool mtp = options.speculative_backend == "mtp" || combined;
+  const bool lookup = options.speculative_backend == "lookup" || combined;
   if (!options.speculative_backend.empty() && !mtp && !lookup) {
-    std::cerr << "Error: Gemma 4 supports only --speculative mtp, lookup "
+    std::cerr << "Error: Gemma 4 supports only --speculative mtp, lookup, combined "
                  "or off\n";
     return 1;
   }
   if (mtp && options.mtp_model_path.empty()) {
-    std::cerr << "Error: --speculative mtp requires --mtp-model\n";
+    std::cerr << "Error: --speculative mtp/combined requires --mtp-model\n";
     return 1;
   }
   if (options.concurrency != std::vector<std::size_t>{1}) {

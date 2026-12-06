@@ -2201,7 +2201,8 @@ void Executor::DraftChains(std::span<DraftJob> jobs) {
     // draft_h_ is the output-normalized state: vocabulary head and the
     // projection back to the target width for the next step. Proposals have
     // no decode twin to match, so the fastest one-row kernel reads the head
-    // (repacked as Q4_K at load).
+    // at its filed precision (F16-102: no repack; Model::Load asserts the
+    // resident head type equals the filed type).
     // A lone chain on the small head scores the leading ordered rows, then
     // its table rows right after them.
     const auto format = GemvFormatOf(dm.token_embd.type);

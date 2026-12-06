@@ -219,6 +219,12 @@ public:
   [[nodiscard]] bool HasMtp() const noexcept {
     return draft_weights_ != nullptr;
   }
+  /// F16-102: the MTP head's filed precision (from the drafter GGUF) and
+  /// its resident precision after upload; both empty without a drafter.
+  /// Model::Load asserts the two are equal.
+  [[nodiscard]] std::optional<core::GgmlType> MtpHeadFiledPrecision() const;
+  [[nodiscard]] std::optional<core::GgmlType> MtpHeadResidentPrecision()
+      const;
   /// After each layer of every forward, `rows` points at that layer's
   /// residual rows on the device ([count][hidden], complete when called):
   /// the target features a DFlash drafter reads. For tools; unset in serving.
@@ -340,6 +346,16 @@ public:
     std::uint64_t accepted{0};  ///< MTP drafts and copied tokens
     std::uint64_t copied{0};    ///< prompt-lookup tokens among `drafted`
     std::uint64_t copied_accepted{0};
+    /// Per-request draft engagement (F16-102), counted in FinishCycle:
+    /// verify cycles served on an MTP session, those that proposed at
+    /// least one draft, and the most recent cycle's proposed/accepted
+    /// counts. An MTP session whose draft_requests grow while
+    /// draft_requests_engaged stays 0 is the silent-0%-acceptance trap
+    /// made observable instead of silent.
+    std::uint64_t draft_requests{0};
+    std::uint64_t draft_requests_engaged{0};
+    std::uint64_t last_request_drafted{0};
+    std::uint64_t last_request_accepted{0};
     /// Siblings verified beside MTP drafts, and those whose token and
     /// following one were emitted.
     std::uint64_t siblings{0};

@@ -652,12 +652,14 @@ bool CheckSpeculativeConfig() {
       is("mtp", "d", Backend::kMtp, "d") &&
       is("dflash2", "d", Backend::kDFlash, "d") &&
       is("dspark", "d", Backend::kDSpark, "d") &&
+      is("lookup", "d", Backend::kLookup, "") &&
       is("mtp", "", Backend::kMtp, "");
   bool required = true;
   try {
     gufo::cli::RequireDraftModel("", {}, {}, {});
     gufo::cli::RequireDraftModel("off", {}, {}, {});
     gufo::cli::RequireDraftModel("mtp", "m", {}, {});
+    gufo::cli::RequireDraftModel("lookup", {}, {}, {});
   } catch (const std::invalid_argument&) {
     required = false;
   }

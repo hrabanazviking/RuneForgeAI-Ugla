@@ -95,6 +95,9 @@ ext::TextSpeculativeConfig SpeculativeConfigFor(
   } else if (backend == "dspark") {
     config.backend = ext::TextSpeculativeBackend::kDSpark;
     config.draft_model_path = dspark_model_path;
+  } else if (backend == "lookup") {
+    // Prompt lookup drafts from the request's own context: no draft model.
+    config.backend = ext::TextSpeculativeBackend::kLookup;
   } else {
     throw std::invalid_argument("speculative backend '" + std::string(backend) +
                                 "' is not supported");
@@ -109,6 +112,7 @@ void RequireDraftModel(std::string_view backend,
   const auto config = SpeculativeConfigFor(
       backend, mtp_model_path, dflash_model_path, dspark_model_path);
   if (config.backend == ext::TextSpeculativeBackend::kDisabled ||
+      config.backend == ext::TextSpeculativeBackend::kLookup ||
       !config.draft_model_path.empty()) {
     return;
   }

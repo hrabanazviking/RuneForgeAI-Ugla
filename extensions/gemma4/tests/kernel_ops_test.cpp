@@ -946,6 +946,7 @@ int main() {
     CheckAttnEpilogue(512, 512, rng);
     CheckFusedSwiGlu(10240, 2560, 1, rng);
     CheckFusedSwiGlu(10240, 2560, 3, rng);
+    CheckFusedSwiGlu(10240, 2560, 6, rng);
     CheckFusedSwiGlu(512, 512, 2, rng);
     CheckNorms(rng);
     CheckElementwise();

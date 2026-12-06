@@ -509,6 +509,42 @@ std::optional<TokenLogprobs> CollectLogprobs(
   return result;
 }
 
+std::optional<TokenLogprobs> CollectLogprobsFromPartition(
+    double log_partition, std::span<const LogitCandidate> candidates,
+    TokenId selected, std::optional<std::uint32_t> count) {
+  if (!count)
+    return std::nullopt;
+  if (*count > 20)
+    throw std::invalid_argument("invalid logprob selection");
+  const LogitCandidate* chosen = nullptr;
+  for (const auto& candidate : candidates) {
+    if (candidate.token == selected) {
+      chosen = &candidate;
+      break;
+    }
+  }
+  if (chosen == nullptr)
+    throw std::invalid_argument("logprob selection not in candidates");
+  TokenLogprobs result{.selected = {selected, static_cast<double>(chosen->value) -
+                                                 log_partition}};
+  if (*count) {
+    if (candidates.size() < *count)
+      throw std::invalid_argument("logprob candidates below top count");
+    std::vector<LogitCandidate> sorted(candidates.begin(), candidates.end());
+    const auto better = [](const LogitCandidate& a, const LogitCandidate& b) {
+      return a.value == b.value ? a.token < b.token : a.value > b.value;
+    };
+    std::partial_sort(sorted.begin(), sorted.begin() + *count, sorted.end(),
+                      better);
+    result.top.reserve(*count);
+    for (std::uint32_t i = 0; i < *count; ++i)
+      result.top.push_back({sorted[i].token,
+                            static_cast<double>(sorted[i].value) -
+                                log_partition});
+  }
+  return result;
+}
+
 double Penalize(double logit, const SamplingConfig& config,
                 const TokenPenalty& penalty) {
   if (penalty.repeated && config.repeat_penalty != 1.0F) {

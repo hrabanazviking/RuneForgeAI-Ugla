@@ -21,6 +21,7 @@
 #include "hip/ggml/token.hpp"
 #include "hip/half_gemm.hpp"
 #include "hip/kernels.hpp"
+#include "hip/logpartition.hpp"
 #include "hip/moe.hpp"
 #include "hip/ple_gather.hpp"
 #include "hip/ple_inject.hpp"
@@ -412,6 +413,12 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
                             kMaxDraftSessions * sizeof(MtpCandidateLogits)));
   }
   HIP_CHECK(hipHostMalloc(&argmax_host_, kSplitRows * sizeof(std::uint32_t)));
+  HIP_CHECK(hip::AllocateDevice(&logpartition_out_,
+                                kSplitRows * sizeof(double)));
+  HIP_CHECK(hip::AllocateDevice(&logpartition_flags_,
+                                kSplitRows * sizeof(std::uint32_t)));
+  logpartition_host_.resize(kSplitRows);
+  logpartition_flags_host_.resize(kSplitRows);
   logits_host_.resize(std::size_t{max_logit_rows} * model.vocab_size());
   if (!logits_host_.empty()) {
     HIP_CHECK(hipHostRegister(logits_host_.data(),
@@ -473,6 +480,12 @@ Executor::~Executor() {
   }
   if (candidate_scratch_ != nullptr) {
     hip::LogCleanupError(hipFree(candidate_scratch_));
+  }
+  if (logpartition_out_ != nullptr) {
+    hip::LogCleanupError(hipFree(logpartition_out_));
+  }
+  if (logpartition_flags_ != nullptr) {
+    hip::LogCleanupError(hipFree(logpartition_flags_));
   }
   if (argmax_host_ != nullptr) {
     hip::LogCleanupError(hipHostFree(argmax_host_));
@@ -2418,6 +2431,33 @@ Executor::Candidates Executor::ReadCandidates(
       .top = top,
       .stride = static_cast<std::uint32_t>(stride),
   };
+}
+
+Executor::LogPartitions Executor::ReadLogPartitions(std::size_t rows) const {
+  if (rows == 0 || rows > kSplitRows) {
+    throw std::invalid_argument("gemma4 log-partition rows exceed capacity");
+  }
+  LogitLogPartition(logits_, static_cast<std::uint32_t>(rows),
+                    static_cast<std::uint32_t>(model_.vocab_size()),
+                    logpartition_out_, logpartition_flags_, stream_);
+  HIP_CHECK(hipMemcpyAsync(logpartition_host_.data(), logpartition_out_,
+                           rows * sizeof(double), hipMemcpyDeviceToHost,
+                           stream_));
+  HIP_CHECK(hipMemcpyAsync(logpartition_flags_host_.data(),
+                           logpartition_flags_, rows * sizeof(std::uint32_t),
+                           hipMemcpyDeviceToHost, stream_));
+  HIP_CHECK(hipStreamSynchronize(stream_));
+  for (std::size_t r = 0; r < rows; ++r) {
+    if ((logpartition_flags_host_[r] & kLogPartitionNonFinite) != 0) {
+      throw std::runtime_error("non-finite target logits");
+    }
+    if ((logpartition_flags_host_[r] & kLogPartitionNoFinite) != 0) {
+      throw std::runtime_error("target logits contain no finite values");
+    }
+  }
+  return {.values = std::span<const double>(logpartition_host_.data(), rows),
+          .flags = std::span<const std::uint32_t>(
+              logpartition_flags_host_.data(), rows)};
 }
 
 void Executor::CopyLogits(std::size_t rows, std::vector<float>* out) const {

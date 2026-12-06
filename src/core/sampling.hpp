@@ -96,6 +96,20 @@ struct TokenLogprobs {
     std::span<const float> logits, TokenId selected,
     std::optional<std::uint32_t> count);
 
+/// CollectLogprobs rebuilt from a device-side log-partition (F16-116):
+/// `log_partition` is the row's max + log(sum(exp(x - max))) in double,
+/// and `candidates` holds the row's top logits (at least the requested
+/// top count, in any order) including an entry for `selected`. The result
+/// equals CollectLogprobs on the full row whenever the candidates hold
+/// the true top `count` logits; the only numeric difference from the
+/// full-row form is the partition sum's accumulation order, in double.
+/// Returns nullopt when `count` is nullopt, as CollectLogprobs does;
+/// throws std::invalid_argument when `selected` has no candidate entry
+/// or the candidates hold fewer than `count` entries.
+[[nodiscard]] std::optional<TokenLogprobs> CollectLogprobsFromPartition(
+    double log_partition, std::span<const LogitCandidate> candidates,
+    TokenId selected, std::optional<std::uint32_t> count);
+
 /// A normalized, post-filter sampling distribution.
 class SamplingDistribution {
 public:

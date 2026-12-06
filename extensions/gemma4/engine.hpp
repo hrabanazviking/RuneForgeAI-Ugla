@@ -551,12 +551,31 @@ private:
   /// picks the head for a chain after `anchor`.
   rocm::DraftHead PrepareDraftHead(TokenId anchor);
   struct VerifyCandidates;
+  /// F16-116: a cycle's device-side logprob inputs — the candidates of
+  /// its verification rows and each row's device log-partition — so
+  /// logprobs are rebuilt on the host without the full logit rows.
+  struct LogprobView {
+    /// The candidate readback's fields, flattened (Executor is incomplete
+    /// here): per-row counts, then [row][stride] candidates whose first
+    /// `top` entries are the row's top logits and the rest its extras.
+    std::span<const std::uint32_t> counts;
+    std::span<const sampling::LogitCandidate> data;
+    std::uint32_t top{0};
+    std::uint32_t stride{0};
+    std::span<const double> partitions;
+    std::uint32_t first{0};  ///< the cycle's first row in the readback
+    std::span<const std::uint32_t> extra;
+    /// The cycle's full logit rows, copied on first use (fallback for a
+    /// row whose emitted token is outside its candidates).
+    std::function<std::span<const float>()> full;
+  };
   /// Accepts from the verification rows' argmax ids (greedy), candidates
   /// (sampled; `logits` may then be empty) or full logits.
   void FinishCycle(Cycle& cycle, std::span<const float> logits,
                    std::span<const std::uint32_t> argmax,
                    std::uint32_t first_hidden_row,
-                   const VerifyCandidates* candidates = nullptr);
+                   const VerifyCandidates* candidates = nullptr,
+                   const LogprobView* logprobs = nullptr);
   /// Records each chain row's acceptance probability and the greedy
   /// runner-up hits in the cycle's trace, before verification.
   void TraceRows(Cycle& cycle, std::span<const float> logits,
@@ -580,6 +599,8 @@ private:
   mutable bool logits_on_device_{false};
   /// FinishCycle's scratch for one row's sampling candidates.
   std::vector<sampling::LogitCandidate> candidate_row_;
+  /// FinishCycle's scratch for one row's merged logprob candidates.
+  std::vector<sampling::LogitCandidate> logprob_row_;
   /// Brings logits_ up to date; the caller holds the model mutex.
   void EnsureLogits() const;
   bool valid_{false};

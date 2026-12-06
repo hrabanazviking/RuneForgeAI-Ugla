@@ -1260,11 +1260,16 @@ bool Session::DecodeStep(std::size_t max_tokens,
     cycle.trace->forward = model_->forwards_++;
   }
   auto& executor = *model_->executor_;
-  // Logprobs need every emitted token's full row on the host.
+  // F16-116: logprobs no longer force the full row to the host. Greedy
+  // and candidate-sampled cycles read back only their token/candidates
+  // plus each row's device log-partition (8 B/row), and FinishCycle
+  // rebuilds the exact logprobs from those; only a sampler neither path
+  // covers (full-distribution sampling, a trace's sampled rows) still
+  // reads the full rows.
   const bool logprobs = sampler.config().logprobs.has_value();
-  const bool use_argmax = !cycle.sampled && !logprobs &&
+  const bool use_argmax = !cycle.sampled &&
                           sampler.config().can_use_unmodified_argmax();
-  bool use_candidates = !use_argmax && !logprobs && !cycle.trace &&
+  bool use_candidates = !use_argmax && !cycle.trace &&
                         executor.CanReadCandidates() &&
                         CandidateSampling(sampler);
   std::vector<std::uint32_t> extra;
@@ -1296,10 +1301,35 @@ bool Session::DecodeStep(std::size_t max_tokens,
     } else {
       logits = executor.ReadLogits(cycle.rows.size());
     }
+    rocm::Executor::Candidates lp_candidates;
+    rocm::Executor::LogPartitions lp_parts;
+    LogprobView lp_view;
+    const LogprobView* lp_ptr = nullptr;
+    if (logprobs && (use_argmax || use_candidates)) {
+      const rocm::Executor::Candidates* lp_rows = &candidates;
+      if (use_argmax) {
+        lp_candidates = executor.ReadCandidates(cycle.rows.size(), {});
+        lp_rows = &lp_candidates;
+      }
+      lp_parts = executor.ReadLogPartitions(cycle.rows.size());
+      lp_view = {.counts = lp_rows->counts,
+                 .data = lp_rows->data,
+                 .top = lp_rows->top,
+                 .stride = lp_rows->stride,
+                 .partitions = lp_parts.values,
+                 .extra = use_candidates
+                              ? std::span<const std::uint32_t>(extra)
+                              : std::span<const std::uint32_t>{},
+                 .full = [&executor, n = cycle.rows.size()] {
+                   return executor.ReadLogits(n);
+                 }};
+      lp_ptr = &lp_view;
+    }
     if (cycle.trace) {
       cycle.trace->verified_ns = CycleTrace::Now();
     }
-    FinishCycle(cycle, logits, argmax, 0, use_candidates ? &view : nullptr);
+    FinishCycle(cycle, logits, argmax, 0, use_candidates ? &view : nullptr,
+                lp_ptr);
   } catch (const std::exception& e) {
     Reset();
     return Fail(error_msg, e.what());
@@ -1654,7 +1684,8 @@ void Session::TraceRows(Cycle& cycle, std::span<const float> logits,
 void Session::FinishCycle(Cycle& cycle, std::span<const float> logits,
                           std::span<const std::uint32_t> argmax,
                           std::uint32_t first_hidden_row,
-                          const VerifyCandidates* candidates) {
+                          const VerifyCandidates* candidates,
+                          const LogprobView* logprob_view) {
   auto& sampler = *cycle.sampler;
   auto* result = cycle.result;
   const auto& rows = cycle.rows;
@@ -1676,11 +1707,56 @@ void Session::FinishCycle(Cycle& cycle, std::span<const float> logits,
     }
     return logits.subspan(r * vocab, vocab);
   };
-  // Row r's distribution produced the token; logprobs read its full row.
+  // Row r's merged logprob candidates (top + extra, as candidate_row
+  // builds for sampling), from the F16-116 logprob view's own readback.
+  const auto logprob_candidates = [&](std::size_t r) {
+    const std::size_t row = logprob_view->first + r;
+    const auto& view = *logprob_view;
+    logprob_row_.clear();
+    const auto top = view.data.subspan(row * view.stride, view.counts[row]);
+    for (const auto& candidate : top) {
+      if (!std::ranges::binary_search(view.extra, candidate.token)) {
+        logprob_row_.push_back(candidate);
+      }
+    }
+    const auto extra = view.data.subspan(row * view.stride + view.top,
+                                         view.stride - view.top);
+    logprob_row_.insert(logprob_row_.end(), extra.begin(), extra.end());
+    return std::span<const sampling::LogitCandidate>(logprob_row_);
+  };
+  // Row r's distribution produced the token. With an F16-116 logprob
+  // view, its logprobs are rebuilt from the row's device log-partition
+  // and candidates; a row whose token sits outside its candidates (or
+  // whose candidates overflowed) falls back to its full row, exactly
+  // as before this slice.
   const auto emit = [&](TokenId token, std::size_t r) {
     if (sampler.config().logprobs) {
-      result->logprobs.push_back(*sampling::CollectLogprobs(
-          full_row(r), token, sampler.config().logprobs));
+      bool built = false;
+      if (logprob_view != nullptr &&
+          logprob_view->counts[logprob_view->first + r] !=
+              rocm::kCandidateOverflow) {
+        const auto merged = logprob_candidates(r);
+        const auto count = *sampler.config().logprobs;
+        if (merged.size() >= count &&
+            std::ranges::any_of(merged, [&](const auto& candidate) {
+              return candidate.token == token;
+            })) {
+          result->logprobs.push_back(*sampling::CollectLogprobsFromPartition(
+              logprob_view->partitions[logprob_view->first + r], merged,
+              token, sampler.config().logprobs));
+          built = true;
+        }
+      }
+      if (!built) {
+        const auto row = [&] {
+          if (!logits.empty() || candidates != nullptr) {
+            return full_row(r);
+          }
+          return logprob_view->full().subspan(r * vocab, vocab);
+        }();
+        result->logprobs.push_back(
+            *sampling::CollectLogprobs(row, token, sampler.config().logprobs));
+      }
     }
     sampler.Accept(static_cast<sampling::TokenId>(token));
     result->tokens.push_back(token);
@@ -2010,14 +2086,16 @@ bool Session::DecodeBatch(std::span<BatchDecode> decodes) {
   std::vector<std::uint8_t> sample(cycles.size(), 0);
   bool any_argmax = false;
   bool any_candidates = false;
+  bool any_logprobs = false;
   bool full = model.trace_ != nullptr || !executor.CanReadCandidates();
   std::vector<std::uint32_t> extra;
   for (const std::size_t i : active) {
     const auto& sampler = *cycles[i].sampler;
     if (sampler.config().logprobs) {
-      full = true;
-    } else if (!cycles[i].sampled &&
-               sampler.config().can_use_unmodified_argmax()) {
+      any_logprobs = true;
+    }
+    if (!cycles[i].sampled &&
+        sampler.config().can_use_unmodified_argmax()) {
       any_argmax = true;
     } else if (CandidateSampling(sampler)) {
       sample[i] = 1;
@@ -2051,6 +2129,16 @@ bool Session::DecodeBatch(std::span<BatchDecode> decodes) {
     if (any_candidates) {
       candidates = executor.ReadCandidates(tokens.size(), extra);
     }
+    // F16-116: a non-full batch with logprobs cycles reads the rows'
+    // candidates + log-partitions instead of promoting the whole batch
+    // to full rows; FinishCycle rebuilds each logprob from those.
+    rocm::Executor::LogPartitions lp_parts;
+    if (!full && any_logprobs) {
+      if (!any_candidates) {
+        candidates = executor.ReadCandidates(tokens.size(), extra);
+      }
+      lp_parts = executor.ReadLogPartitions(tokens.size());
+    }
     if (model.trace_) {
       const std::int64_t verified = CycleTrace::Now();
       for (const std::size_t i : active) {
@@ -2076,13 +2164,28 @@ bool Session::DecodeBatch(std::span<BatchDecode> decodes) {
                               return fetch().subspan(row0 * vocab,
                                                      count * vocab);
                             }};
+      Session::LogprobView lp_view;
+      const Session::LogprobView* lp_ptr = nullptr;
+      if (!full && cycles[i].sampler->config().logprobs) {
+        lp_view = {.counts = candidates.counts,
+                   .data = candidates.data,
+                   .top = candidates.top,
+                   .stride = candidates.stride,
+                   .partitions = lp_parts.values,
+                   .first = row0,
+                   .extra = extra,
+                   .full = [&fetch, row0, count, vocab] {
+                     return fetch().subspan(row0 * vocab, count * vocab);
+                   }};
+        lp_ptr = &lp_view;
+      }
       decodes[i].session->FinishCycle(
           cycles[i],
           full ? logits.subspan(row0 * vocab, count * vocab)
                : std::span<const float>{},
           !full && sample[i] == 0 ? argmax.subspan(row0, count)
                                   : std::span<const std::uint32_t>{},
-          row0, !full && sample[i] != 0 ? &view : nullptr);
+          row0, !full && sample[i] != 0 ? &view : nullptr, lp_ptr);
       row0 += static_cast<std::uint32_t>(count);
     }
   } catch (const std::exception& e) {

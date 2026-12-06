@@ -87,6 +87,7 @@ if(TARGET gufo_gemma4_hip)
       hip/ple_proj.hip.cpp
       hip/ple_inject.hip.cpp
       hip/ple_gather.hip.cpp
+      hip/logpartition.hip.cpp
       hip/wmma_gemv.hip.cpp
     OPTIONS ${_gemma4_hip_options} -fno-fast-math -ffp-contract=off
   )
@@ -279,6 +280,9 @@ _gemma4_test(graph_spec "hip;gpu;gfx1151;external-model;speculative" MODEL
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 _gemma4_test(acceptance_telemetry "hip;gpu;gfx1151;external-model;speculative" MODEL
   SOURCES tests/acceptance_telemetry_test.cpp
+  LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
+_gemma4_test(logprobs_device "hip;gpu;gfx1151;external-model" MODEL
+  SOURCES tests/logprobs_device_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 _gemma4_test(spec_regression "hip;gpu;gfx1151;external-model;speculative" MODEL
   SOURCES tests/spec_regression_test.cpp

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "hip/candidates.hpp"
+#include "hip/logpartition.hpp"
 #include "hip/device_model.hpp"
 #include "hip/kernels.hpp"
 #include "kv_cache_format.hpp"
@@ -268,6 +269,16 @@ public:
   }
   [[nodiscard]] Candidates ReadCandidates(
       std::size_t rows, std::span<const std::uint32_t> extra) const;
+  /// F16-116: one row's device-side log-partition (LogitLogPartition).
+  struct LogPartitions {
+    std::span<const double> values;
+    std::span<const std::uint32_t> flags;
+  };
+  /// The last Forward's first `rows` logit rows' log-partitions:
+  /// 8 B value + 4 B flags per row D2H, against ReadLogits' rows x vocab
+  /// x 4 B. Throws, with CollectLogprobs' messages, when a row carries a
+  /// NaN/+Inf logit or no finite logit. Valid until the next call.
+  [[nodiscard]] LogPartitions ReadLogPartitions(std::size_t rows) const;
   void CopyLogits(std::size_t rows, std::vector<float>* out) const;
   /// Post-norm hidden rows of the last Forward, [tokens][hidden].
   [[nodiscard]] const float* hidden() const noexcept { return h_; }
@@ -470,6 +481,11 @@ private:
   std::uint32_t* candidate_extra_{nullptr};
   mutable std::vector<std::uint8_t> candidate_host_;
   mutable std::vector<std::uint32_t> candidate_extra_host_;
+  /// ReadLogPartitions: device outputs and their pinned host mirrors.
+  double* logpartition_out_{nullptr};
+  std::uint32_t* logpartition_flags_{nullptr};
+  mutable std::vector<double> logpartition_host_;
+  mutable std::vector<std::uint32_t> logpartition_flags_host_;
 };
 
 /// Longest draft chain one cycle may request; verification then carries

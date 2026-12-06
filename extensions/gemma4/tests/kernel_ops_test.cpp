@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "hip/candidates.hpp"
+#include "hip/logpartition.hpp"
 #include "hip/ggml/gemm.hpp"
 #include "hip/gemv.hpp"
 #include "hip/kernels.hpp"
@@ -926,6 +927,81 @@ void CheckAttnEpilogue(std::uint32_t dim, std::uint32_t k,
   HIP_CHECK(hipFree(dcnt));
 }
 
+
+/// F16-116: LogitLogPartition against a sequential double reference at
+/// the real vocab: per-row max + log(sum(exp)) within 1e-9, the flags
+/// CollectLogprobs' error cases need, and CollectLogprobsFromPartition
+/// rebuilding the full row's logprobs from candidates + partition.
+void CheckLogitLogPartition(std::mt19937& rng) {
+  constexpr std::uint32_t kVocab = 262144;
+  constexpr std::uint32_t kRows = 4;
+  std::normal_distribution<float> normal(0.0F, 3.0F);
+  std::vector<float> logits(std::size_t{kRows} * kVocab);
+  for (float& v : logits) v = normal(rng);
+  const auto row = [&](std::uint32_t r) {
+    return std::span<float>(logits).subspan(std::size_t{r} * kVocab, kVocab);
+  };
+  row(1)[17] = std::numeric_limits<float>::infinity();
+  std::ranges::fill(row(2), -std::numeric_limits<float>::infinity());
+  row(2)[99] = -5.0F;
+  row(3)[5] = std::numeric_limits<float>::quiet_NaN();
+  float* d_logits = Device(logits);
+  double* d_out = nullptr;
+  HIP_CHECK(hipMalloc(&d_out, kRows * sizeof(double)));
+  std::uint32_t* d_flags = nullptr;
+  HIP_CHECK(hipMalloc(&d_flags, kRows * sizeof(std::uint32_t)));
+  k::LogitLogPartition(d_logits, kRows, kVocab, d_out, d_flags, nullptr);
+  const auto out = Host(d_out, kRows);
+  const auto flags = Host(d_flags, kRows);
+  for (std::uint32_t r = 0; r < kRows; ++r) {
+    const auto x = row(r);
+    const std::string name = "logpartition row " + std::to_string(r);
+    if (r == 1 || r == 3) {
+      Require((flags[r] & k::kLogPartitionNonFinite) != 0,
+              name + " non-finite flag");
+      continue;
+    }
+    Require(flags[r] == 0, name + " flags clean");
+    double maximum = -std::numeric_limits<double>::infinity();
+    for (const float v : x) maximum = std::max(maximum, static_cast<double>(v));
+    double sum = 0.0;
+    for (const float v : x) {
+      if (std::isfinite(v)) sum += std::exp(static_cast<double>(v) - maximum);
+    }
+    const double want = maximum + std::log(sum);
+    Require(std::abs(out[r] - want) < 1e-9, name + " partition value");
+    if (r == 0) {
+      // Rebuild the full row's logprobs from the top-64 candidates.
+      std::vector<std::uint32_t> order(kVocab);
+      for (std::uint32_t i = 0; i < kVocab; ++i) order[i] = i;
+      std::ranges::partial_sort(order, order.begin() + 64, [&](auto a, auto b) {
+        return x[a] == x[b] ? a < b : x[a] > x[b];
+      });
+      std::vector<gufo::sampling::LogitCandidate> candidates;
+      for (std::uint32_t i = 0; i < 64; ++i)
+        candidates.push_back({order[i], x[order[i]]});
+      const std::uint32_t selected = order[3];
+      const auto full = gufo::sampling::CollectLogprobs(x, selected, 20);
+      const auto rebuilt = gufo::sampling::CollectLogprobsFromPartition(
+          out[r], candidates, selected, 20);
+      Require(rebuilt.has_value() && rebuilt->top.size() == full->top.size(),
+              name + " rebuilt shape");
+      Require(std::abs(rebuilt->selected.logprob - full->selected.logprob) <
+                  1e-9,
+              name + " rebuilt selected");
+      for (std::size_t i = 0; i < full->top.size(); ++i) {
+        Require(rebuilt->top[i].token == full->top[i].token &&
+                    std::abs(rebuilt->top[i].logprob - full->top[i].logprob) <
+                        1e-9,
+                name + " rebuilt top");
+      }
+    }
+  }
+  HIP_CHECK(hipFree(d_logits));
+  HIP_CHECK(hipFree(d_out));
+  HIP_CHECK(hipFree(d_flags));
+}
+
 int main() {
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
@@ -952,5 +1028,6 @@ int main() {
     CheckElementwise();
     CheckFusedQuantize(rng);
     CheckLogitCandidates(rng);
+    CheckLogitLogPartition(rng);
   });
 }

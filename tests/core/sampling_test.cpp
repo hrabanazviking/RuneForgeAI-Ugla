@@ -548,6 +548,72 @@ void TestRawLogprobs() {
   }
 }
 
+
+// F16-116: the partition form must rebuild CollectLogprobs exactly (the
+// same selected/top tokens; logprobs equal up to the partition sum's
+// double accumulation order, graded at 1e-9 here on a sequential sum).
+void TestLogprobsFromPartition() {
+  using gufo::sampling::CollectLogprobs;
+  using gufo::sampling::CollectLogprobsFromPartition;
+  using gufo::sampling::LogitCandidate;
+  std::vector<float> logits(4096);
+  std::uint64_t state = 0x9E3779B97F4A7C15ULL;
+  for (float& v : logits) {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    v = static_cast<float>(static_cast<std::int64_t>(state % 20001) - 10000) /
+        997.0F;
+  }
+  logits[7] = 30.0F;    // the row max, mid-table
+  logits[4000] = 30.0F; // an exact tie at the top
+  const double maximum = 30.0;
+  double sum = 0.0;
+  for (const float v : logits) sum += std::exp(static_cast<double>(v) - maximum);
+  const double partition = maximum + std::log(sum);
+  std::vector<std::uint32_t> order(logits.size());
+  for (std::uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::ranges::partial_sort(order, order.begin() + 64, [&](auto a, auto b) {
+    return logits[a] == logits[b] ? a < b : logits[a] > logits[b];
+  });
+  std::vector<LogitCandidate> candidates;
+  for (std::uint32_t i = 0; i < 64; ++i)
+    candidates.push_back({order[i], logits[order[i]]});
+  candidates.push_back({1234, logits[1234]});  // an "extra" entry
+  for (const std::uint32_t selected : {7U, 4000U, 1234U, 0U}) {
+    if (selected == 0U &&
+        std::ranges::find(candidates, selected, &LogitCandidate::token) ==
+            candidates.end())
+      continue;  // token 0 is only graded when it holds a candidate entry
+    const auto full = CollectLogprobs(logits, selected, 20);
+    const auto rebuilt =
+        CollectLogprobsFromPartition(partition, candidates, selected, 20);
+    Expect(rebuilt.has_value(), "partition logprobs present");
+    Expect(rebuilt->selected.token == full->selected.token &&
+               std::abs(rebuilt->selected.logprob - full->selected.logprob) <
+                   1e-9,
+           "partition selected logprob matches the full row");
+    Expect(rebuilt->top.size() == full->top.size(), "partition top size");
+    for (std::size_t i = 0; i < full->top.size(); ++i) {
+      Expect(rebuilt->top[i].token == full->top[i].token &&
+                 std::abs(rebuilt->top[i].logprob - full->top[i].logprob) <
+                     1e-9,
+             "partition top logprobs match the full row");
+    }
+  }
+  const auto zero = CollectLogprobsFromPartition(partition, candidates, 7, 0);
+  Expect(zero && zero->top.empty(), "partition count zero is selected-only");
+  Expect(!CollectLogprobsFromPartition(partition, candidates, 7, std::nullopt),
+         "partition disabled collection does no work");
+  bool failed = false;
+  try {
+    (void)CollectLogprobsFromPartition(partition, candidates, 3999, 20);
+  } catch (const std::invalid_argument&) {
+    failed = true;
+  }
+  Expect(failed, "partition selection outside candidates fails explicitly");
+}
+
 // The constrained top-k fast path and the compact-candidate path must equal
 // masking the full row and sampling it without the constraint.
 void TestConstrainedTopKMatchesMaskedRow() {
@@ -740,6 +806,7 @@ int main() {
   TestConstrainedTopKMatchesMaskedRow();
   TestBlockMaximum();
   TestRawLogprobs();
+  TestLogprobsFromPartition();
   TestReasoningBudgetForcesTheEnd();
   TestReasoningBudgetWaitsForOpener();
   TestEarlyEndAndNoBudget();

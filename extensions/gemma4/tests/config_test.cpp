@@ -619,6 +619,28 @@ void CheckSharedKvConfig() {
           "all layers sharing KV (error: " + error + ")");
 }
 
+/// F16-105: SharedKvSource must never name a shared-KV tail layer. On an
+/// E4B-shaped target (the trailing shared_kv_layers own no KV) the sources
+/// are the last KV-owning layers of each kind; the pre-fix code returned
+/// tail layers, whose null attn_k_norm faulted the first E4B draft
+/// generation (HSA, QueryPostWaveKernel).
+void CheckSharedKvSource() {
+  g4::Config draft;
+  draft.num_layers = 4;
+  draft.sliding = {1, 0, 1, 0};
+  g4::Config target;
+  target.num_layers = 6;
+  target.shared_kv_layers = 2;  // Layers 4 and 5 own no KV.
+  target.sliding = {1, 0, 1, 0, 1, 0};
+  Require(draft.SharedKvSource(0, target) == 2,
+          "sliding draft reads the last KV-owning sliding layer");
+  Require(draft.SharedKvSource(1, target) == 3,
+          "global draft reads the last KV-owning global layer");
+  Require(draft.SharedKvSource(2, target) == 2 &&
+              draft.SharedKvSource(3, target) == 3,
+          "every draft layer's KV source owns KV");
+}
+
 }  // namespace
 
 int main() {
@@ -630,6 +652,7 @@ int main() {
     CheckExpertWeights();
     CheckPerLayerConfig();
     CheckSharedKvConfig();
+    CheckSharedKvSource();
     CheckPleWeights();
     CheckPleE2bGeometry();
     CheckSharedKvWeights();

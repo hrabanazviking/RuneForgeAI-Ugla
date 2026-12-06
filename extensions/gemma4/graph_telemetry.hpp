@@ -29,6 +29,19 @@ struct GraphTelemetry {
   std::uint64_t replays{0};    ///< exec-graph launches on a hit key
   std::uint64_t recaptures{0};  ///< captures that replaced a stale key
   std::uint64_t fallbacks{0};   ///< forwards served eager instead
+  // F16-109: speculative-verify graph accounting. A verify forward
+  // is graph-shaped only inside a fixed-shape bucket: single segment,
+  // rows in [2, kMaxGraphStagedTokens] (bucket = exact row count =
+  // draft length + 1 + siblings, all frozen in the capture key), no
+  // images/hooks/fences/tap. attempts_by_rows[r] counts verify
+  // forwards offered at width r; captures/replays/fallbacks split
+  // the verify subset of the totals above so a serve hit rate
+  // (replays / (captures + replays)) is computable per bucket.
+  std::uint64_t verify_attempts{0};
+  std::uint64_t verify_captures{0};
+  std::uint64_t verify_replays{0};
+  std::uint64_t verify_fallbacks{0};
+  std::uint64_t verify_attempts_by_rows[17]{};
   std::string last_fallback_reason;
   std::vector<std::string> fallback_reasons_seen;
 

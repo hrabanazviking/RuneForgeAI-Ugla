@@ -389,13 +389,24 @@ private:
     hipGraph_t graph{nullptr};
     hipGraphExec_t exec{nullptr};
     std::uint32_t position{0};
+    // F16-109: the verify bucket shape. rows == 1 is the F16-054
+    // decode bucket; rows in [2, kMaxGraphStagedTokens] is a verify
+    // bucket (fixed shape per draft length: rows = 1 + drafts +
+    // copies + siblings at capture). siblings rides in the key
+    // because sibling rows attend spare keys -- a function of
+    // (position, rows, siblings), all frozen at capture.
+    std::uint32_t rows{1};
+    std::uint32_t siblings{0};
     std::vector<std::uint32_t> logit_rows;
     std::uint64_t last_used{0};
   };
   static constexpr std::size_t kMaxGraphEntries = 128;
   GraphTelemetry graph_telemetry_;
   bool graph_enabled_{false};
-  std::int32_t* graph_token_host_{nullptr};  ///< pinned, 1 token
+  /// F16-109: widest staged forward = widest verify bucket
+  /// (1 + kMaxDraftTokens rows); the F16-054 decode step stages 1.
+  static constexpr std::size_t kMaxGraphStagedTokens = 16;  // 1 + 15
+  std::int32_t* graph_token_host_{nullptr};  ///< pinned, staged tokens
   std::vector<GraphEntry> graph_entries_;
   const KvCache* graph_entries_cache_{nullptr};
   std::uint64_t graph_clock_{0};

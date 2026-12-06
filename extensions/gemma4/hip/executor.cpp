@@ -445,7 +445,10 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
   // buffer is sized once here, outside any window) are set up at
   // construction, never inside a forward.
   if (GraphDecodeRequested() && !model.config().HasExperts()) {
-    HIP_CHECK(hipHostMalloc(&graph_token_host_, sizeof(std::int32_t)));
+    static_assert(kMaxGraphStagedTokens == kMaxDraftTokens + 1,
+                  "graph staging must hold the widest verify bucket");
+    HIP_CHECK(hipHostMalloc(&graph_token_host_,
+                            kMaxGraphStagedTokens * sizeof(std::int32_t)));
     if (copy_runs_ == nullptr) {
       copy_runs_capacity_ = 1024;
       HIP_CHECK(hip::AllocateDevice(
@@ -883,6 +886,23 @@ void DestroyGraphPair(hipGraph_t graph, hipGraphExec_t exec) noexcept {
 }
 }  // namespace
 
+// F16-109: TryGraphForward also captures the speculative VERIFY
+// step. Speculation's variable shapes are graph-capture poison, so
+// the verify interaction is bucketed, never discovered: a verify
+// forward is eligible only as one fixed shape per draft length --
+// single segment, rows in [2, kMaxGraphStagedTokens], the key
+// (cache, first_position, rows, siblings, logit-row shape). Every
+// position-bearing argument of a verify forward is a function of
+// that key (row i sits at first_position + i; sibling i attends at
+// first_position + 1 + i and writes its spare key at
+// first_position + rows - siblings + i), and every row's token is
+// data staged through the pinned buffer, so a replay verifies new
+// drafts at the captured position/shape exactly as eager would.
+// Wider verify forwards, batched multi-segment forwards and
+// prefill stay eager by design (uncounted); an eligible shape that
+// fails capture, or a decode/verify shape carrying images, hooks,
+// fences or a tap, is a LOUD counted fallback, never silent.
+//
 // F16-054 graph decode. The captured region is the WHOLE Forward
 // interior for a single-token, single-session decode step: token
 // H2D (from the pinned staging buffer, B3), embedding, PLE gather +
@@ -914,22 +934,36 @@ bool Executor::TryGraphForward(std::span<const Segment> segments,
                                std::span<const std::uint32_t> logit_rows) {
   graph_telemetry_.attempts += 1;
   const Segment& seg = segments[0];
+  const std::size_t rows = tokens.size();
+  const bool verify = rows > 1;
+  if (verify) {
+    graph_telemetry_.verify_attempts += 1;
+    if (rows < std::size(graph_telemetry_.verify_attempts_by_rows)) {
+      graph_telemetry_.verify_attempts_by_rows[rows] += 1;
+    }
+  }
   if (graph_entries_cache_ != seg.cache) {
     ReleaseGraph();
     graph_entries_cache_ = seg.cache;
   }
-  // Stage the token through the pinned buffer: the captured memcpy
-  // node's source address is graph_token_host_ forever (B3).
-  *graph_token_host_ = tokens[0];
-  const std::span<const std::int32_t> staged(graph_token_host_, 1);
+  // Stage the tokens through the pinned buffer: the captured memcpy
+  // node's source address is graph_token_host_ forever (B3). For a
+  // verify forward (F16-109) ALL rows are staged: the draft tokens
+  // are data at replay exactly as the decode token is, so a replay
+  // verifies whatever drafts are staged at the captured position
+  // and bucket shape against the cache's current contents.
+  for (std::size_t i = 0; i < rows; ++i) graph_token_host_[i] = tokens[i];
+  const std::span<const std::int32_t> staged(graph_token_host_, rows);
   for (GraphEntry& entry : graph_entries_) {
-    if (entry.position == seg.first_position &&
+    if (entry.position == seg.first_position && entry.rows == rows &&
+        entry.siblings == seg.siblings &&
         entry.logit_rows.size() == logit_rows.size() &&
         std::equal(entry.logit_rows.begin(), entry.logit_rows.end(),
                    logit_rows.begin())) {
       if (hipGraphLaunch(entry.exec, stream_) == hipSuccess) {
         entry.last_used = ++graph_clock_;
         graph_telemetry_.replays += 1;
+        if (verify) graph_telemetry_.verify_replays += 1;
         return true;
       }
       graph_telemetry_.NoteFallback("hipGraphLaunch failed on replay");
@@ -993,10 +1027,13 @@ bool Executor::TryGraphForward(std::span<const Segment> segments,
   entry.graph = captured;
   entry.exec = exec;
   entry.position = seg.first_position;
+  entry.rows = static_cast<std::uint32_t>(rows);
+  entry.siblings = seg.siblings;
   entry.logit_rows.assign(logit_rows.begin(), logit_rows.end());
   entry.last_used = ++graph_clock_;
   graph_entries_.push_back(std::move(entry));
   graph_telemetry_.captures += 1;
+  if (verify) graph_telemetry_.verify_captures += 1;
   return true;
 }
 
@@ -1004,24 +1041,37 @@ void Executor::Forward(std::span<const Segment> segments,
                        std::span<const std::int32_t> tokens,
                        std::span<const std::uint32_t> logit_rows,
                        std::span<const ImageRows> images) {
-  if (graph_enabled_ && segments.size() == 1 && tokens.size() == 1 &&
-      segments[0].rows == 1 && segments[0].siblings == 0 &&
-      images.empty() && fences_ == nullptr && tap_sink_ == nullptr &&
-      segments[0].cache->hooks == nullptr) {
+  if (graph_enabled_ && segments.size() == 1 && images.empty() &&
+      fences_ == nullptr && tap_sink_ == nullptr &&
+      segments[0].cache->hooks == nullptr &&
+      segments[0].rows == tokens.size() &&
+      ((tokens.size() == 1 && segments[0].siblings == 0) ||
+       (tokens.size() >= 2 &&
+        tokens.size() <= kMaxGraphStagedTokens))) {
+    // F16-054 decode bucket (rows == 1) and the F16-109 verify
+    // buckets (rows in [2, kMaxGraphStagedTokens]: one fixed shape
+    // per draft length). A verify forward wider than the widest
+    // bucket is out of scope by design and runs eager uncounted,
+    // like prefill.
     if (TryGraphForward(segments, tokens, logit_rows)) {
       return;
     }
     // Loud fallback already counted in graph_telemetry_; run eager.
+    if (tokens.size() > 1) graph_telemetry_.verify_fallbacks += 1;
   } else if (graph_enabled_ && segments.size() == 1 &&
-             tokens.size() == 1 && segments[0].rows == 1) {
-    // Decode-shaped but carrying images, siblings, hooks, fences or
-    // a tap: out of the graph's scope, and worth one loud line -- a
-    // decode step that silently never graphs is the defect class
-    // this telemetry exists to catch. Plain prefill/batched
-    // forwards (rows != 1) are out of scope by design and are not
-    // fallbacks; they run eager uncounted.
+             ((tokens.size() == 1 && segments[0].rows == 1) ||
+              (tokens.size() >= 2 &&
+               tokens.size() <= kMaxGraphStagedTokens &&
+               segments[0].rows == tokens.size()))) {
+    // Decode- or verify-shaped but carrying images, siblings on a
+    // decode step, hooks, fences or a tap: out of the graph's scope,
+    // and worth one loud line -- a step that silently never graphs
+    // is the defect class this telemetry exists to catch. Plain
+    // prefill/batched forwards are out of scope by design and are
+    // not fallbacks; they run eager uncounted.
     graph_telemetry_.NoteFallback(
-        "decode step carries images/siblings/hooks/fences/tap");
+        "decode/verify step carries images/siblings/hooks/fences/tap");
+    if (tokens.size() > 1) graph_telemetry_.verify_fallbacks += 1;
   }
   ForwardEager(segments, tokens, logit_rows, images);
 }

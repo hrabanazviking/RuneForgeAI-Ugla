@@ -1332,6 +1332,14 @@ void Session::SyncPleStats() const {
   stats_.graph_replays = graph.replays;
   stats_.graph_recaptures = graph.recaptures;
   stats_.graph_fallbacks = graph.fallbacks;
+  stats_.graph_verify_attempts = graph.verify_attempts;
+  stats_.graph_verify_captures = graph.verify_captures;
+  stats_.graph_verify_replays = graph.verify_replays;
+  stats_.graph_verify_fallbacks = graph.verify_fallbacks;
+  for (std::size_t r = 0; r < std::size(stats_.graph_verify_attempts_by_rows);
+       ++r) {
+    stats_.graph_verify_attempts_by_rows[r] = graph.verify_attempts_by_rows[r];
+  }
 }
 
 std::span<const float> Session::Logits() const {

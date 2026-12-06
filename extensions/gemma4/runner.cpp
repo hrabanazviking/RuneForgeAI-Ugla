@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -627,7 +628,9 @@ public:
     sampler.CopyDrawStateFrom(working);
     ext::TextDecodeStep step;
     AppendTokens(decoded, state.stop_at_eos(), &step);
-    Count(before, session.Statistics(), &step);
+    const auto after = session.Statistics();
+    Count(before, after, &step);
+    LogGraph(before, after);
     return step;
   }
 
@@ -709,7 +712,9 @@ public:
       }
       decodes[i].sampler.get().CopyDrawStateFrom(working[k]);
       AppendTokens(results[i], batch[k].stop_at_eos, &step);
-      Count(before[i], batch[k].session->Statistics(), &step);
+      const auto after_b = batch[k].session->Statistics();
+      Count(before[i], after_b, &step);
+      LogGraph(before[i], after_b);
       step.execution_plan = plan;
     }
     return steps;
@@ -855,6 +860,39 @@ private:
                                   .logprobs = logprobs(i)});
     }
   }
+  // F16-109: the serve-side graph+spec surface. Per speculative
+  // step, the graph telemetry delta lands on stderr (the serve log)
+  // whenever the graph path was offered anything, so a serve run's
+  // verify capture hit rate is filed from the log, not guessed:
+  // hit rate = vreplays / (vcaptures + vreplays) over the run.
+  static void LogGraph(const Session::SpeculativeStats& before,
+                       const Session::SpeculativeStats& after) {
+    // Fire on fallback deltas too: in serve the continuation
+    // adapter's fences make every forward graph-ineligible, so
+    // attempts stay 0 while fallbacks accumulate -- the hit rate
+    // (0 captures) must still be filed, not silently absent.
+    if (after.graph_attempts == before.graph_attempts &&
+        after.graph_fallbacks == before.graph_fallbacks)
+      return;
+    std::fprintf(
+        stderr,
+        "GRAPH_SPEC attempts=%llu captures=%llu replays=%llu "
+        "fallbacks=%llu vattempts=%llu vcaptures=%llu vreplays=%llu "
+        "vfallbacks=%llu\n",
+        (unsigned long long)(after.graph_attempts - before.graph_attempts),
+        (unsigned long long)(after.graph_captures - before.graph_captures),
+        (unsigned long long)(after.graph_replays - before.graph_replays),
+        (unsigned long long)(after.graph_fallbacks - before.graph_fallbacks),
+        (unsigned long long)(after.graph_verify_attempts -
+                             before.graph_verify_attempts),
+        (unsigned long long)(after.graph_verify_captures -
+                             before.graph_verify_captures),
+        (unsigned long long)(after.graph_verify_replays -
+                             before.graph_verify_replays),
+        (unsigned long long)(after.graph_verify_fallbacks -
+                             before.graph_verify_fallbacks));
+  }
+
   static void Count(const Session::SpeculativeStats& before,
                     const Session::SpeculativeStats& after,
                     ext::TextDecodeStep* step) {

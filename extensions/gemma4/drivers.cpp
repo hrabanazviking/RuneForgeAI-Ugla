@@ -261,6 +261,17 @@ int Generate(const ext::TextPromptOptions& opt, Model& model, Session& session,
                 << " last_request_drafted=" << stats.last_request_drafted
                 << " last_request_accepted=" << stats.last_request_accepted
                 << '\n';
+      if (stats.graph_attempts > 0 || stats.graph_fallbacks > 0) {
+        std::cout << "[GraphSpec]: attempts=" << stats.graph_attempts
+                  << " captures=" << stats.graph_captures
+                  << " replays=" << stats.graph_replays
+                  << " fallbacks=" << stats.graph_fallbacks
+                  << " verify_attempts=" << stats.graph_verify_attempts
+                  << " verify_captures=" << stats.graph_verify_captures
+                  << " verify_replays=" << stats.graph_verify_replays
+                  << " verify_fallbacks=" << stats.graph_verify_fallbacks
+                  << '\n';
+      }
     }
     {
       const auto& stats = session.Statistics();

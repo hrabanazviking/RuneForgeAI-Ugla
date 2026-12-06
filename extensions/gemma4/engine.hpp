@@ -379,6 +379,14 @@ public:
     std::uint64_t graph_replays{0};
     std::uint64_t graph_recaptures{0};
     std::uint64_t graph_fallbacks{0};
+    /// F16-109 verify-bucket split of the graph totals above:
+    /// serve hit rate = graph_verify_replays /
+    /// (graph_verify_captures + graph_verify_replays).
+    std::uint64_t graph_verify_attempts{0};
+    std::uint64_t graph_verify_captures{0};
+    std::uint64_t graph_verify_replays{0};
+    std::uint64_t graph_verify_fallbacks{0};
+    std::uint64_t graph_verify_attempts_by_rows[17]{};
     std::uint64_t small_head_cycles{0};
     std::uint64_t small_head_drafted{0};
     std::uint64_t small_head_accepted{0};

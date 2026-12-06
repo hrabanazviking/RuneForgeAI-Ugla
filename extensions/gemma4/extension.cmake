@@ -274,6 +274,9 @@ _gemma4_test(mtp_precision "hip;gpu;gfx1151;external-model;speculative" MODEL
 _gemma4_test(graph_decode "hip;gpu;gfx1151;external-model" MODEL
   SOURCES tests/graph_decode_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
+_gemma4_test(graph_spec "hip;gpu;gfx1151;external-model;speculative" MODEL
+  SOURCES tests/graph_spec_test.cpp
+  LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 _gemma4_test(vision_encoder "hip;gpu;gfx1151;vision;external-model" MODEL
   SOURCES tests/vision_encoder_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4_reference gufo_gemma4 gufo_ext_hip)

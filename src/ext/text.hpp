@@ -804,6 +804,11 @@ enum class TextSpeculativeBackend : std::uint8_t {
   /// tokens copied from earlier context (providers that support it
   /// declare `lookup` among their speculative backends).
   kLookup,
+  /// F16-107 combined drafting: MTP and prompt-lookup composed in one
+  /// verify step (providers that support it declare `combined` among
+  /// their speculative backends; the MTP draft model is required, lookup
+  /// drafts come from the request's own context).
+  kCombined,
 };
 
 enum class TextDFlashDraftPolicy : std::uint8_t {

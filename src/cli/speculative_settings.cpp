@@ -98,6 +98,10 @@ ext::TextSpeculativeConfig SpeculativeConfigFor(
   } else if (backend == "lookup") {
     // Prompt lookup drafts from the request's own context: no draft model.
     config.backend = ext::TextSpeculativeBackend::kLookup;
+  } else if (backend == "combined") {
+    // F16-107: lookup + MTP composed; the draft model is the MTP head.
+    config.backend = ext::TextSpeculativeBackend::kCombined;
+    config.draft_model_path = mtp_model_path;
   } else {
     throw std::invalid_argument("speculative backend '" + std::string(backend) +
                                 "' is not supported");
@@ -117,6 +121,8 @@ void RequireDraftModel(std::string_view backend,
     return;
   }
   throw std::invalid_argument(backend == "mtp" ? "MTP requires --mtp-model"
+                              : backend == "combined"
+                                  ? "Combined drafting requires --mtp-model"
                               : backend == "dflash2"
                                   ? "DFlash2 requires --dflash-model"
                                   : "DSpark requires --dspark-model");

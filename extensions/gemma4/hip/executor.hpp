@@ -54,6 +54,10 @@ using DraftProposer = std::function<DraftProposal(const MtpCandidateLogits&)>;
 struct KvCache {
   ~KvCache();
   void* allocation{nullptr};
+  /// F16-118: host pointer of a pinned-placement allocation (the
+  /// hipHostMalloc pointer `allocation` was derived from); null under
+  /// the device/managed placements, where `allocation` is hipFree'd.
+  void* allocation_host{nullptr};
   std::size_t bytes{0};
   std::uint32_t max_context{0};
   std::uint32_t ring{0};

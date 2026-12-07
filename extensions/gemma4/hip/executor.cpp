@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <gufo/ext/experimental/hip_utils.hpp>
+#include <gufo/ext/experimental/kv_placement.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <initializer_list>
 #include <limits>
@@ -197,7 +198,10 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
 }  // namespace
 
 KvCache::~KvCache() {
-  if (allocation != nullptr) {
+  // F16-118: free through the placement the cache was allocated with.
+  if (allocation_host != nullptr) {
+    hip::LogCleanupError(hipHostFree(allocation_host));
+  } else if (allocation != nullptr) {
     hip::LogCleanupError(hipFree(allocation));
   }
 }
@@ -547,14 +551,20 @@ std::unique_ptr<KvCache> Executor::CreateCache(std::uint32_t max_context,
   cache->bytes =
       CacheBytes(c, max_context, ring_, key_widths_, model_.vocab_size(),
                  draft_table_bytes(), kv_format_);
-  if (hip::AllocateDevice(&cache->allocation, cache->bytes) != hipSuccess) {
+  // F16-118: KV placement (GUFO_KV_PLACEMENT; default device -- the
+  // measured winner, KV_PLACEMENT.md). Placement only: CacheBytes is
+  // unchanged, so the F16-117 admission accounting is unaffected.
+  hip::KvAllocation kv_alloc;
+  if (hip::AllocateKv(cache->bytes, hip::KvPlacementFromEnv(), &kv_alloc) !=
+      hipSuccess) {
     if (error_msg != nullptr) {
       *error_msg = "KV cache allocation failed (" +
                    std::to_string(cache->bytes) + " bytes)";
     }
-    cache->allocation = nullptr;
     return nullptr;
   }
+  cache->allocation = kv_alloc.device;
+  cache->allocation_host = kv_alloc.host;
   auto* at = static_cast<std::uint8_t*>(cache->allocation);
   for (std::uint32_t l = 0; l < c.num_layers; ++l) {
     const std::size_t slots =

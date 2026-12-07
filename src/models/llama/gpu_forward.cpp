@@ -9,6 +9,7 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
 
+#include "src/core/hip/kv_placement.hpp"
 #include "src/families/llama/kernels/ops.hpp"
 #include "src/families/llama/llama_config/rope_math.hpp"
 #include "src/models/llama/routes.hpp"
@@ -65,10 +66,22 @@ struct LlamaGpuForward::Impl {
   explicit Impl(const LlamaModelWeights& w, std::uint32_t ctx)
       : weights(w), max_context(ctx) {}
 
+  // F16-118: KV placement allocations (freed via hip::FreeKv).
+  hip::KvAllocation k_alloc{};
+  hip::KvAllocation v_alloc{};
+  bool kv_placed = false;
+
   ~Impl() {
     for (auto& [_, e] : deq_cache) hipFree(e.dev);
     for (auto& [_, t] : uploaded) hipFree(t.dev);
-    for (float* p : {k_cache, v_cache, deq_scratch, x, residual, q, k, v,
+    if (kv_placed) {
+      (void)hip::FreeKv(k_alloc);
+      (void)hip::FreeKv(v_alloc);
+    } else {
+      if (k_cache) hipFree(k_cache);
+      if (v_cache) hipFree(v_cache);
+    }
+    for (float* p : {deq_scratch, x, residual, q, k, v,
                      attn, gate, up, mid, xb, rb, qb, kb, vb, ab, gb, ub, mb,
                      last_hidden_dev, logits_dev}) {
       if (p) hipFree(p);
@@ -222,8 +235,25 @@ LlamaGpuForward::LlamaGpuForward(const LlamaModelWeights& weights,
     return hipMalloc(reinterpret_cast<void**>(p), n * sizeof(float)) ==
            hipSuccess;
   };
+  // F16-118: the K/V caches take the selected KV placement
+  // (GUFO_KV_PLACEMENT; default device -- the measured winner,
+  // KV_PLACEMENT.md); every other buffer keeps plain hipMalloc.
+  // Placement only: same element counts, layout and numerics.
+  hip::KvAllocation k_alloc, v_alloc;
+  const bool kv_ok =
+      hip::AllocateKv(cache_elems * sizeof(float),
+                      hip::KvPlacementFromEnv(), &k_alloc) == hipSuccess &&
+      hip::AllocateKv(cache_elems * sizeof(float),
+                      hip::KvPlacementFromEnv(), &v_alloc) == hipSuccess;
+  if (kv_ok) {
+    impl->k_alloc = k_alloc;
+    impl->v_alloc = v_alloc;
+    impl->kv_placed = true;
+    impl->k_cache = static_cast<float*>(k_alloc.device);
+    impl->v_cache = static_cast<float*>(v_alloc.device);
+  }
   const bool ok =
-      alloc(&impl->k_cache, cache_elems) && alloc(&impl->v_cache, cache_elems) &&
+      kv_ok &&
       alloc(&impl->deq_scratch, max_tensor_elems) && alloc(&impl->x, hidden) &&
       alloc(&impl->residual, hidden) && alloc(&impl->q, qw) &&
       alloc(&impl->k, kvw) && alloc(&impl->v, kvw) && alloc(&impl->attn, qw) &&

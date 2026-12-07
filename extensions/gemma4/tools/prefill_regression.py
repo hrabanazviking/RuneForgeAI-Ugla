@@ -31,7 +31,10 @@
 # F16-064's decode battery. Below 0.97x is signal and FAILS; above
 # 1.03x is ABOVE_BAND (an improvement to re-baseline deliberately,
 # never a failure). Contention guard mirrors F16-064: the llama
-# pp512 control leg runs twice (start and end of the runner); drift
+# pp512 control leg runs twice, adjacent at the start of the runner
+# (F16-120-124 diagnosis: a start-vs-end pair straddles this APU's
+# boost-to-sustained power transition and false-fires at ~0.93 on
+# an idle machine; later legs are guarded absolutely vs baseline); drift
 # beyond +/-3%, or a control mean itself below 0.97x baseline
 # (uniform contention, e.g. the resident Gufo serving), withholds
 # the verdict as CONTENTION_SUSPECT (exit 2).

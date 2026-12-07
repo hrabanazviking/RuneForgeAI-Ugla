@@ -104,6 +104,7 @@
     "gemma4_prefill_decode_consistency_test": {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_chunked_prefill_boundary_test": {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_kernel_ops_test":         {"requires": ["hip", "testing"], "role": "test"},
+    "gemma4_norm_variance_ops_test":  {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_moe_ops_test":            {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_projection_ops_test":     {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_target_test":             {"requires": ["hip", "testing"], "role": "test"},

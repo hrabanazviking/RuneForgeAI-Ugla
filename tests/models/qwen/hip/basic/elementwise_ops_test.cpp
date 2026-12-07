@@ -20,6 +20,7 @@
 #include "src/core/quant/ggml_dequant.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
+#include "src/families/qwen/kernels/ops/prefill_fp16.hpp"
 #include "src/models/qwen/modules/ffn.hpp"
 #include "src/models/qwen/modules/layer_view.hpp"
 #include "src/models/qwen/modules/module_ctx.hpp"
@@ -135,6 +136,88 @@ void TestGpuBatchedRMSNorm() {
   }
 }
 
+void TestGpuRMSNormAdversarialFp16Overflow() {
+  // F16-132: activations x100 -- pattern peaks ~300, whose squares
+  // (~9e4) exceed the FP16 maximum 65,504. An FP16 sum-of-squares
+  // would overflow to inf; every norm below accumulates in FP32
+  // (docs/internal/NORM_VARIANCE.md), so the outputs must stay
+  // finite and match the FP64 formula. Premise asserted first.
+  const auto pattern = [](std::size_t n) {
+    std::vector<float> v(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      v[i] = 100.0F * (3.0F * std::sin(static_cast<float>(i) * 0.37F) +
+                       1.5F * std::cos(static_cast<float>(i) * 1.13F));
+    }
+    return v;
+  };
+  {
+    float peak = 0.0F;
+    for (float v : pattern(64)) peak = std::max(peak, std::fabs(v));
+    const _Float16 sq = static_cast<_Float16>(peak * peak);
+    gufo::test::Expect(!std::isfinite(static_cast<float>(sq)),
+                       "F16-132 premise: peak square must overflow FP16");
+  }
+  const auto reference = [](const float* x, const float* w, std::size_t n) {
+    double ss = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+      ss += static_cast<double>(x[i]) * x[i];
+    const double inv = 1.0 / std::sqrt(ss / static_cast<double>(n) + 1e-6);
+    std::vector<float> y(n);
+    for (std::size_t i = 0; i < n; ++i)
+      y[i] = static_cast<float>(x[i] * inv * (w ? w[i] : 1.0F));
+    return y;
+  };
+  // Per-head RMSNorm (the QK-norm shape) at head_dim 256 and 512.
+  for (const std::uint32_t head_dim : {256U, 512U}) {
+    constexpr std::uint32_t heads = 4;
+    const auto input = pattern(std::size_t{heads} * head_dim);
+    std::vector<float> weight(head_dim);
+    for (std::uint32_t i = 0; i < head_dim; ++i)
+      weight[i] = 1.0F + 0.001F * static_cast<float>(i % 19);
+    gufo::test::DeviceBuffer<float> in(input), w(weight);
+    gufo::test::DeviceBuffer<float> out(input.size());
+    gufo::hip::LaunchPerHeadRMSNorm(in.data(), w.data(), out.data(), heads,
+                                    head_dim, 1e-6F);
+    const auto actual = out.CopyToHost();
+    for (std::uint32_t h = 0; h < heads; ++h) {
+      const auto expected =
+          reference(input.data() + h * head_dim, weight.data(), head_dim);
+      gufo::test::ExpectSpanNear(
+          expected,
+          std::span<const float>(actual).subspan(h * head_dim, head_dim),
+          1e-3F, "per-head RMSNorm at x100");
+    }
+  }
+  // The FP16-output prefill norm: FP32 input, FP32 variance, half
+  // storage out -- at x100 the half outputs must be the FP64
+  // formula's values rounded to half, never NaN from an inf scale.
+  for (const std::size_t dim : {256U, 5120U}) {
+    constexpr std::size_t rows = 3;
+    const auto input = pattern(rows * dim);
+    std::vector<float> weight(dim, 1.0F);
+    gufo::test::DeviceBuffer<float> in(input), w(weight);
+    gufo::test::DeviceBuffer<std::uint16_t> out(rows * dim);
+    gufo::hip::LaunchBatchedRMSNormFp16(in.data(), nullptr, w.data(),
+                                        nullptr, out.data(), rows, dim,
+                                        1e-6F, nullptr);
+    const auto actual = out.CopyToHost();
+    for (std::size_t r = 0; r < rows; ++r) {
+      const auto expected =
+          reference(input.data() + r * dim, weight.data(), dim);
+      for (std::size_t i = 0; i < dim; ++i) {
+        _Float16 hv;
+        const std::uint16_t bits = actual[r * dim + i];
+        std::memcpy(&hv, &bits, sizeof(hv));
+        const float got = static_cast<float>(hv);
+        gufo::test::Expect(std::isfinite(got),
+                           "FP16-output RMSNorm non-finite at x100");
+        gufo::test::ExpectNear(expected[i], got, 0.05F,
+                               "FP16-output RMSNorm at x100");
+      }
+    }
+  }
+}
+
 void TestGpuResidualAdd() {
   constexpr std::size_t dim = 128;
   const std::vector<float> host_lhs(dim, 3.5F);
@@ -165,6 +248,7 @@ int main() {
 
   TestGpuRMSNorm();
   TestGpuBatchedRMSNorm();
+  TestGpuRMSNormAdversarialFp16Overflow();
   TestGpuResidualAdd();
   std::cout << "Qwen elementwise GPU ops test passed on gfx1151.\n";
   return 0;

@@ -17,6 +17,7 @@
 
 #include "chat_template.hpp"
 #include "draft_vocab.hpp"
+#include "gtt_budget.hpp"
 #include "hip/device_model.hpp"
 #include "hip/executor.hpp"
 #include "hip/ggml/token.hpp"
@@ -61,6 +62,65 @@ bool Fail(std::string* error_msg, std::string message) {
     *error_msg = std::move(message);
   }
   return false;
+}
+
+std::uint64_t TensorBytes(const TensorRef& t) {
+  return t.empty() ? 0 : static_cast<std::uint64_t>(t.SizeBytes());
+}
+std::uint64_t LayerBytes(const LayerWeights& l) {
+  std::uint64_t n = 0;
+  for (const TensorRef* t :
+       {&l.attn_norm, &l.attn_q, &l.attn_k, &l.attn_v, &l.attn_q_norm,
+        &l.attn_k_norm, &l.attn_output, &l.post_attn_norm, &l.ffn_norm,
+        &l.ffn_gate, &l.ffn_up, &l.ffn_down, &l.post_ffn_norm,
+        &l.ple_inp_gate, &l.ple_proj, &l.ple_post_norm, &l.router,
+        &l.router_scale, &l.pre_ffn_norm_2, &l.post_ffn_norm_1,
+        &l.post_ffn_norm_2, &l.gate_up_exps, &l.down_exps,
+        &l.down_exps_scale}) {
+    n += TensorBytes(*t);
+  }
+  return n;
+}
+/// Filed tensor bytes of a bound target (+ its drafter): the pre-upload
+/// weights term of the F16-117 GTT admission accounting.
+std::uint64_t FiledWeightsBytes(const ModelWeights& w,
+                                const DraftWeights* draft) {
+  std::uint64_t n = TensorBytes(w.token_embd) + TensorBytes(w.output_norm) +
+                    TensorBytes(w.per_layer_token_embd) +
+                    TensorBytes(w.per_layer_model_proj) +
+                    TensorBytes(w.per_layer_proj_norm);
+  if (!w.TiedOutput()) {
+    n += TensorBytes(w.output);
+  }
+  for (const LayerWeights& l : w.layers) {
+    n += LayerBytes(l);
+  }
+  if (draft != nullptr) {
+    n += TensorBytes(draft->pre_projection) +
+         TensorBytes(draft->post_projection) +
+         TensorBytes(draft->token_embd) + TensorBytes(draft->output_norm);
+    for (const LayerWeights& l : draft->layers) {
+      n += LayerBytes(l);
+    }
+  }
+  return n;
+}
+/// Conservative pre-upload KV upper bound: every layer keyed at its full
+/// KvDim (the device may store narrower derived keys), ring slots as the
+/// executor computes them, no draft table. The exact post-upload check
+/// below re-prices the cache with the executor's own accounting.
+std::uint64_t KvUpperBoundBytes(const ModelWeights& w,
+                                const ModelOptions& options) {
+  const Config& c = w.config;
+  std::vector<std::uint32_t> widths(c.num_layers);
+  for (std::uint32_t l = 0; l < c.num_layers; ++l) {
+    widths[l] = c.KvDim(l);
+  }
+  const std::uint32_t max_rows = options.prefill_chunk + rocm::kSplitRows;
+  const std::uint32_t slots = c.sliding_window + max_rows;
+  const std::uint32_t ring = (slots + 255U) / 256U * 256U;
+  return rocm::Executor::CacheBytes(c, options.max_context, ring, widths,
+                                    w.vocab_size, 0, options.kv_cache_format);
 }
 
 }  // namespace
@@ -310,6 +370,28 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
   }
   // Only the mixture-of-experts cycle is short enough for the smaller draft
   // head to pay (draft_vocab.hpp).
+  // F16-117: GTT admission, pre-upload. Price the filed weights plus a
+  // conservative KV upper bound at the requested context against the
+  // effective GTT budget; an over-budget load fails here, by name and
+  // size, before a single device allocation is made.
+  const std::optional<GttBudget> gtt_budget = ReadGttBudget();
+  if (gtt_budget) {
+    const GttRequirement req{
+        FiledWeightsBytes(*m->weights_, m->draft_weights_.get()),
+        KvUpperBoundBytes(*m->weights_, m->options_), 0};
+    const std::string admission =
+        GttAdmissionError(model_path, req, *gtt_budget);
+    if (!admission.empty()) {
+      Fail(error_msg, admission);
+      return nullptr;
+    }
+    server::Logger::Info(
+        "gemma4",
+        "GTT admission: weights " + std::to_string(req.weights_bytes) +
+            " B + KV<= " + std::to_string(req.kv_bytes) +
+            " B fits GTT budget " + std::to_string(gtt_budget->budget_bytes) +
+            " B (in use " + std::to_string(gtt_budget->used_bytes) + " B)");
+  }
   const std::vector<TokenId> draft_order =
       m->draft_weights_ && m->weights_->config.HasExperts()
           ? DraftHeadOrder(*m->tokenizer_)
@@ -349,6 +431,35 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
   } catch (const std::exception& e) {
     Fail(error_msg, e.what());
     return nullptr;
+  }
+  // F16-117: GTT admission, exact post-upload recheck. ResidentBytes +
+  // SessionBytes are the executor's own accounting (weights resident +
+  // scratch, plus one session cache at the load context); if the exact
+  // figures break the budget the load still fails here, before any
+  // inference runs. Admission only: no numerics are touched.
+  if (gtt_budget) {
+    const std::uint64_t resident = m->ResidentBytes();
+    const std::uint64_t session = m->SessionBytes(m->options_.max_context);
+    // ResidentBytes already includes the executor scratch; split it back
+    // out of the weights term so the error message prices all three.
+    const std::uint64_t scratch = rocm::Executor::ScratchBytes(
+        m->config(), m->draft_weights_ ? &m->draft_weights_->config : nullptr,
+        m->VocabSize(), m->device_->max_cols(), m->device_->max_half_cols(),
+        options.prefill_chunk + rocm::kSplitRows, options.max_logit_rows,
+        m->options_.max_context);
+    const GttRequirement priced{resident - scratch, session, scratch};
+    const std::string admission =
+        GttAdmissionError(model_path, priced, *gtt_budget);
+    if (!admission.empty()) {
+      Fail(error_msg, admission);
+      return nullptr;
+    }
+    server::Logger::Info(
+        "gemma4",
+        "GTT admission (exact): resident " + std::to_string(resident) +
+            " B + session " + std::to_string(session) +
+            " B fits GTT budget " + std::to_string(gtt_budget->budget_bytes) +
+            " B");
   }
   return m;
 }

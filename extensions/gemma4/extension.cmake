@@ -12,6 +12,7 @@ gufo_extension_target(
     cycle_trace.cpp
     draft_policy.cpp
     draft_vocab.cpp
+    gtt_budget.cpp
     extension.cpp
     probe.cpp
     text_contract.cpp
@@ -196,6 +197,8 @@ endfunction()
 
 _gemma4_test(config "cpu"
   SOURCES tests/config_test.cpp LINK_LIBRARIES gufo_gemma4)
+_gemma4_test(gtt_budget "cpu"
+  SOURCES tests/gtt_budget_test.cpp LINK_LIBRARIES gufo_gemma4)
 _gemma4_test(layer_scalar "cpu"
   SOURCES tests/layer_scalar_test.cpp
   LINK_LIBRARIES gufo_gemma4_reference gufo_gemma4)

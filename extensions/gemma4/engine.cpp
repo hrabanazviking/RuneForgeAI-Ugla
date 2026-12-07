@@ -18,6 +18,7 @@
 #include "chat_template.hpp"
 #include "draft_vocab.hpp"
 #include "gtt_budget.hpp"
+#include "load_profile.hpp"
 #include "hip/device_model.hpp"
 #include "hip/executor.hpp"
 #include "hip/ggml/token.hpp"
@@ -273,6 +274,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
                                    std::string* error_msg) {
   std::shared_ptr<Model> m(new Model());
   m->options_ = options;
+  const auto load_t0 = loadprof::Now();
   if (options.prefill_chunk == 0 || options.max_logit_rows == 0) {
     Fail(error_msg, "gemma4 model options must be positive");
     return nullptr;
@@ -286,6 +288,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     return nullptr;
   }
   m->reader_ = std::move(reader);
+  loadprof::Mark("open_census", load_t0);
   // Prompts render with the built-in template whatever the GGUF carries, so
   // fine-tunes shipping another revision of the Gemma 4 template still load.
   if (!ChatTemplate::ValidateGgufTemplate(*m->reader_, &error)) {
@@ -299,6 +302,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     return nullptr;
   }
   m->weights_ = std::make_unique<ModelWeights>(std::move(*weights));
+  loadprof::Mark("bind", load_t0);
   // 0 asks for the model's native context, as `gufo serve --context 0`.
   if (m->options_.max_context == 0) {
     m->options_.max_context = m->weights_->config.context_length;
@@ -313,6 +317,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     return nullptr;
   }
   m->tokenizer_ = Tokenizer::CreateFromGguf(*m->reader_, &error);
+  loadprof::Mark("tokenizer", load_t0);
   if (!m->tokenizer_) {
     Fail(error_msg, error);
     return nullptr;
@@ -399,6 +404,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
   m->device_ = rocm::DeviceModel::Upload(
       *m->weights_, *m->reader_, m->draft_weights_.get(),
       m->draft_reader_.get(), draft_order, options.prefill_weights, &error);
+  loadprof::Mark("upload", load_t0);
   if (!m->device_) {
     Fail(error_msg, error);
     return nullptr;
@@ -432,6 +438,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     Fail(error_msg, e.what());
     return nullptr;
   }
+  loadprof::Mark("executor", load_t0);
   // F16-117: GTT admission, exact post-upload recheck. ResidentBytes +
   // SessionBytes are the executor's own accounting (weights resident +
   // scratch, plus one session cache at the load context); if the exact

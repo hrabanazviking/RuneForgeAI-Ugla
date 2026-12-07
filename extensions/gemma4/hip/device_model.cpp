@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "hip/gemv.hpp"
+#include "load_profile.hpp"
 #include "hip/kernels.hpp"
 #include "hip/moe.hpp"
 
@@ -303,6 +304,7 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     std::string* error_msg) {
   std::unique_ptr<DeviceModel> m(new DeviceModel());
   m->config_ = weights.config;
+  const auto up_t0 = loadprof::Now();
   m->vocab_ = weights.vocab_size;
   const auto regions = reader.GetMappedRegions();
   std::vector<core::GgufMappedRegion> shards(regions.begin(), regions.end());
@@ -318,6 +320,7 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
   auto stager = hip::WeightUpload::Create(shards, error_msg);
+  loadprof::Mark("up_stager_create", up_t0);
   if (!stager) {
     return nullptr;
   }
@@ -387,6 +390,7 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
   if (!up.ok || !stager->Finish(error_msg)) {
     return nullptr;
   }
+  loadprof::Mark("up_copy_finish", up_t0);
   m->max_half_cols_ = up.max_half_cols;
   m->half_prefill_ = m->config_.HasExperts();
   if (!m->half_prefill_) {
@@ -474,6 +478,7 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
       return nullptr;
     }
   }
+  loadprof::Mark("up_pack", up_t0);
   // With a drafter every decode width runs the WMMA projections, which read
   // the grouped layout 2-10% faster; prefill's GEMMs (and the copies above,
   // packed from GGUF rows) read it too. Only projections WmmaProjection
@@ -552,6 +557,7 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     }
     (void)hipFree(scratch);
   }
+  loadprof::Mark("up_group", up_t0);
   if (!up.halves.empty()) {
     // Every BF16 weight from 2^-17 to 65504 in magnitude is a binary16 value;
     // one past the binary16 range would become infinite.
@@ -587,6 +593,7 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
       }
     }
   }
+  loadprof::Mark("up_halves", up_t0);
   const hipError_t status = hipDeviceSynchronize();
   if (status != hipSuccess) {
     if (error_msg != nullptr) {

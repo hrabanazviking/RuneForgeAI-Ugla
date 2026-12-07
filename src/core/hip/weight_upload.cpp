@@ -4,6 +4,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -60,6 +64,11 @@ struct WeightUpload::State {
     // one synchronous handle.
     platform::PlatformFile direct{platform::kInvalidFile};
     std::uint32_t direct_shard{0xffffffffu};
+    // F16-122: per-reader buffered descriptor (POSIX primary path). Reads
+    // through the page cache: a cache-warm shard streams at memory speed
+    // instead of re-reading the device on every load.
+    platform::PlatformFile buffered{platform::kInvalidFile};
+    std::uint32_t buffered_shard{0xffffffffu};
   };
   struct Task {
     std::uint32_t shard;
@@ -77,6 +86,12 @@ struct WeightUpload::State {
   std::deque<Task> queue;
   std::size_t pending{0};
   bool stopping{false};
+  // F16-122 load profiling (GUFO_LOAD_PROFILE): aggregate reader timings.
+  bool profiling{std::getenv("GUFO_LOAD_PROFILE") != nullptr};
+  std::atomic<long long> prof_read_ns{0};
+  std::atomic<long long> prof_copy_ns{0};
+  std::atomic<long long> prof_bytes{0};
+  std::atomic<long long> prof_tasks{0};
   std::string failure;
 
   ~State() {
@@ -90,6 +105,7 @@ struct WeightUpload::State {
     readers.clear();
     for (auto& slot : slots) {
       platform::CloseFile(slot.direct);
+      platform::CloseFile(slot.buffered);
       if (slot.stream != nullptr) {
         (void)hipStreamDestroy(slot.stream);
       }
@@ -117,10 +133,35 @@ struct WeightUpload::State {
   }
 
   std::string Transfer(const Task& task, Slot& slot) {
+    const auto read_t0 = profiling ? std::chrono::steady_clock::now()
+                                   : std::chrono::steady_clock::time_point{};
     const auto& shard = shards[task.shard];
     const void* payload = slot.buffer;
     std::error_code ec;
     bool read = false;
+#if !defined(_WIN32)
+    // F16-122: POSIX readers go through the page cache first. The former
+    // unbuffered-first order re-read every weight from the device on every
+    // load (measured 2.9 GB/s aggregate on the Z13 vault NVMe, cold or
+    // warm); buffered reads keep that cold rate and reach memory speed
+    // when the shard is already cached. The unbuffered descriptor remains
+    // the fallback, and the shared descriptor the last resort.
+    if (slot.buffered_shard != task.shard) {
+      platform::CloseFile(slot.buffered);
+      slot.buffered = platform::kInvalidFile;
+      slot.buffered_shard = task.shard;
+    }
+    if (!platform::FileValid(slot.buffered)) {
+      slot.buffered = platform::DuplicateFile(shard.fd);
+    }
+    if (platform::FileValid(slot.buffered)) {
+      read = ReadFully(slot.buffered, slot.buffer, task.offset, task.size,
+                       task.size, ec);
+      if (!read) {
+        ec = {};
+      }
+    }
+#endif
     // Each reader keeps an unbuffered description of the shard it reads, so
     // concurrent readers never queue on one synchronous handle: Windows
     // serializes synchronous I/O per file object, not per process.
@@ -132,7 +173,7 @@ struct WeightUpload::State {
     if (!platform::FileValid(slot.direct)) {
       slot.direct = platform::ReopenUnbuffered(shard.fd);
     }
-    if (platform::FileValid(slot.direct)) {
+    if (!read && platform::FileValid(slot.direct)) {
       const auto begin = task.offset & ~(kAlignment - 1);
       const auto skip = static_cast<std::size_t>(task.offset - begin);
       const auto length =
@@ -155,10 +196,29 @@ struct WeightUpload::State {
       platform::Advise(shard.fd, platform::AdviseHint::kDontNeed, task.offset,
                        task.size);
     }
+    if (profiling) {
+      prof_read_ns.fetch_add(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now() - read_t0)
+              .count(),
+          std::memory_order_relaxed);
+    }
+    const auto copy_t0 = profiling ? std::chrono::steady_clock::now()
+                                   : std::chrono::steady_clock::time_point{};
     auto status = hipMemcpyAsync(task.destination, payload, task.size,
                                  hipMemcpyHostToDevice, slot.stream);
     if (status == hipSuccess) {
       status = hipStreamSynchronize(slot.stream);
+    }
+    if (profiling) {
+      prof_copy_ns.fetch_add(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now() - copy_t0)
+              .count(),
+          std::memory_order_relaxed);
+      prof_bytes.fetch_add(static_cast<long long>(task.size),
+                           std::memory_order_relaxed);
+      prof_tasks.fetch_add(1, std::memory_order_relaxed);
     }
     if (status != hipSuccess) {
       return "weight upload failed: " + std::string(hipGetErrorString(status));
@@ -284,7 +344,18 @@ bool WeightUpload::Finish(std::string* error) {
   auto& s = *state_;
   std::unique_lock lock(s.mutex);
   s.changed.wait(lock, [&] { return s.pending == 0; });
-  return s.Status(error);
+  const bool ok = s.Status(error);
+  if (ok && s.profiling) {
+    std::fprintf(stderr,
+                 "[loadprof] upload_readers: tasks %lld, bytes %lld, "
+                 "read %.3f s (summed), copy+sync %.3f s (summed)\n",
+                 s.prof_tasks.load(std::memory_order_relaxed),
+                 s.prof_bytes.load(std::memory_order_relaxed),
+                 s.prof_read_ns.load(std::memory_order_relaxed) / 1e9,
+                 s.prof_copy_ns.load(std::memory_order_relaxed) / 1e9);
+    std::fflush(stderr);
+  }
+  return ok;
 }
 
 }  // namespace gufo::hip

@@ -199,6 +199,9 @@ _gemma4_test(config "cpu"
   SOURCES tests/config_test.cpp LINK_LIBRARIES gufo_gemma4)
 _gemma4_test(gtt_budget "cpu"
   SOURCES tests/gtt_budget_test.cpp LINK_LIBRARIES gufo_gemma4)
+_gemma4_test(arena_sizing "cpu"
+  SOURCES tests/arena_sizing_test.cpp
+  LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 _gemma4_test(layer_scalar "cpu"
   SOURCES tests/layer_scalar_test.cpp
   LINK_LIBRARIES gufo_gemma4_reference gufo_gemma4)

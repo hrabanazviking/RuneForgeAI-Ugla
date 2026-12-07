@@ -442,7 +442,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     const std::uint64_t session = m->SessionBytes(m->options_.max_context);
     // ResidentBytes already includes the executor scratch; split it back
     // out of the weights term so the error message prices all three.
-    const std::uint64_t scratch = rocm::Executor::ScratchBytes(
+    const std::uint64_t scratch = rocm::Executor::ArenaBytesFor(
         m->config(), m->draft_weights_ ? &m->draft_weights_->config : nullptr,
         m->VocabSize(), m->device_->max_cols(), m->device_->max_half_cols(),
         options.prefill_chunk + rocm::kSplitRows, options.max_logit_rows,
@@ -517,7 +517,7 @@ const Config& Model::config() const noexcept {
 
 std::size_t Model::ResidentBytes() const noexcept {
   return device_->resident_bytes() +
-         rocm::Executor::ScratchBytes(
+         rocm::Executor::ArenaBytesFor(
              config(), HasMtp() ? &draft_weights_->config : nullptr,
              VocabSize(), device_->max_cols(), device_->max_half_cols(),
              options_.prefill_chunk + rocm::kSplitRows, options_.max_logit_rows,

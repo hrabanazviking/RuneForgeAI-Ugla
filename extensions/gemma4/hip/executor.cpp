@@ -53,6 +53,7 @@ struct Layout {
       draft_logits, draft_next, draft_candidates, draft_candidate_scratch;
   std::size_t ple_raw, ple_in, ple_scratch, ple_half;
   std::size_t attn_epi_sync;
+  std::size_t core_end, moe_end, draft_end, ple_end;
   std::size_t total;
 };
 
@@ -95,6 +96,7 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
       AttentionPartialFloats(rows, c.num_heads, c.head_dim_sliding,
                              std::min(max_context, ring)));
   Layout l{};
+  // F16-120 section marks (offsets into the plan, for the breakdown).
   std::size_t at = 0;
   const auto take = [&](std::size_t bytes) {
     const std::size_t here = at;
@@ -120,6 +122,7 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
   l.logits = take(std::size_t{logit_rows} * vocab * f);
   l.partials = take(partial_floats * f);
   l.attn_epi_sync = take(sizeof(std::uint32_t));
+  l.core_end = at;
   l.wmma = take(WmmaGemvScratchBytes(static_cast<std::uint32_t>(max_cols)));
   const std::uint32_t q8_rows = std::max(rows, logit_rows);
   l.q8 = take(q8_rows > kSplitRows
@@ -163,6 +166,7 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
               RoutedTileCapacity(map_slots, c.num_experts, kRoutedDownRows)) *
              sizeof(std::int32_t));
   }
+  l.moe_end = at;
   if (draft != nullptr) {
     // One row per session drafting in the same step.
     const std::size_t n = kMaxDraftSessions;
@@ -184,6 +188,7 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
     l.draft_candidates = take(n * candidate_ids * sizeof(std::uint32_t));
     l.draft_candidate_scratch = take(n * candidate_ids * sizeof(std::uint32_t));
   }
+  l.draft_end = at;
   if (c.HasPerLayerEmbeddings()) {
     const std::size_t ple_total = c.PerLayerInputTotal();
     l.ple_raw = take(std::size_t{rows} * ple_total * f);
@@ -191,6 +196,7 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
     l.ple_scratch = take(std::size_t{rows} * ple_total * f);
     l.ple_half = take(std::size_t{rows} * c.hidden_size * 2);
   }
+  l.ple_end = at;
   l.total = at;
   return l;
 }
@@ -220,6 +226,46 @@ std::size_t Executor::ScratchBytes(const Config& config, const Config* draft,
   return Plan(config, draft, vocab, max_cols, max_half_cols, max_rows,
               max_logit_rows, max_context)
       .total;
+}
+
+Executor::ScratchBreakdown Executor::ScratchBreakdownOf(
+    const Config& config, const Config* draft, std::uint32_t vocab,
+    std::size_t max_cols, std::size_t max_half_cols, std::uint32_t max_rows,
+    std::uint32_t max_logit_rows, std::uint32_t max_context) {
+  const Layout l = Plan(config, draft, vocab, max_cols, max_half_cols,
+                        max_rows, max_logit_rows, max_context);
+  ScratchBreakdown b;
+  // Plan carves in order: core rows | hsel | logits | partials | sync |
+  // wmma | q8 | x_half | moe | draft | ple. core_end is the offset just
+  // past the sync word; moe_end/draft_end/ple_end mark the later cuts.
+  b.logits = AlignUp(std::size_t{max_logit_rows} * config.hidden_size *
+                     sizeof(float)) +
+             AlignUp(std::size_t{max_logit_rows} * vocab * sizeof(float));
+  const std::uint32_t ring = RingSlots(config, max_rows);
+  const std::size_t partial_floats = std::max(
+      AttentionPartialFloats(max_rows, config.num_heads,
+                             config.head_dim_global, max_context),
+      AttentionPartialFloats(max_rows, config.num_heads,
+                             config.head_dim_sliding,
+                             std::min(max_context, ring)));
+  b.partials = AlignUp(partial_floats * sizeof(float));
+  b.core = l.core_end - b.logits - b.partials -
+           AlignUp(sizeof(std::uint32_t));
+  b.wmma = AlignUp(WmmaGemvScratchBytes(
+      static_cast<std::uint32_t>(max_cols)));
+  const std::uint32_t q8_rows = std::max(max_rows, max_logit_rows);
+  b.q8 = q8_rows > kSplitRows
+             ? AlignUp(ggml::QuantizedActivationBytes(q8_rows, max_cols))
+             : 0;
+  const std::size_t half_cols = config.HasExperts() ? max_cols : max_half_cols;
+  b.x_half = q8_rows > kSplitRows
+                 ? AlignUp(std::size_t{q8_rows} * half_cols * 2)
+                 : 0;
+  b.moe = l.moe_end - (l.core_end + b.wmma + b.q8 + b.x_half);
+  b.draft = l.draft_end - l.moe_end;
+  b.ple = l.ple_end - l.draft_end;
+  b.total = l.total;
+  return b;
 }
 
 std::size_t Executor::CacheBytes(const Config& c, std::uint32_t max_context,
@@ -345,7 +391,7 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
       throw std::runtime_error("hipblasCreate failed");
     }
   }
-  HIP_CHECK(hip::AllocateDevice(&scratch_, l.total));
+  HIP_CHECK(hip::AllocateDevice(&scratch_, ArenaBytes(l.total)));  // F16-120: exact peak + filed headroom guard (never carved/touched)
   auto* base = static_cast<std::uint8_t*>(scratch_);
   tokens_ = reinterpret_cast<std::int32_t*>(base + l.tokens);
   logit_index_ = reinterpret_cast<std::uint32_t*>(base + l.logit_index);

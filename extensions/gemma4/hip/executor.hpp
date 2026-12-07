@@ -4,6 +4,7 @@
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -119,6 +120,44 @@ public:
       const Config& config, const Config* draft, std::uint32_t vocab,
       std::size_t max_cols, std::size_t max_half_cols, std::uint32_t max_rows,
       std::uint32_t max_logit_rows, std::uint32_t max_context);
+  /// F16-120: per-region peak of the scratch plan (ARENA.md). Every
+  /// region is carved at its widest shape at construction, so the plan
+  /// total IS the true peak: no region grows during a forward.
+  struct ScratchBreakdown {
+    std::size_t core{0};      ///< tokens/x/h/q/k/v/attn/o/gate/up/act+sync
+    std::size_t logits{0};    ///< hsel + logits rows
+    std::size_t partials{0};  ///< attention partials
+    std::size_t wmma{0};      ///< WMMA GEMV pack scratch
+    std::size_t q8{0};        ///< quantized-activation rows (wide shapes)
+    std::size_t x_half{0};    ///< binary16 activation rows (wide shapes)
+    std::size_t moe{0};       ///< routed-expert regions (0 when dense)
+    std::size_t draft{0};     ///< MTP drafter regions (0 without a draft)
+    std::size_t ple{0};       ///< PLE regions (0 without PLE)
+    std::size_t total{0};     ///< exact peak == ScratchBytes(same args)
+  };
+  [[nodiscard]] static ScratchBreakdown ScratchBreakdownOf(
+      const Config& config, const Config* draft, std::uint32_t vocab,
+      std::size_t max_cols, std::size_t max_half_cols, std::uint32_t max_rows,
+      std::uint32_t max_logit_rows, std::uint32_t max_context);
+  /// F16-120 headroom rule (ARENA.md): the arena allocation is the exact
+  /// peak rounded up to a 2 MiB page plus a guard of max(2 MiB, peak/16).
+  /// The guard tail is never carved or touched; it absorbs shape terms a
+  /// future rung adds between measurements. Admission prices ArenaBytes,
+  /// not the exact peak, so the priced figure is the allocated figure.
+  [[nodiscard]] static std::size_t ArenaBytes(std::size_t peak) noexcept {
+    constexpr std::size_t kPage = std::size_t{2} << 20;
+    const std::size_t rounded = (peak + kPage - 1) / kPage * kPage;
+    const std::size_t guard = std::max(kPage, peak / 16);
+    return rounded + guard;
+  }
+  [[nodiscard]] static std::size_t ArenaBytesFor(
+      const Config& config, const Config* draft, std::uint32_t vocab,
+      std::size_t max_cols, std::size_t max_half_cols, std::uint32_t max_rows,
+      std::uint32_t max_logit_rows, std::uint32_t max_context) {
+    return ArenaBytes(ScratchBytes(config, draft, vocab, max_cols,
+                                   max_half_cols, max_rows, max_logit_rows,
+                                   max_context));
+  }
   /// Per-session cache bytes for per-layer K row widths (KeyWidths).
   /// Every layer is sized in `format` (KvCacheLayerFormat; KV-09
   /// quantized the global layers' two stores too).

@@ -350,6 +350,25 @@ if(TARGET gufo AND ENGINE_ENABLE_HIP)
     ENVIRONMENT "GUFO_BIN=$<TARGET_FILE:gufo>;REG_OUT=${CMAKE_CURRENT_BINARY_DIR}/prefill_regression")
 endif()
 
+# F16-127: memory regression battery. The logic check is host-only
+# and always runs: it proves the footprint/admission/churn gates
+# bite on synthetic degraded inputs. The full check drives the
+# admission legs (F16-117) and battery-scale churn legs (F16-125:
+# 10 process cycles + 12 serve requests) against the pinned E4B
+# ladder; it skips (77) without the fixtures.
+add_test(NAME gemma4.memory_regression_logic
+  COMMAND python3 "${GUFO_EXTENSION_BUILD_ROOT}/tools/memory_regression.py" self-test)
+set_tests_properties(gemma4.memory_regression_logic PROPERTIES
+  LABELS "gemma4;cpu" SKIP_RETURN_CODE 77)
+if(TARGET gufo AND ENGINE_ENABLE_HIP)
+  add_test(NAME gemma4.memory_regression
+    COMMAND bash "${GUFO_EXTENSION_BUILD_ROOT}/tools/run_memory_regression.sh")
+  set_tests_properties(gemma4.memory_regression PROPERTIES
+    LABELS "gemma4;hip;gpu;gfx1151;external-model;slow"
+    SKIP_RETURN_CODE 77 RESOURCE_LOCK gemma4
+    ENVIRONMENT "GUFO_BIN=$<TARGET_FILE:gufo>;MEM_OUT=${CMAKE_CURRENT_BINARY_DIR}/memory_regression")
+endif()
+
 if(TARGET gemma4_continuation_test)
   # The same run with freed memory overwritten: waiting on a transfer after
   # its slot is destroyed passes only by reading the settled result.

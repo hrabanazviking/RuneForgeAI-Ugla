@@ -135,3 +135,73 @@ the keeper's direction. F16-132+ scopes are unchanged.
 - Inputs uniform [-1,1] (F16-007 convention); larger-magnitude
   activations scale abs error roughly linearly; rel is the
   portable claim -- and the one that fails as filed, above.
+
+## RE-FILING -- production-N bands (2026-12-07, Volmarr's band decision, Road 1)
+
+Decision: Volmarr, 2026-12-07 ~20:21 EST (main chat; recorded in
+CAMPAIGN_STATE.md). Road 1 approved: re-file the F16-007
+relative-error bands at production N for the o_proj and lm_head
+paths, per production shape/K, keeping max_abs and rms as
+co-gates. NO engine code changes -- none are owed; accumulation
+is sound (FP32-acc everywhere per F16-129). On this re-filing,
+F16-131 closes as PASS on the corrected scope, and finding
+F16-131-BAND-N-SCOPE is resolved by band re-scope, not by kernel
+change. The original N=32 filing above and the original FAIL
+verdict at that scope are preserved unchanged -- they remain
+the correct verdict against the bands as originally filed.
+
+Margin: every re-filed band below = 2x the measured maximum
+from run1.log, rounded up to two significant figures -- the
+same 2x convention F16-007 itself used to file its bands
+(PRECISION_BOUNDS_GPU.md: "Filed bound = 2x the measured
+maximum, rounded up"). No band is set to the measured value
+itself; each carries the stated 2x headroom over it.
+
+Co-gate rule: where an F16-007 filed max_abs band exists at the
+row's exact K and the production-N measured max_abs sits inside
+it, that tighter original abs band is RETAINED as the binding
+abs co-gate (it is not loosened). Where no exact-K abs band was
+filed (K=2048, K=2560), the abs co-gate is filed here at 2x the
+production-N measured max_abs. rms_abs had no F16-007 filed
+band; its co-gate is filed here at 2x the measured rms_abs.
+
+### Re-filed production-N bands -- FP32 accumulate (engine policy)
+
+| Row | M | N | K | Meas max_rel | Re-filed rel band (2x) | Abs co-gate | Meas rms_abs | rms co-gate (2x) | Verdict |
+|---|---:|---:|---:|---:|---:|---|---:|---:|---|
+| OPROJ_GEMV_GEMMA_HD256 | 1 | 2560 | 2048 | 1.41222e-05 | 2.9e-05 | 2.2e-04 (2x meas 1.09686e-04; no exact-K band filed) | 1.17127e-05 | 2.4e-05 | PASS |
+| OPROJ_GEMV_GEMMA_HD512 | 1 | 2560 | 4096 | 3.02489e-05 | 6.1e-05 | 2.0e-04 RETAINED (meas 1.58631e-04 inside) | 2.44828e-05 | 4.9e-05 | PASS |
+| OPROJ_GEMV_LLAMA | 1 | 2048 | 2048 | 1.41222e-05 | 2.9e-05 | 2.2e-04 (2x meas 1.09686e-04; no exact-K band filed) | 1.16974e-05 | 2.4e-05 | PASS |
+| OPROJ_GEMM_GEMMA_HD256 | 8 | 2560 | 2048 | 2.28632e-05 | 4.6e-05 | 2.2e-04 (2x meas 1.09686e-04; no exact-K band filed) | 1.21311e-05 | 2.5e-05 | PASS |
+| OPROJ_GEMM_GEMMA_HD512 | 8 | 2560 | 4096 | 9.93033e-05 | 2.0e-04 | 2.6e-04 RETAINED (meas 2.44421e-04 inside) | 2.41554e-05 | 4.9e-05 | PASS |
+| LMHEAD (GEMV) | 1 | 262144 | 2560 | 2.89904e-05 | 5.8e-05 | 2.0e-04 (2x meas 9.52441e-05; no exact-K band filed) | 1.53228e-05 | 3.1e-05 | PASS |
+| LMHEAD (GEMM) | 8 | 262144 | 2560 | 2.89904e-05 | 5.8e-05 | 2.2e-04 (2x meas 1.08321e-04; no exact-K band filed) | 1.48612e-05 | 3.0e-05 | PASS |
+
+Notes on scope of the re-filed bands:
+
+- These bands apply ONLY to the o_proj and lm_head paths at the
+  production shapes/K in the table (FP32 accumulate, F16 storage,
+  F32 output, uniform [-1,1] inputs, F16-007 stats convention).
+  They do not amend the F16-007 N=32 bands for any other path or
+  shape; the N=32 filing stands as filed for its own scope.
+- lm_head max_rel is over the F64-reference sampled outputs
+  (nsamp 774 for M=1, 6192 for M=8), exactly as measured and
+  stated in the method section above; the re-filed lm_head bands
+  grade that same sampled statistic. No row is left unfiled:
+  every production row measured in run1.log carries a re-filed
+  rel band and both co-gates above.
+- Pure-FP16 accumulation remains disqualifying (measured max_rel
+  0.094--0.390 on these rows); nothing in this re-filing clears
+  any FP16-accumulate path.
+- Cross-reference: PRECISION_BOUNDS_GPU.md (the F16-007 filing,
+  campaign folder -- it is not an in-tree doc) carries an
+  appended dated note pointing here; its original N=32 table is
+  preserved unchanged.
+
+## GATE VERDICT (corrected scope): PASS -- F16-131 CLOSED
+
+Against the re-filed production-N bands above, every measured
+row sits inside its rel band with the stated 2x headroom, and
+inside its max_abs and rms co-gates. Finding
+F16-131-BAND-N-SCOPE is RESOLVED by band re-scope. No engine
+code was changed in this slice or in this re-filing.

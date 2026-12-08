@@ -430,3 +430,5 @@ install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"
   DESTINATION share/licenses/gufo/extensions/gemma4)
 _gemma4_test(rollback_audit "cpu;speculative"
   SOURCES tests/rollback_audit_test.cpp LINK_LIBRARIES gufo_gemma4)
+_gemma4_test(oracle_hygiene "cpu"
+  SOURCES tests/oracle_hygiene_test.cpp LINK_LIBRARIES gufo_gemma4)

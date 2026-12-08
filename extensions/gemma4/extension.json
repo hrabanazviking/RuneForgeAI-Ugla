@@ -118,6 +118,7 @@
     "gemma4_logprobs_device_test":      {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_spec_regression_test": {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_determinism_test": {"requires": ["hip", "testing"], "role": "test"},
+    "gemma4_oracle_hygiene_test":   {"requires": ["testing"], "role": "test"},
     "gemma4_vision_encoder_test":     {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_vision_session_test":     {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_kv13_movekey_test":       {"requires": ["hip", "testing"], "role": "test"},

@@ -1051,6 +1051,11 @@ endfunction()
   add_test(NAME sampling_test COMMAND sampling_test)
   set_tests_properties(sampling_test PROPERTIES LABELS "cpu;sampling")
 
+  add_executable(softmax_range_test tests/core/softmax_range_test.cpp)
+  target_link_libraries(softmax_range_test PRIVATE gufo_core)
+  add_test(NAME softmax_range_test COMMAND softmax_range_test)
+  set_tests_properties(softmax_range_test PROPERTIES LABELS "cpu;sampling;f16-134")
+
   add_executable(logprobs_test tests/cli/logprobs_test.cpp)
   target_link_libraries(logprobs_test PRIVATE gufo_core)
   add_test(NAME logprobs_test COMMAND logprobs_test)

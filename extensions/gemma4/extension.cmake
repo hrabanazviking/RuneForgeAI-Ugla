@@ -380,6 +380,34 @@ if(TARGET gufo AND ENGINE_ENABLE_HIP)
     ENVIRONMENT "GUFO_BIN=$<TARGET_FILE:gufo>;MEM_OUT=${CMAKE_CURRENT_BINARY_DIR}/memory_regression")
 endif()
 
+# F16-160: robustness regression battery (Phase 9 folded into the
+# standing battery). The logic check is host-only and always runs:
+# it proves the checker's gates bite (a served injection, an
+# insult-health failure, a graph/spec divergence, a dirty restart
+# drill and a dead resident must all FAIL; the named F16-158-D1
+# flood-refusal defect must be noted, not failed). The full check
+# is NIGHTLY-class (labels slow;nightly -- excluded from gpu-fast
+# like every slow/external-model test): it drives battery-scale
+# injection + insult + graph + speculation-fault + restart-drill
+# legs against a side serve of the pinned E4B rung and grades
+# them against the filed Phase 9 gates (tools/robustness_
+# regression.py); it skips (77) without the fixtures. The full-
+# scale Phase 9 drills (24 h endurance, 2 h thermal/abuse, chaos
+# day, 32768/65536 soaks) stay nightly-class bench harnesses --
+# see docs/internal/testing.md.
+add_test(NAME gemma4.robustness_regression_logic
+  COMMAND python3 "${GUFO_EXTENSION_BUILD_ROOT}/tools/robustness_regression.py" self-test)
+set_tests_properties(gemma4.robustness_regression_logic PROPERTIES
+  LABELS "gemma4;cpu" SKIP_RETURN_CODE 77)
+if(TARGET gufo AND ENGINE_ENABLE_HIP)
+  add_test(NAME gemma4.robustness_regression
+    COMMAND bash "${GUFO_EXTENSION_BUILD_ROOT}/tools/run_robustness_regression.sh")
+  set_tests_properties(gemma4.robustness_regression PROPERTIES
+    LABELS "gemma4;hip;gpu;gfx1151;external-model;slow;nightly;robustness"
+    SKIP_RETURN_CODE 77 RESOURCE_LOCK gemma4
+    ENVIRONMENT "GUFO_BIN=$<TARGET_FILE:gufo>;ROBUST_OUT=${CMAKE_CURRENT_BINARY_DIR}/robustness_regression")
+endif()
+
 if(TARGET gemma4_continuation_test)
   # The same run with freed memory overwritten: waiting on a transfer after
   # its slot is destroyed passes only by reading the settled result.

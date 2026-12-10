@@ -634,7 +634,12 @@ New gemma4 citizens by phase (test file → slice):
   `gemma4.oracle_hygiene` (F16-140), `gemma4.numerics_battery`
   (F16-142).
 - Phase 9 (robustness): `gemma4.type_validation` (F16-149-D1),
-  `gemma4.telemetry_serve_surface` (F16-157).
+  `gemma4.telemetry_serve_surface` (F16-157),
+  `gemma4.robustness_regression_logic` +
+  `gemma4.robustness_regression` (F16-160, nightly-class -- see
+  the robustness subsection below). The rest of Phase 9
+  (F16-145…158) banked as bench harnesses and records, not ctest
+  citizens; F16-160 folds their gates into the battery.
 
 New core citizens by slice (under `tests/`): the attention
 telemetry pair (F16-081: `tests/core/attention_telemetry_test.cpp`,
@@ -711,3 +716,48 @@ checker on both trees and diffed the output). Those ten are a
 pre-existing documentation debt carried openly, not part of the
 battery's allowed-failure set above; fixing them is editorial
 work on other pages, outside this slice.
+
+### The robustness battery and the nightly class (F16-160)
+
+Phase 9's verdicts were earned by serve-level drills, most of
+them far too long for the per-change battery: the soaks at
+32768/65536 (F16-145/146), the 24 h endurance run (F16-147), the
+leak hunt (F16-148), the 2 h thermal run (F16-153), the 2 h
+8-client abuse soak (F16-154) and chaos day (F16-158). F16-160
+folds the phase into the standing battery in two tiers:
+
+- **Nightly-class ctest citizens** (labels
+  `slow;nightly;robustness`, excluded from `gpu-fast` like every
+  `slow`/`external-model` test; run with `ctest -L nightly`):
+  `gemma4.robustness_regression` drives battery-scale versions
+  of the injection + drill legs against a side serve of the E4B
+  F16 rung -- the six corrupt-artifact cases of F16-149 (the
+  wrong-type case is the F16-149-D1 replica and must now be
+  rejected like the other five), the F16-150 runtime insults
+  with a health proof after every group, the F16-151 graph
+  fallback boundary (graph-on output byte-identical to eager),
+  the F16-152 speculation faults (truncated drafter refused;
+  corrupt drafter refused or AR-identical), and three kill -9
+  restart drills in the F16-155 shape -- and grades them with
+  `tools/robustness_regression.py`. Its host-only twin
+  `gemma4.robustness_regression_logic` runs in every battery and
+  proves the gates bite on synthetic degraded results. Battery
+  scale is stated in the checker: minutes of GPU time, reduced
+  counts; the full-scale numbers are the Phase 9 records.
+- **Nightly-class bench harnesses** (on purpleraider under
+  `~/src/gufo-f16-bench/`, run at full scale on the nightly
+  cadence, records in the campaign folder): `soak145`,
+  `soak146`, `endurance147`, `leak148`, `thermal153`,
+  `abuse154`, `chaos158`, plus the full-scale originals of the
+  folded legs (`inject149`, `insult150`, `graph151`, `spec152`,
+  `restart155`). A full-scale failure files a defect slice; it
+  does not silently widen the allowed set.
+
+One Phase 9 finding is carried as a named defect, not an allowed
+failure: **F16-158-D1** -- under a >16-way request flood the
+excess is dropped at the connection layer instead of receiving
+the serve's clean HTTP refusal. The robustness checker records
+its occurrence as a note (the serve stays healthy and every
+admitted request answers correctly); the defect stands until its
+own fix slice closes it. The allowed gemma4 failure set above
+is unchanged by F16-160: exactly the same three entries.

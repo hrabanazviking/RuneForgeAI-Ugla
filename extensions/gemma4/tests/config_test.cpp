@@ -624,6 +624,122 @@ void CheckSharedKvConfig() {
 /// are the last KV-owning layers of each kind; the pre-fix code returned
 /// tail layers, whose null attn_k_norm faulted the first E4B draft
 /// generation (HSA, QueryPostWaveKernel).
+
+/// F16-156: every rewritten refusal names its cause AND its size. Each
+/// trigger below asserts the exact sized fragment of the emitted message;
+/// ERROR_SURFACE.md pairs these triggers with the full messages.
+void CheckErrorSurface() {
+  const auto reject_with = [&](const Metadata& meta, const char* needle,
+                               const char* what) {
+    GgufImage image(meta);
+    Require(image.reader() != nullptr,
+            "in-memory GGUF rejected: " + image.error());
+    std::string error;
+    const auto c = g4::Config::FromGguf(*image.reader(), &error);
+    Require(!c.has_value() && error.find(needle) != std::string::npos,
+            std::string(what) + " (error: " + error + ")");
+  };
+  const auto mutate = [&](const std::string& key,
+                          gemma4_test::MetaValue value, const char* needle,
+                          const char* what) {
+    Metadata wrong = TargetMetadata();
+    wrong[key] = std::move(value);
+    reject_with(wrong, needle, what);
+  };
+  mutate("general.architecture", std::string("qwen35"),
+         "general.architecture='qwen35'", "architecture names the actual");
+  mutate("gemma4.block_count", std::uint32_t{0}, "block_count=0",
+         "zero dimensions are sized");
+  mutate("gemma4.feed_forward_length", I32Array{{128, 64}},
+         "layer 1 declares feed_forward_length=64", "per-layer FFN widths");
+  mutate("gemma4.attention.sliding_window_pattern", BoolArray{{true}},
+         "has 1 entries, expected block_count=2", "pattern length sized");
+  mutate("gemma4.attention.value_length", std::uint32_t{64},
+         "attention.key_length=128 vs attention.value_length=64",
+         "key/value widths sized");
+  {
+    Metadata wrong = TargetMetadata();
+    wrong["gemma4.attention.key_length_swa"] = std::uint32_t{48};
+    wrong["gemma4.attention.value_length_swa"] = std::uint32_t{48};
+    wrong["gemma4.rope.dimension_count_swa"] = std::uint32_t{48};
+    reject_with(wrong, "head dimension 48 is not", "head dimension sized");
+  }
+  mutate("gemma4.rope.dimension_count", std::uint32_t{64},
+         "rope.dimension_count=64 vs attention.key_length=128",
+         "rope span sized");
+  mutate("gemma4.rope.freq_base", -1.0F, "rope.freq_base=-1.000000",
+         "rope base sized");
+  mutate("gemma4.attention.sliding_window", std::uint32_t{0},
+         "attention.sliding_window=0", "zero window sized");
+  mutate("gemma4.attention.head_count_kv", I32Array{{3, 1}},
+         "attention.head_count=4 is not a multiple of 3 KV heads",
+         "GQA ratio sized");
+  mutate("gemma4.attention.head_count_kv", I32Array{{0, 1}},
+         "has an invalid entry: entry 0 is 0", "zero KV heads refused by name");
+  mutate("gemma4.attention.head_count_kv", I32Array{{2}},
+         "must describe every layer: it has 1 entries for 2 layers",
+         "short per-layer array sized");
+  mutate("gemma4.attention.shared_kv_layers", std::uint32_t{2},
+         "shared_kv_layers=2", "shared-KV overflow sized");
+  mutate("gemma4.attention.sliding_window_pattern", BoolArray{{true, true}},
+         "0 global of 2 layers", "sliding/global mix sized");
+  mutate("gemma4.final_logit_softcapping", -5.0F,
+         "final_logit_softcapping=-5.000000", "negative softcap sized");
+  {
+    Metadata moe = MoeMetadata();
+    moe["gemma4.expert_used_count"] = std::uint32_t{9};
+    reject_with(moe, "expert_used_count=9", "expert routing sized");
+    Metadata moe_widths = MoeMetadata();
+    moe_widths["gemma4.expert_feed_forward_length"] = I32Array{{32, 16}};
+    reject_with(moe_widths, "layer 1 declares expert_feed_forward_length=16",
+                "per-layer expert widths sized");
+  }
+  // PLE width overflow: 70000 layers x 70000 width exceeds 2^32.
+  {
+    Metadata big = TargetMetadata();
+    big["gemma4.block_count"] = std::uint32_t{70000};
+    big["gemma4.attention.head_count_kv"] = std::uint32_t{1};
+    big["gemma4.attention.sliding_window_pattern"] =
+        BoolArray{std::vector<bool>(70000, true)};
+    big["gemma4.embedding_length_per_layer_input"] = std::uint32_t{70000};
+    reject_with(big, "block_count=70000 x embedding_length_per_layer_input=70000",
+                "PLE width overflow sized");
+  }
+  // Binding-stage messages (shape, format, missing) carry their sizes too.
+  const auto base = Parse(TargetMetadata());
+  Require(base.has_value(), "base miniature rejected");
+  const auto bind_reject = [&](const Tensors& tensors, const char* needle,
+                               const char* what) {
+    GgufImage image(TargetMetadata(), tensors);
+    Require(image.reader() != nullptr,
+            "in-memory GGUF rejected: " + image.error());
+    std::string error;
+    Require(!g4::ModelWeights::Bind(*image.reader(), &error) &&
+                error.find(needle) != std::string::npos,
+            std::string(what) + " (error: " + error + ")");
+  };
+  {
+    Tensors tensors = TargetTensors(*base, 96);
+    tensors.erase("blk.0.attn_q.weight");
+    bind_reject(tensors, "missing tensor blk.0.attn_q.weight (expected shape "
+                         "[64, 256, 1])",
+                "missing tensor names its expected shape");
+  }
+  {
+    Tensors tensors = TargetTensors(*base, 96);
+    tensors["blk.0.attn_q.weight"] = Q8(64, 128);
+    bind_reject(tensors, "has shape [64, 128, 1], expected [64, 256, 1]",
+                "shape mismatch sizes both sides");
+  }
+  {
+    Tensors tensors = TargetTensors(*base, 96);
+    tensors["blk.0.attn_norm.weight"] = {
+        {64}, GgmlType::kF16, Zeros(64 * 2)};
+    bind_reject(tensors, "has unsupported format F16 (admitted: F32",
+                "unsupported format lists the admitted formats");
+  }
+}
+
 void CheckSharedKvSource() {
   g4::Config draft;
   draft.num_layers = 4;
@@ -653,6 +769,7 @@ int main() {
     CheckPerLayerConfig();
     CheckSharedKvConfig();
     CheckSharedKvSource();
+    CheckErrorSurface();
     CheckPleWeights();
     CheckPleE2bGeometry();
     CheckSharedKvWeights();

@@ -97,13 +97,18 @@ struct Reader {
       return {};
     }
     if (values.size() != layers) {
-      Fail(key + " must describe every layer");
+      Fail(key + " must describe every layer: it has " +
+           std::to_string(values.size()) + " entries for " +
+           std::to_string(layers) + " layers");
       return {};
     }
     std::vector<std::uint32_t> out;
-    for (auto v : values) {
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      const auto v = values[i];
       if (v == 0 || v > 0xffffffffULL) {
-        Fail(key + " has an invalid entry");
+        Fail(key + " has an invalid entry: entry " + std::to_string(i) +
+             " is " + std::to_string(v) +
+             " (entries must be 1..4294967295)");
         return {};
       }
       out.push_back(static_cast<std::uint32_t>(v));
@@ -123,8 +128,11 @@ void ValidatePerLayerInputs(Reader& r, const Config& c) {
   const std::uint64_t total =
       static_cast<std::uint64_t>(c.num_layers) * c.per_layer_input_dim;
   if (total > 0xffffffffULL) {
-    r.Fail("gemma4 per-layer input width (block_count x "
-           "embedding_length_per_layer_input) overflows");
+    r.Fail("gemma4 per-layer input width overflows: block_count=" +
+           std::to_string(c.num_layers) +
+           " x embedding_length_per_layer_input=" +
+           std::to_string(c.per_layer_input_dim) + " = " +
+           std::to_string(total) + " exceeds the 4294967295 maximum");
     return;
   }
   const auto* token_embd = r.gguf.FindTensor("per_layer_token_embd.weight");
@@ -207,7 +215,13 @@ Config ReadCommon(Reader& r) {
   }
   if (c.num_layers == 0 || c.hidden_size == 0 || c.num_heads == 0 ||
       c.context_length == 0 || !(c.rms_eps > 0.0F)) {
-    r.Fail("gemma4 dimensions must be positive");
+    r.Fail("gemma4 dimensions must be positive: block_count=" +
+           std::to_string(c.num_layers) +
+           ", embedding_length=" + std::to_string(c.hidden_size) +
+           ", attention.head_count=" + std::to_string(c.num_heads) +
+           ", context_length=" + std::to_string(c.context_length) +
+           ", attention.layer_norm_rms_epsilon=" +
+           std::to_string(c.rms_eps));
     return c;
   }
 
@@ -216,9 +230,13 @@ Config ReadCommon(Reader& r) {
     return c;
   }
   c.ffn_size = ffn[0];
-  for (auto v : ffn) {
-    if (v != c.ffn_size) {
-      r.Fail("per-layer feed-forward widths are not supported");
+  for (std::size_t i = 0; i < ffn.size(); ++i) {
+    if (ffn[i] != c.ffn_size) {
+      r.Fail("per-layer feed-forward widths are not supported: layer " +
+             std::to_string(i) + " declares feed_forward_length=" +
+             std::to_string(ffn[i]) + " but layer 0 declares " +
+             std::to_string(c.ffn_size) +
+             "; every layer must share one width");
       return c;
     }
   }
@@ -226,7 +244,10 @@ Config ReadCommon(Reader& r) {
 
   const auto pattern = r.U64Array("attention.sliding_window_pattern");
   if (r.ok && pattern.size() != c.num_layers) {
-    r.Fail("attention.sliding_window_pattern must describe every layer");
+    r.Fail("attention.sliding_window_pattern has " +
+           std::to_string(pattern.size()) +
+           " entries, expected block_count=" +
+           std::to_string(c.num_layers) + " (one entry per layer)");
   }
   if (!r.ok) {
     return c;
@@ -237,9 +258,17 @@ Config ReadCommon(Reader& r) {
 
   c.head_dim_global = r.U32("attention.key_length");
   c.head_dim_sliding = r.U32("attention.key_length_swa");
-  if (r.U32("attention.value_length") != c.head_dim_global ||
-      r.U32("attention.value_length_swa") != c.head_dim_sliding) {
-    r.Fail("gemma4 requires equal key and value head dimensions");
+  const std::uint32_t value_dim_global = r.U32("attention.value_length");
+  const std::uint32_t value_dim_sliding = r.U32("attention.value_length_swa");
+  if (value_dim_global != c.head_dim_global ||
+      value_dim_sliding != c.head_dim_sliding) {
+    r.Fail("gemma4 requires equal key and value head dimensions: "
+           "attention.key_length=" +
+           std::to_string(c.head_dim_global) +
+           " vs attention.value_length=" + std::to_string(value_dim_global) +
+           ", attention.key_length_swa=" + std::to_string(c.head_dim_sliding) +
+           " vs attention.value_length_swa=" +
+           std::to_string(value_dim_sliding));
   }
   c.rope_dim_global = r.U32("rope.dimension_count");
   c.rope_dim_sliding = r.U32("rope.dimension_count_swa");
@@ -254,27 +283,41 @@ Config ReadCommon(Reader& r) {
     // Kernels reduce heads in 64-wide lane groups and GGUF K-quants need
     // 256-aligned reductions for the output projection.
     if (dim == 0 || dim % 64 != 0) {
-      r.Fail("gemma4 head dimensions must be positive multiples of 64");
+      r.Fail("gemma4 head dimensions must be positive multiples of 64: "
+             "head dimension " +
+             std::to_string(dim) + " is not");
       return c;
     }
   }
   if (c.rope_dim_global != c.head_dim_global ||
       c.rope_dim_sliding != c.head_dim_sliding) {
-    r.Fail("gemma4 rope must span the full head dimension");
+    r.Fail("gemma4 rope must span the full head dimension: "
+           "rope.dimension_count=" +
+           std::to_string(c.rope_dim_global) +
+           " vs attention.key_length=" + std::to_string(c.head_dim_global) +
+           ", rope.dimension_count_swa=" +
+           std::to_string(c.rope_dim_sliding) +
+           " vs attention.key_length_swa=" +
+           std::to_string(c.head_dim_sliding));
     return c;
   }
   if (!(c.rope_theta_global > 0.0F) || !(c.rope_theta_sliding > 0.0F)) {
-    r.Fail("gemma4 rope bases must be positive");
+    r.Fail("gemma4 rope bases must be positive: rope.freq_base=" +
+           std::to_string(c.rope_theta_global) +
+           ", rope.freq_base_swa=" + std::to_string(c.rope_theta_sliding));
     return c;
   }
   if (c.sliding_window == 0) {
-    r.Fail("gemma4 sliding window must be positive");
+    r.Fail("gemma4 sliding window must be positive: "
+           "attention.sliding_window=0");
     return c;
   }
   for (std::uint32_t l = 0; l < c.num_layers; ++l) {
-    if (c.num_heads % c.kv_heads[l] != 0) {
+    if (c.kv_heads[l] == 0 || c.num_heads % c.kv_heads[l] != 0) {
       r.Fail("gemma4 query heads must be a multiple of KV heads in layer " +
-             std::to_string(l));
+             std::to_string(l) + ": attention.head_count=" +
+             std::to_string(c.num_heads) + " is not a multiple of " +
+             std::to_string(c.kv_heads[l]) + " KV heads");
       return c;
     }
   }
@@ -325,8 +368,11 @@ std::uint32_t Config::SharedKvSource(std::uint32_t draft_layer,
 std::optional<Config> Config::FromGguf(const core::GgufReader& gguf,
                                        std::string* error_msg) {
   Reader r{gguf, std::string(kTargetArchitecture) + ".", error_msg};
-  if (gguf.GetMetadataString("general.architecture") != kTargetArchitecture) {
-    r.Fail("GGUF architecture is not gemma4");
+  const std::string architecture(
+      gguf.GetMetadataString("general.architecture").value_or(""));
+  if (architecture != kTargetArchitecture) {
+    r.Fail("GGUF architecture is not gemma4: general.architecture='" +
+           architecture + "'");
     return std::nullopt;
   }
   Config c = ReadCommon(r);
@@ -341,8 +387,10 @@ std::optional<Config> Config::FromGguf(const core::GgufReader& gguf,
   // first num_layers - shared layers, absent on the shared tail).
   c.shared_kv_layers = r.U32("attention.shared_kv_layers", false, 0);
   if (r.ok && c.shared_kv_layers >= c.num_layers) {
-    r.Fail("gemma4 attention.shared_kv_layers must leave at least one "
-           "layer owning KV");
+    r.Fail("gemma4 attention.shared_kv_layers=" +
+           std::to_string(c.shared_kv_layers) +
+           " must leave at least one layer owning KV: block_count=" +
+           std::to_string(c.num_layers));
   }
   if (r.ok && c.shared_kv_layers != 0 &&
       gguf.FindTensor("blk.0.attn_k.weight") != nullptr) {
@@ -366,9 +414,14 @@ std::optional<Config> Config::FromGguf(const core::GgufReader& gguf,
     const auto widths = r.PerLayer("expert_feed_forward_length", c.num_layers);
     if (r.ok) {
       c.expert_ffn_size = widths[0];
-      for (auto v : widths) {
-        if (v != c.expert_ffn_size) {
-          r.Fail("per-layer expert widths are not supported");
+      for (std::size_t i = 0; i < widths.size(); ++i) {
+        if (widths[i] != c.expert_ffn_size) {
+          r.Fail("per-layer expert widths are not supported: layer " +
+                 std::to_string(i) +
+                 " declares expert_feed_forward_length=" +
+                 std::to_string(widths[i]) + " but layer 0 declares " +
+                 std::to_string(c.expert_ffn_size) +
+                 "; every layer must share one width");
           break;
         }
       }
@@ -378,17 +431,23 @@ std::optional<Config> Config::FromGguf(const core::GgufReader& gguf,
          c.experts_used > kMaxExpertsUsed || c.num_experts > kMaxExperts)) {
       r.Fail("gemma4 expert routing must use 1.." +
              std::to_string(kMaxExpertsUsed) + " of at most " +
-             std::to_string(kMaxExperts) + " experts");
+             std::to_string(kMaxExperts) +
+             " experts: expert_used_count=" + std::to_string(c.experts_used) +
+             ", expert_count=" + std::to_string(c.num_experts));
     }
   } else if (r.ok && gguf.FindTensor("blk.0.ffn_gate_inp.weight") != nullptr) {
     r.Fail("gemma4 expert tensors without gemma4.expert_count");
   }
   if (r.ok && c.final_logit_softcap < 0.0F) {
-    r.Fail("gemma4 final logit softcap must not be negative");
+    r.Fail("gemma4 final logit softcap must not be negative: "
+           "final_logit_softcapping=" +
+           std::to_string(c.final_logit_softcap));
   }
   if (r.ok &&
       (c.GlobalLayerCount() == 0 || c.GlobalLayerCount() == c.num_layers)) {
-    r.Fail("gemma4 targets need both sliding and global layers");
+    r.Fail("gemma4 targets need both sliding and global layers: " +
+           std::to_string(c.GlobalLayerCount()) + " global of " +
+           std::to_string(c.num_layers) + " layers");
   }
   if (!r.ok) {
     return std::nullopt;
@@ -400,8 +459,12 @@ std::optional<Config> Config::DraftFromGguf(const core::GgufReader& gguf,
                                             const Config& target,
                                             std::string* error_msg) {
   Reader r{gguf, std::string(kDraftArchitecture) + ".", error_msg};
-  if (gguf.GetMetadataString("general.architecture") != kDraftArchitecture) {
-    r.Fail("GGUF architecture is not gemma4-assistant");
+  const std::string architecture(
+      gguf.GetMetadataString("general.architecture").value_or(""));
+  if (architecture != kDraftArchitecture) {
+    r.Fail("GGUF architecture is not gemma4-assistant: "
+           "general.architecture='" +
+           architecture + "'");
     return std::nullopt;
   }
   Config c = ReadCommon(r);
@@ -420,23 +483,43 @@ std::optional<Config> Config::DraftFromGguf(const core::GgufReader& gguf,
     return std::nullopt;
   }
   if (c.target_hidden_size != target.hidden_size) {
-    r.Fail("gemma4-assistant embedding_length_out must match the target");
+    r.Fail("gemma4-assistant embedding_length_out=" +
+           std::to_string(c.target_hidden_size) +
+           " must match the target embedding_length=" +
+           std::to_string(target.hidden_size));
   } else if (c.shared_kv_layers != c.num_layers || nextn != c.num_layers) {
-    r.Fail("gemma4-assistant drafts must share KV in every layer");
+    r.Fail("gemma4-assistant drafts must share KV in every layer: "
+           "attention.shared_kv_layers=" +
+           std::to_string(c.shared_kv_layers) +
+           ", nextn_predict_layers=" + std::to_string(nextn) +
+           ", block_count=" + std::to_string(c.num_layers));
   } else if (c.head_dim_global != target.head_dim_global ||
              c.head_dim_sliding != target.head_dim_sliding ||
              c.rope_theta_global != target.rope_theta_global ||
              c.rope_theta_sliding != target.rope_theta_sliding ||
              c.sliding_window != target.sliding_window ||
              c.rms_eps != target.rms_eps) {
-    r.Fail("gemma4-assistant attention constants differ from the target");
+    r.Fail("gemma4-assistant attention constants differ from the target: "
+           "key_length " +
+           std::to_string(c.head_dim_global) + " vs " +
+           std::to_string(target.head_dim_global) + ", key_length_swa " +
+           std::to_string(c.head_dim_sliding) + " vs " +
+           std::to_string(target.head_dim_sliding) + ", sliding_window " +
+           std::to_string(c.sliding_window) + " vs " +
+           std::to_string(target.sliding_window));
   } else {
     for (std::uint32_t l = 0; l < c.num_layers; ++l) {
       const std::uint32_t source = c.SharedKvSource(l, target);
       if (source >= target.num_layers ||
           c.kv_heads[l] != target.kv_heads[source]) {
         r.Fail("gemma4-assistant layer " + std::to_string(l) +
-               " cannot attend its target KV source");
+               " cannot attend its target KV source: source layer " +
+               std::to_string(source) + " of " +
+               std::to_string(target.num_layers) + " target layers, draft " +
+               std::to_string(c.kv_heads[l]) + " KV heads vs target " +
+               (source < target.num_layers
+                    ? std::to_string(target.kv_heads[source])
+                    : std::string("none")));
         break;
       }
     }

@@ -136,7 +136,10 @@ constexpr std::initializer_list<GgmlType> kExpertDown = {
       if (end < placed[i].offset || end > region.size) {
         return FailWith(error, "tensor " + std::string(tensor.name) +
                                    " extends past the end of its GGUF "
-                                   "data section");
+                                   "data section: it ends at byte " +
+                                   std::to_string(end) + " of a " +
+                                   std::to_string(region.size) +
+                                   " B section (F16-149-D1)");
       }
       if (i + 1 < placed.size()) {
         const std::uint64_t expected =
@@ -250,7 +253,9 @@ struct Binder {
     const auto* info = reader.FindTensor(name);
     if (info == nullptr) {
       if (required) {
-        Fail("missing tensor " + name);
+        Fail("missing tensor " + name + " (expected shape [" +
+             std::to_string(cols) + ", " + std::to_string(rows) + ", " +
+             std::to_string(experts) + "])");
       }
       return t;
     }
@@ -272,8 +277,17 @@ struct Binder {
     }
     const Format format = FormatOf(info->type);
     if (!type_ok || format.block == 0 || cols % format.block != 0) {
+      std::string admitted;
+      for (auto type : types) {
+        if (!admitted.empty()) {
+          admitted += ", ";
+        }
+        admitted += core::ToString(type);
+      }
       Fail("tensor " + name + " has unsupported format " +
-           std::string(core::ToString(info->type)));
+           std::string(core::ToString(info->type)) + " (admitted: " +
+           admitted + "; format block " + std::to_string(format.block) +
+           " must divide its " + std::to_string(cols) + " columns)");
       return t;
     }
     t.data = info->data;
@@ -297,7 +311,9 @@ struct Binder {
       }
     }
     if (!inside) {
-      Fail("tensor " + name + " is truncated");
+      Fail("tensor " + name + " is truncated: it needs " +
+           std::to_string(t.SizeBytes()) + " B at file offset " +
+           std::to_string(t.file_offset) + " of its GGUF data section");
       return TensorRef{};
     }
     return t;
@@ -312,7 +328,8 @@ struct Binder {
     float value = 0.0F;
     std::memcpy(&value, t.data, sizeof(value));
     if (!std::isfinite(value)) {
-      Fail("tensor " + name + " is not finite");
+      Fail("tensor " + name + " is not finite (value is " +
+           std::string(std::isnan(value) ? "NaN" : "infinite") + ")");
     }
     return value;
   }
@@ -326,9 +343,13 @@ struct Binder {
     }
     f.values.resize(c.head_dim_global / 2);
     std::memcpy(f.values.data(), t.data, f.values.size() * sizeof(float));
-    for (float v : f.values) {
+    for (std::size_t i = 0; i < f.values.size(); ++i) {
+      const float v = f.values[i];
       if (!std::isfinite(v) || !(v > 0.0F)) {
-        Fail("rope_freqs.weight must contain positive finite divisors");
+        Fail("rope_freqs.weight must contain positive finite divisors: "
+             "entry " +
+             std::to_string(i) + " of " + std::to_string(f.values.size()) +
+             " is " + std::to_string(v));
         break;
       }
     }
@@ -441,7 +462,9 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
   const Config& c = w.config;
   const std::uint64_t vocab = VocabRows(reader);
   if (vocab == 0 || vocab > 0x7fffffffULL) {
-    b.Fail("token_embd.weight must be a [hidden, vocab] matrix");
+    b.Fail("token_embd.weight must be a [hidden, vocab] matrix: its "
+           "vocabulary dimension reads " +
+           std::to_string(vocab) + " (0 or above the 2147483647 maximum)");
     return std::nullopt;
   }
   w.vocab_size = static_cast<std::uint32_t>(vocab);
@@ -470,7 +493,11 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
     // is only defined when K and V share a width. Shared-KV tail layers own
     // no KV at all and are exempt.
     if (b.ok && owns_kv && w.layers.back().attn_v.empty() && c.IsSliding(l)) {
-      b.Fail("sliding layer " + std::to_string(l) + " lacks attn_v");
+      b.Fail("sliding layer " + std::to_string(l) +
+             " lacks attn_v: a sliding layer needs its own V projection of "
+             "width " + std::to_string(c.KvDim(l)) +
+             " (a missing V is only defined for global layers, where V is "
+             "the unnormalized K projection)");
     }
   }
   if (!b.ok) {
@@ -563,7 +590,11 @@ std::optional<DraftWeights> DraftWeights::Bind(const core::GgufReader& reader,
   w.config = std::move(*config);
   const Config& c = w.config;
   if (VocabRows(reader) != target.vocab_size) {
-    b.Fail("gemma4-assistant vocabulary differs from the target");
+    b.Fail("gemma4-assistant vocabulary differs from the target: draft "
+           "token_embd.weight has " +
+           std::to_string(VocabRows(reader)) +
+           " rows, target vocabulary is " +
+           std::to_string(target.vocab_size));
     return std::nullopt;
   }
   const std::uint64_t target_hidden = c.target_hidden_size;

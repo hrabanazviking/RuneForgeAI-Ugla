@@ -276,7 +276,10 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
   m->options_ = options;
   const auto load_t0 = loadprof::Now();
   if (options.prefill_chunk == 0 || options.max_logit_rows == 0) {
-    Fail(error_msg, "gemma4 model options must be positive");
+    Fail(error_msg, "gemma4 model options must be positive: prefill_chunk=" +
+                        std::to_string(options.prefill_chunk) +
+                        ", max_logit_rows=" +
+                        std::to_string(options.max_logit_rows));
     return nullptr;
   }
   m->snapshot_memory_ = std::make_shared<SnapshotMemory>();
@@ -312,7 +315,9 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     return nullptr;
   }
   if (options.max_context > m->weights_->config.context_length) {
-    Fail(error_msg, "requested context exceeds the model's native " +
+    Fail(error_msg, "requested context " +
+                        std::to_string(options.max_context) +
+                        " exceeds the model's native context length " +
                         std::to_string(m->weights_->config.context_length));
     return nullptr;
   }
@@ -331,7 +336,11 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     }
     if (options.min_draft_tokens == 0 ||
         options.min_draft_tokens > options.draft_tokens) {
-      Fail(error_msg, "gemma4 minimum draft tokens must be 1..draft tokens");
+      Fail(error_msg, "gemma4 minimum draft tokens must be 1..draft "
+                      "tokens: minimum is " +
+                          std::to_string(options.min_draft_tokens) +
+                          ", draft tokens " +
+                          std::to_string(options.draft_tokens));
       return nullptr;
     }
   }
@@ -344,7 +353,11 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     }
     if (options.min_draft_tokens == 0 ||
         options.min_draft_tokens > options.draft_tokens) {
-      Fail(error_msg, "gemma4 minimum draft tokens must be 1..draft tokens");
+      Fail(error_msg, "gemma4 minimum draft tokens must be 1..draft "
+                      "tokens: minimum is " +
+                          std::to_string(options.min_draft_tokens) +
+                          ", draft tokens " +
+                          std::to_string(options.draft_tokens));
       return nullptr;
     }
     std::unique_ptr<core::GgufReader> draft_reader =
@@ -755,7 +768,10 @@ bool Session::Sync(std::span<const TokenId> prompt,
     }
   }
   if (prompt.size() > cache_->max_context) {
-    return Fail(error_msg, "prompt exceeds the session context");
+    return Fail(error_msg, "prompt of " + std::to_string(prompt.size()) +
+                               " tokens exceeds the session context of " +
+                               std::to_string(cache_->max_context) +
+                               " tokens");
   }
   // Rows an earlier Sync evaluated past its frontier: adopt them up to a
   // stop if this prompt asks for exactly those tokens next, and keep the
@@ -818,7 +834,7 @@ bool Session::Sync(std::span<const TokenId> prompt,
     if (image.rows == 0 || image.offset < previous_end ||
         std::size_t{image.offset} + image.rows >= prompt.size() ||
         image.rows > model_->executor_->max_rows()) {
-      return Fail(error_msg, "invalid image placement");
+      return Fail(error_msg, "invalid image placement: image at offset " + std::to_string(image.offset) + " spans " + std::to_string(image.rows) + " rows in a prompt of " + std::to_string(prompt.size()) + " tokens (executor row limit " + std::to_string(model_->executor_->max_rows()) + ")");
     }
     previous_end = std::size_t{image.offset} + image.rows;
   }
@@ -876,7 +892,12 @@ bool Session::Sync(std::span<const TokenId> prompt,
 bool Session::Evaluate(TokenId token, std::string* error_msg) {
   pending_.reset();
   if (tokens_.size() >= cache_->max_context) {
-    return Fail(error_msg, "session context is full");
+    return Fail(error_msg, "session context is full: " +
+                               std::to_string(tokens_.size()) +
+                               " tokens already fill the session context "
+                               "of " +
+                               std::to_string(cache_->max_context) +
+                               " tokens");
   }
   tokens_.push_back(token);
   return Extend(tokens_.size() - 1, error_msg);
@@ -887,7 +908,15 @@ bool Session::EvaluateAll(std::span<const TokenId> tokens,
   auto& executor = *model_->executor_;
   DropLookahead();
   if (tokens_.size() + tokens.size() > cache_->max_context) {
-    return Fail(error_msg, "tokens exceed the session context");
+    return Fail(error_msg, "tokens exceed the session context: session "
+                           "holds " +
+                               std::to_string(tokens_.size()) +
+                               " tokens and " +
+                               std::to_string(tokens.size()) +
+                               " more were offered, against a session "
+                               "context of " +
+                               std::to_string(cache_->max_context) +
+                               " tokens");
   }
   const std::size_t vocab = model_->VocabSize();
   const std::size_t chunk = std::min<std::size_t>(
@@ -1546,7 +1575,9 @@ bool Session::BeginCycle(Cycle& cycle, std::uint32_t draft_limit,
   const TokenId pending = *pending_;
   const auto position = static_cast<std::uint32_t>(tokens_.size());
   if (position + 1 >= cache_->max_context) {
-    return Fail(error_msg, "session context is full");
+    return Fail(error_msg, "session context is full: position " +
+                               std::to_string(position) + " + 1 reaches the session context of " +
+                               std::to_string(cache_->max_context) + " tokens");
   }
   cycle.done = false;
   cycle.position = position;
@@ -2323,13 +2354,20 @@ bool Session::EvaluateBatch(std::span<Session* const> sessions,
     session->DropLookahead();
   }
   if (sessions.size() != tokens.size()) {
-    return Fail(error_msg, "gemma4 batch needs one token per session");
+    return Fail(error_msg, "gemma4 batch needs one token per session: " +
+                               std::to_string(tokens.size()) +
+                               " tokens for " +
+                               std::to_string(sessions.size()) + " sessions");
   }
   if (sessions.empty()) {
     return true;
   }
   if (sessions.size() > rocm::kSplitRows) {
-    return Fail(error_msg, "gemma4 batch is wider than one decode forward");
+    return Fail(error_msg, "gemma4 batch of " +
+                               std::to_string(sessions.size()) +
+                               " sessions is wider than one decode forward "
+                               "of " +
+                               std::to_string(rocm::kSplitRows) + " rows");
   }
   Model& model = *sessions.front()->model_;
   std::lock_guard lock(model.mutex_);
@@ -2340,7 +2378,9 @@ bool Session::EvaluateBatch(std::span<Session* const> sessions,
       throw std::invalid_argument("gemma4 batch mixes models");
     }
     if (s.tokens_.size() >= s.cache_->max_context) {
-      return Fail(error_msg, "session context is full");
+      return Fail(error_msg, "session context is full: session " + std::to_string(i) + " holds " +
+                                 std::to_string(s.tokens_.size()) + " tokens against its context of " +
+                                 std::to_string(s.cache_->max_context) + " tokens");
     }
     segments.push_back(
         {s.cache_.get(), static_cast<std::uint32_t>(s.tokens_.size()), 1});

@@ -571,3 +571,143 @@ Standing rules:
   green run (commit + battery) in the commit that removes it.
   An entry is never removed merely because it is old or
   inconvenient.
+
+## The F16-era battery (Ugla, renewed 2026-12-10, F16-159)
+
+The F16 speed + robustness campaign (slices F16-001…158) grew the
+battery on both sides of the tree. This section is the campaign's
+renewal of this page: the new citizens, how the gemma4 suite runs,
+and the exact allowed-failure set the evidence supports at the
+campaign head `1942466e` (F16-157). The core allowed-failure tables
+above are unchanged by the campaign; the gemma4 allowed set is
+filed in its own table below and is governed by the same standing
+rules (a failure outside the filed set is a regression; removing
+an entry requires fixing the test and citing the green run).
+
+### The gemma4 suite
+
+The extension suite runs from a GPU build tree with the model
+environment exported; without it the model tests **skip**, and a
+skip is not a pass (the three allowed failures below all skip
+silently without the environment, so battery evidence gathered
+without it is void):
+
+```sh
+export GUFO_GEMMA4_MODEL=/home/volmarr/models/gufo/gemma4-e4b-heretic-housetuned.F16.gguf
+export GUFO_GEMMA4_MTP_MODEL=/home/volmarr/models/gufo-speed/mtp-gemma-4-E4B-it.Q8_0.gguf
+export GUFO_GPU_FLOCK_HELD=1   # when the caller already holds the GPU flock
+nix develop -c cmake --preset gpu-test   # configure (build-gpu tree)
+# then, in build-gpu: ctest -L gemma4 -j 1
+```
+
+Suite size: **62 tests** at `1942466e`, standing **59/62 passed**
+(F16-157 battery, 2026-12-10) with failures only in the allowed
+set below. The suite stood at 11 tests when the campaign opened
+(F16-017 battery) and grew slice by slice; every addition below
+was banked green on its own slice battery except where the
+allowed table says otherwise.
+
+New gemma4 citizens by phase (test file → slice):
+
+- Phase 1 (PLE, F16-017…034, banked on the extension line before
+  the fold into `extensions/gemma4/`): `gemma4.config` (PLE
+  admission checks), `gemma4.layer_scalar`, `gemma4.ple_gather`,
+  `gemma4.ple_gather_ops`, `gemma4.ple_proj`, `gemma4.ple_proj_ops`,
+  `gemma4.ple_inject`, `gemma4.ple_inject_ops`,
+  `gemma4.ple_prefill_ops`, `gemma4.ple_rung_load`,
+  `gemma4.ple_audit`, `gemma4.ple_boundaries`,
+  `gemma4.ple_continuation`.
+- Phases 3–5 (decode/prefill): `gemma4.prefill_decode_consistency` (F16-079),
+  `gemma4.attention_regression` (F16-082),
+  `gemma4.chunked_prefill_boundary` (F16-080),
+  `gemma4.chunked_prefill_scheduling` (F16-095),
+  `gemma4.prefill_attention_512` (F16-090).
+- Phase 6 (speculation): `gemma4.mtp_precision` (F16-102),
+  `gemma4.graph_spec` (F16-109), `gemma4.rollback_audit`
+  (F16-110), `gemma4.acceptance_telemetry` (F16-111),
+  `gemma4.spec_regression` (F16-112).
+- Phase 7 (memory): `gemma4.logprobs_device` (F16-116),
+  `gemma4.gtt_budget` (F16-117), `gemma4.arena_sizing` (F16-120).
+- Phase 8 (numerics): `gemma4.norm_variance_ops` (F16-132),
+  `gemma4.determinism` (F16-138), `gemma4.kv_q8_recheck`
+  (F16-139, allowed-failure citizen — see below),
+  `gemma4.oracle_hygiene` (F16-140), `gemma4.numerics_battery`
+  (F16-142).
+- Phase 9 (robustness): `gemma4.type_validation` (F16-149-D1),
+  `gemma4.telemetry_serve_surface` (F16-157).
+
+New core citizens by slice (under `tests/`): the attention
+telemetry pair (F16-081: `tests/core/attention_telemetry_test.cpp`,
+`tests/models/llama/attention_telemetry_test.cpp`), the Phase 4
+llama/qwen attention set (F16-067/068/070/073/080/082/092:
+wide-head, small-head-dim, context, regression, consistency and
+chunked-prefill-boundary tests under `tests/models/llama/` and
+`tests/models/qwen/hip/attention/`), the Phase 5 prefill set
+(`prefill_attention_gqa`, `prefill_attention_small`,
+`prefill_long`, `dequant_cache`), and the Phase 8 numerics pair
+(`tests/core/softmax_range_test.cpp` F16-134,
+`tests/core/sampling_numerics_test.cpp` F16-137). The full GPU
+build tree at `1942466e` enumerates **457 tests** (`ctest -N`).
+
+### Allowed gemma4 failures — exactly three
+
+Each entry is proven pre-existing by the sr2 standard: it
+reproduces on a tree or build that does not contain the change
+beside which it was measured, or — for `gemma4.kv_q8_recheck` —
+the test is new but the defect it files is in code that predates
+the campaign, proven by the slice that wrote the test. All three
+failure signatures were re-confirmed live at `1942466e` on
+2026-12-10 (F16-159 spot run, model environment exported,
+`~/src/gufo-f16-bench/doc159/spot3.log` on purpleraider).
+
+| Test | Why it fails | Pre-existing evidence |
+| --- | --- | --- |
+| `gemma4.artifact` | Driver-environment artifact: fails in 0.07 s with `FAIL: 31B dimensions` when the model environment is exported; skips without it. Identical in every campaign battery since F16-112. | F16-112 battery (identical failure); F16-116 record (driver-env classification); F16-138/139/157 batteries unchanged; F16-159 spot run reproduces the exact line. |
+| `gemma4.target` | `FAIL: greedy MTP differs from AR` on the primes prompt — the F16-101-1 MTP-vs-AR greedy divergence class (near-tie numerics: decode mean KL 1.3e-7, top-1 22/22 on the verification rows; MTP is not byte-identical to AR on this class). | Proven on base in F16-116: the base build at d8a65be0/e13c6704 produces the identical failure with identical numerics and counters (`~/src/gufo-f16-bench/logits116/base_target.log`). Carried by the F16-113 verdict. |
+| `gemma4.kv_q8_recheck` | The F16-139-D1 engine defect: the q8_0 KV single-token **decode** attention path (`DequantQ8Lane`/`DequantQ8PackedLane`) produces all-NaN logits for the first 4 positions and wrong logits thereafter; the prefill WMMA read of the same cache grades clean. The test files this verdict permanently; q8_0 KV stays opt-in, F16 KV the default. | F16-139 filed the test and the diagnosis together: the broken path is pre-campaign code, the healthy prefill path is the control. The test's acceptance is the D1 repair's gate — it goes green, unmodified, only when the decode path is fixed. |
+
+### Load-sensitive gemma4 tests — not allowed failures
+
+The rule of the core list applies unchanged: a failure counts as
+a regression only if it also fails on a solo rerun under the
+flock on an idle machine.
+
+- `gemma4.prefill_regression` — band-edge marginal: failed the
+  F16-157 neighbours run at 0.9686× of baseline (band ≥ 0.97)
+  and **passed solo** minutes later (132.04 s, ctest exit 0);
+  it had also passed inside that night's gemma4 battery. The
+  F16-116 contention verdicts (harness `CONTENTION_SUSPECT`,
+  rc=2) are the same class.
+- `gemma4.logprobs_device` — failed once in the F16-144
+  full-suite run and **passed solo** on the same tree (12.40 s).
+- `gemma4.decode_regression` — its one campaign timeout
+  (F16-082 battery) was a nested-flock deadlock in the battery
+  runner (missing `GUFO_GPU_FLOCK_HELD=1` export); the guarded
+  re-run passed (219.91 s). A timeout with that harness cause is
+  a runner artifact, not a test verdict.
+
+### Core battery standing at the campaign head
+
+The core allowed set above is unchanged: the F16 campaign added
+no core allowed failure. The one core name that recurs in
+campaign batteries, `persistent_deltanet_test`, already stands
+in the pristine-14216f7f table; it remains the sole failure of
+the `speculative` label (11/12, F16-139/140 batteries). The two
+documented unbuildable targets (`qwen_image_21_weight_upload_test`,
+`inference_backend_gpu_test`) remain unbuildable on the gpu-test
+preset at `1942466e` (F16-144 battery), as filed in that table.
+
+### check-docs standing at this renewal
+
+`tools/ci/check-docs.py` (and the Nix `docs` check built on it)
+reports **10 errors at `1942466e`, none in this page and none
+introduced by the F16 campaign**: eight broken local links inside
+the vendored `research/mimiralloc/` snapshot tree, and two public
+pages not linked from `docs/README.md` or `docs/models/README.md`
+(`docs/BIFROST_SECOND_BRAIN_INFERENCE_OFFLOAD_2026-11-19.md`,
+`docs/speed-campaign-baseline-gemma4-26b.md`). The failure set is
+byte-identical before and after this renewal (F16-159 ran the
+checker on both trees and diffed the output). Those ten are a
+pre-existing documentation debt carried openly, not part of the
+battery's allowed-failure set above; fixing them is editorial
+work on other pages, outside this slice.

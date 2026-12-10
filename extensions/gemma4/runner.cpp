@@ -28,6 +28,7 @@
 #include "chat_template.hpp"
 #include "continuation_adapter.hpp"
 #include "engine.hpp"
+#include "hip/kernels.hpp"
 #include "provider_options.hpp"
 #include "scheduling_profile.hpp"
 #include "text_contract.hpp"
@@ -586,10 +587,21 @@ public:
 
   void Advance(ext::TextRunnerState& state,
                TextRunnerToken token) const override {
+    // F16-157: the non-speculative decode road (SelectNext + Advance)
+    // is where plain serve forwards happen; the graph/PLE/attention
+    // counters move here too, so this is where their serve-log
+    // surfaces must fire for a non-speculative serve.
+    auto& session = Get(state).session();
+    const auto before = session.Statistics();
+    const auto attn_before = rocm::SnapshotAttentionPathTelemetry();
     std::string error;
-    if (!Get(state).session().Evaluate(EngineToken(token), &error)) {
+    if (!session.Evaluate(EngineToken(token), &error)) {
       throw std::runtime_error("Gemma 4 decode failed: " + error);
     }
+    const auto after = session.Statistics();
+    LogGraph(before, after);
+    LogPle(before, after);
+    LogAttentionPath(attn_before, rocm::SnapshotAttentionPathTelemetry());
   }
 
   [[nodiscard]] std::optional<ext::TextDecodeSelection> PreviewFirstToken(
@@ -617,6 +629,7 @@ public:
       return {.selections = {}, .stop = true};
     }
     const auto before = session.Statistics();
+    const auto attn_before = rocm::SnapshotAttentionPathTelemetry();
     sampling::SamplerState working = sampler;
     Session::DecodeResult decoded;
     std::string error;
@@ -632,6 +645,8 @@ public:
     Count(before, after, &step);
     LogGraph(before, after);
     LogAcceptance(before, after);
+    LogPle(before, after);
+    LogAttentionPath(attn_before, rocm::SnapshotAttentionPathTelemetry());
     return step;
   }
 
@@ -717,6 +732,7 @@ public:
       Count(before[i], after_b, &step);
       LogGraph(before[i], after_b);
       LogAcceptance(before[i], after_b);
+      LogPle(before[i], after_b);
       step.execution_plan = plan;
     }
     return steps;
@@ -918,6 +934,56 @@ private:
           (unsigned long long)drafted, (unsigned long long)accepted,
           drafted != 0 ? (double)accepted / (double)drafted : 0.0);
     }
+  }
+
+  // F16-157: the serve-side PLE surface. The PLE counters move on
+  // every forward (prefill and decode, speculative or not) but until
+  // this slice no serve surface ever printed them -- they were
+  // bench-only (drivers.cpp [PLE]). Per step, the PLE delta lands on
+  // stderr (the serve log) whenever token rows moved, mirroring the
+  // bench line: injections must equal layers x token_rows.
+  static void LogPle(const Session::SpeculativeStats& before,
+                     const Session::SpeculativeStats& after) {
+    if (after.ple_token_rows == before.ple_token_rows) return;
+    std::fprintf(
+        stderr,
+        "PLE token_rows=%llu gathers=%llu injections=%llu layers=%llu "
+        "proj_batched=%llu proj_chunked=%llu\n",
+        (unsigned long long)(after.ple_token_rows - before.ple_token_rows),
+        (unsigned long long)(after.ple_gathers - before.ple_gathers),
+        (unsigned long long)(after.ple_injections - before.ple_injections),
+        (unsigned long long)after.ple_layers,
+        (unsigned long long)(after.ple_projections_batched -
+                             before.ple_projections_batched),
+        (unsigned long long)(after.ple_projections_chunked -
+                             before.ple_projections_chunked));
+  }
+
+  // F16-157: the serve-side attention path-proof surface. The
+  // F16-071/081 AttentionPathTelemetry counters count every gemma4
+  // attention launch by road, but were snapshot-only (tests asserted
+  // them; serve never emitted them -- the F16-081 sampled clog
+  // emission covers the core families, not this extension's HIP
+  // roads). Per step, the launch delta lands on stderr whenever any
+  // launch was counted; single_pass IS the fallback road, and the
+  // fallback_* shape fields name the most recent fallback launch.
+  static void LogAttentionPath(const rocm::AttentionPathTelemetry& before,
+                               const rocm::AttentionPathTelemetry& after) {
+    if (after.TotalLaunches() == before.TotalLaunches()) return;
+    std::fprintf(
+        stderr,
+        "ATTENTION_PATH split=%llu wmma_prefill=%llu single_pass=%llu "
+        "last_head_dim=%u last_heads=%u last_kv_heads=%u last_rows=%u "
+        "fallback_head_dim=%u fallback_heads=%u fallback_kv_heads=%u "
+        "fallback_rows=%u\n",
+        (unsigned long long)(after.split_launches - before.split_launches),
+        (unsigned long long)(after.wmma_prefill_launches -
+                             before.wmma_prefill_launches),
+        (unsigned long long)(after.single_pass_launches -
+                             before.single_pass_launches),
+        after.last_head_dim, after.last_heads, after.last_kv_heads,
+        after.last_rows, after.fallback_head_dim, after.fallback_heads,
+        after.fallback_kv_heads, after.fallback_rows);
   }
 
   static void Count(const Session::SpeculativeStats& before,

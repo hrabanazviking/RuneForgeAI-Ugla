@@ -117,6 +117,7 @@
     "gemma4_graph_decode_test":       {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_graph_spec_test":         {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_acceptance_telemetry_test": {"requires": ["hip", "testing"], "role": "test"},
+    "gemma4_telemetry_serve_surface_test": {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_logprobs_device_test":      {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_spec_regression_test": {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_determinism_test": {"requires": ["hip", "testing"], "role": "test"},

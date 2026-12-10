@@ -289,6 +289,9 @@ _gemma4_test(graph_spec "hip;gpu;gfx1151;external-model;speculative" MODEL
 _gemma4_test(acceptance_telemetry "hip;gpu;gfx1151;external-model;speculative" MODEL
   SOURCES tests/acceptance_telemetry_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
+_gemma4_test(telemetry_serve_surface "hip;gpu;gfx1151;external-model" MODEL
+  SOURCES tests/telemetry_serve_surface_test.cpp
+  LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 _gemma4_test(logprobs_device "hip;gpu;gfx1151;external-model" MODEL
   SOURCES tests/logprobs_device_test.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)

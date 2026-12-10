@@ -87,7 +87,8 @@ public:
   std::string model_id() const override { return "test"; }
   std::vector<std::string> model_ids() const override { return names; }
   std::vector<std::string> names{"test"};
-  bool ready() const override { return true; }
+  bool ready() const override { return ready_flag.load(); }
+  std::atomic<bool> ready_flag{true};
   bool device_lost() const override { return lost.load(); }
   bool supports_images() const override { return image_support.load(); }
   std::atomic<bool> image_support{false};
@@ -201,6 +202,36 @@ public:
     if (failure == 9)
       throw gufo::core::PromptTooLong(300000, 262143,
                                       "prompt exceeds the context");
+    // F16-era refusals (F16-168): the Phase 7 budget-admission family and
+    // a Phase 1/4 shape refusal, with the producers' own messages.
+    if (failure == 10)
+      throw gufo::server::TextGenerationError(
+          gufo::server::TextGenerationErrorCode::
+              kInsufficientMemoryPermanent,
+          "prompt has 8192 tokens but the shared session state holds at "
+          "most 4096");
+    if (failure == 11)
+      throw gufo::server::TextGenerationError(
+          gufo::server::TextGenerationErrorCode::kMemoryPressure,
+          "stopped to free shared session state for older requests");
+    if (failure == 12)
+      throw gufo::server::TextGenerationError(
+          gufo::server::TextGenerationErrorCode::kQueueFull,
+          "text generation pending queue is full");
+    if (failure == 13)
+      throw std::invalid_argument(
+          "gemma4 head dimensions must be positive multiples of 64: head "
+          "dimension 100 is not");
+    if (failure == 14)
+      throw gufo::server::TextGenerationError(
+          gufo::server::TextGenerationErrorCode::kInsufficientMemory,
+          "prompt state requires 4096 host bytes but only 4096 remain",
+          4096, 4096);
+    if (failure == 15)
+      throw gufo::server::TextGenerationError(
+          gufo::server::TextGenerationErrorCode::kInsufficientMemory,
+          "prompt state requires 4097 host bytes but only 4096 remain",
+          4097, 4096);
     // A failed probe: the scheduler reports device loss from then on.
     if (failure == 3) {
       lost = true;

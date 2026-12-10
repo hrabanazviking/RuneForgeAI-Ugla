@@ -1,5 +1,6 @@
 #include "weights.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -69,6 +70,158 @@ constexpr std::initializer_list<GgmlType> kExpertGateUp = {
 constexpr std::initializer_list<GgmlType> kExpertDown = {
     GgmlType::kQ4_0, GgmlType::kQ5_0, GgmlType::kQ5_1,
     GgmlType::kQ8_0, GgmlType::kF16,  GgmlType::kBF16};
+
+
+/// F16-149-D1 — declared-type validation. The binder below checks each
+/// tensor's type against the formats its role admits, but roles admit
+/// several formats (an embedding may be F16 on one ladder rung and Q8_0
+/// on another), so a header that redeclares one tensor in another
+/// admitted format bound and served garbage: the F16 rung's
+/// token_embd.weight redeclared Q8_0 loaded and served deterministic
+/// wrong output with no warning. Two artifact-level invariants close
+/// the hole without touching legitimate rung variance:
+///
+/// 1. Layout: a GGUF data section packs its tensors back to back, each
+///    offset aligned up from the previous tensor's declared extent.
+///    Every ladder artifact on record satisfies this exactly (the
+///    F16/Q8_0/Q4_K_M/Q5_K_M/Q6_K E4B rungs and the 26B Q8_0 file,
+///    verified tensor by tensor), so a tensor whose declared type
+///    implies a different extent than the layout reserves for it is a
+///    corrupt or tampered header, whatever role it plays.
+/// 2. File type: `general.file_type` records the rung the quantizer
+///    produced, and the census rungs fix the embedding type per rung
+///    (PLE_CENSUS.md; F16-015 census): F16 files carry F16 embeddings,
+///    Q8_0 files Q8_0, and the K_M/Q6_K files Q6_K. The embedding
+///    tensors (token_embd, the untied output head when present, and
+///    per_layer_token_embd) must match it — this also catches a
+///    same-size redeclaration (F16 -> BF16) the layout cannot see.
+///    File types outside the census table are not second-guessed; the
+///    layout check still guards them.
+[[nodiscard]] bool FailWith(std::string* error, const std::string& message) {
+  if (error != nullptr) {
+    *error = message;
+  }
+  return false;
+}
+
+[[nodiscard]] bool ValidateTensorLayout(const core::GgufReader& reader,
+                                        std::string* error) {
+  const std::uint64_t alignment =
+      reader.GetAlignment() == 0 ? 32 : reader.GetAlignment();
+  const auto regions = reader.GetMappedRegions();
+  const auto tensors = reader.GetTensors();
+  for (const auto& region : regions) {
+    const auto base = reinterpret_cast<std::uintptr_t>(region.data);
+    struct Placed {
+      const core::GgufTensorInfo* info;
+      std::uint64_t offset;
+    };
+    std::vector<Placed> placed;
+    for (const auto& tensor : tensors) {
+      if (!tensor.sized || tensor.data == nullptr) {
+        continue;
+      }
+      const auto address = reinterpret_cast<std::uintptr_t>(tensor.data);
+      if (address >= base && address < base + region.size) {
+        placed.push_back({&tensor, address - base});
+      }
+    }
+    std::sort(placed.begin(), placed.end(),
+              [](const Placed& a, const Placed& b) {
+                return a.offset < b.offset;
+              });
+    for (std::size_t i = 0; i < placed.size(); ++i) {
+      const auto& tensor = *placed[i].info;
+      const std::uint64_t end = placed[i].offset + tensor.size_bytes;
+      if (end < placed[i].offset || end > region.size) {
+        return FailWith(error, "tensor " + std::string(tensor.name) +
+                                   " extends past the end of its GGUF "
+                                   "data section");
+      }
+      if (i + 1 < placed.size()) {
+        const std::uint64_t expected =
+            (end + alignment - 1) / alignment * alignment;
+        if (placed[i + 1].offset != expected) {
+          return FailWith(
+              error,
+              "tensor " + std::string(tensor.name) + " has declared type " +
+                  std::string(core::ToString(tensor.type)) + " implying " +
+                  std::to_string(tensor.size_bytes) +
+                  " bytes, but the next tensor " +
+                  std::string(placed[i + 1].info->name) + " begins " +
+                  std::to_string(placed[i + 1].offset - placed[i].offset) +
+                  " bytes after it in the file layout: the declared "
+                  "tensor type does not match the artifact's tensor "
+                  "layout (F16-149-D1)");
+        }
+      } else if (region.size - end >= alignment) {
+        return FailWith(
+            error,
+            "tensor " + std::string(tensor.name) + " has declared type " +
+                std::string(core::ToString(tensor.type)) + " implying " +
+                std::to_string(tensor.size_bytes) +
+                " bytes, but the GGUF data section reserves " +
+                std::to_string(region.size - placed[i].offset) +
+                " bytes for it as the last tensor: the declared tensor "
+                "type does not match the artifact's tensor layout "
+                "(F16-149-D1)");
+      }
+    }
+  }
+  return true;
+}
+
+/// The embedding type the census fixes for a `general.file_type` rung,
+/// or nullopt for a rung the census does not cover.
+[[nodiscard]] std::optional<GgmlType> ExpectedEmbeddingType(
+    std::uint32_t file_type) noexcept {
+  switch (file_type) {
+    case 0:  // ALL_F32
+      return GgmlType::kF32;
+    case 1:  // MOSTLY_F16
+      return GgmlType::kF16;
+    case 7:  // MOSTLY_Q8_0
+      return GgmlType::kQ8_0;
+    case 15:  // MOSTLY_Q4_K_M
+    case 17:  // MOSTLY_Q5_K_M
+    case 18:  // MOSTLY_Q6_K
+      return GgmlType::kQ6_K;
+    default:
+      return std::nullopt;
+  }
+}
+
+[[nodiscard]] bool ValidateDeclaredTypes(const core::GgufReader& reader,
+                                         std::string* error) {
+  if (!ValidateTensorLayout(reader, error)) {
+    return false;
+  }
+  const auto file_type = reader.GetMetadataUint32("general.file_type");
+  if (!file_type.has_value()) {
+    return true;
+  }
+  const auto expected = ExpectedEmbeddingType(*file_type);
+  if (!expected.has_value()) {
+    return true;
+  }
+  for (const char* name :
+       {"token_embd.weight", "output.weight", "per_layer_token_embd.weight"}) {
+    const auto* info = reader.FindTensor(name);
+    if (info == nullptr || info->type == *expected) {
+      continue;
+    }
+    return FailWith(error,
+                    "tensor " + std::string(name) + " has declared type " +
+                        std::string(core::ToString(info->type)) +
+                        ", expected " +
+                        std::string(core::ToString(*expected)) +
+                        " for general.file_type " +
+                        std::to_string(*file_type) +
+                        ": the declared tensor type does not match the "
+                        "artifact's quantization rung (F16-149-D1)");
+  }
+  return true;
+}
 
 /// How a layer's KV projections bind: the layer owns them, the layer is a
 /// shared-KV target tail layer (config already cross-checked that it
@@ -279,6 +432,9 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
   if (!config) {
     return std::nullopt;
   }
+  if (!ValidateDeclaredTypes(reader, error_msg)) {
+    return std::nullopt;
+  }
   Binder b{reader, error_msg};
   ModelWeights w;
   w.config = std::move(*config);
@@ -397,6 +553,9 @@ std::optional<DraftWeights> DraftWeights::Bind(const core::GgufReader& reader,
                                                std::string* error_msg) {
   auto config = Config::DraftFromGguf(reader, target.config, error_msg);
   if (!config) {
+    return std::nullopt;
+  }
+  if (!ValidateDeclaredTypes(reader, error_msg)) {
     return std::nullopt;
   }
   Binder b{reader, error_msg};

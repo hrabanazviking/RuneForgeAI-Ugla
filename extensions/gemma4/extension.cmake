@@ -197,6 +197,8 @@ endfunction()
 
 _gemma4_test(config "cpu"
   SOURCES tests/config_test.cpp LINK_LIBRARIES gufo_gemma4)
+_gemma4_test(type_validation "cpu"
+  SOURCES tests/type_validation_test.cpp LINK_LIBRARIES gufo_gemma4)
 _gemma4_test(gtt_budget "cpu"
   SOURCES tests/gtt_budget_test.cpp LINK_LIBRARIES gufo_gemma4)
 _gemma4_test(arena_sizing "cpu"

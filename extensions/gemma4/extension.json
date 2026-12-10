@@ -73,6 +73,7 @@
     "gufo_gemma4_text":               {"requires": ["hip"]},
     "gufo_gemma4_reference":          {"requires": ["testing"]},
     "gemma4_config_test":             {"requires": ["testing"], "role": "test"},
+    "gemma4_type_validation_test":    {"requires": ["testing"], "role": "test"},
     "gemma4_gtt_budget_test":         {"requires": ["testing"], "role": "test"},
     "gemma4_arena_sizing_test":       {"requires": ["testing"], "role": "test"},
     "gemma4_layer_scalar_test":       {"requires": ["testing"], "role": "test"},

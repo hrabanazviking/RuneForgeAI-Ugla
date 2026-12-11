@@ -273,6 +273,303 @@ void TestConcurrentStreamUnaffected() {
   ExpectHealthy(server);
 }
 
+
+// ---------------------------------------------------------------------------
+// F16-168: HTTP semantics for the F16-era error surface. The refusals the
+// campaign added after the item-9 hardening pass -- Phase 7 budget
+// admission (prompt-state budget, shared-state permanent refusal, memory-
+// pressure preemption, queue admission), Phase 1 PLE load failure (the
+// loading window and the not-ready backend), and the Phase 1/4/5 shape
+// refusals that cross the provider boundary as std::invalid_argument --
+// must carry the same contract shapes as the original surface: a status
+// that matches the refusal's retryability, the OpenAI error object with a
+// stable code, and Retry-After exactly when the error is retryable.
+// ---------------------------------------------------------------------------
+
+void ExpectStableError(const std::string& response, int status,
+                       const std::string& code, const std::string& type,
+                       bool retry_after) {
+  ExpectJsonError(response, status);
+  const auto body = gufo::json::parse(BodyOf(response));
+  const auto* error = body.find("error");
+  assert(error->member_str("code") == code);
+  assert(error->member_str("type") == type);
+  assert(!error->member_str("message").empty());
+  assert((response.find("Retry-After: 1") != std::string::npos) ==
+         retry_after);
+}
+
+void TestBudgetAdmissionRefusals() {
+  RunningServer server;
+  const auto refuse = [&server](int failure, const std::string& body,
+                                const char* path, int status,
+                                const std::string& code, bool retry_after) {
+    server.backend->failure = failure;
+    const auto response = server.Post(path, body);
+    server.backend->failure = 0;
+    ExpectStableError(response, status, code, "server_error", retry_after);
+    ExpectHealthy(server);
+    return response;
+  };
+  const std::string completion = R"({"prompt":"hi","max_tokens":1})";
+  const std::string chat =
+      R"({"model":"test","messages":[{"role":"user","content":"hi"}]})";
+  // A prompt that can never fit the shared session state (the Phase 7
+  // ReserveState refusal) is a permanent 507: no Retry-After, and no byte
+  // fields -- the producer carries none, so the body must not invent any.
+  const auto permanent =
+      refuse(10, completion, "/v1/completions", 507,
+             "insufficient_memory_permanent", false);
+  const auto permanent_body = gufo::json::parse(BodyOf(permanent));
+  assert(permanent_body.find("error")->find("required_bytes") == nullptr);
+  assert(permanent_body.find("usage") == nullptr);
+  assert(BodyOf(permanent).find("shared session state holds at most 4096") !=
+         std::string::npos);
+  refuse(10, chat, "/v1/chat/completions", 507,
+         "insufficient_memory_permanent", false);
+  // Memory-pressure preemption (Phase 7) and queue admission are
+  // retryable 503 / 429 with Retry-After.
+  refuse(11, completion, "/v1/completions", 503, "memory_pressure", true);
+  refuse(11, chat, "/v1/chat/completions", 503, "memory_pressure", true);
+  refuse(12, completion, "/v1/completions", 429, "queue_full", true);
+  refuse(12, chat, "/v1/chat/completions", 429, "queue_full", true);
+  // Exact-boundary byte fields: a refusal at exactly the remaining budget
+  // (required == remaining) and one byte past it (required == remaining+1)
+  // both carry their numbers verbatim, in the error object and in the
+  // usage.gufo mirror.
+  for (const int failure : {14, 15}) {
+    const auto response =
+        refuse(failure, completion, "/v1/completions", 503,
+               "insufficient_memory", true);
+    const auto body = gufo::json::parse(BodyOf(response));
+    const auto* error = body.find("error");
+    const std::size_t required = failure == 14 ? 4096 : 4097;
+    assert(error->member_size("required_bytes") == required);
+    assert(error->member_size("remaining_bytes") == 4096);
+    const auto* usage = body.find("usage");
+    const auto* gufo = usage ? usage->find("gufo") : nullptr;
+    assert(gufo && gufo->member_str("code") == "insufficient_memory" &&
+           gufo->member_size("required_bytes") == required &&
+           gufo->member_size("remaining_bytes") == 4096);
+  }
+  // A refusal raised at submit time (the scheduler's admission line, here
+  // the FakeBackend's start-time rejection) is synchronous even on a
+  // streaming request: no 200, no SSE, the plain error response.
+  server.backend->reject_memory = true;
+  ExpectStableError(
+      server.Post("/v1/completions",
+                  R"({"prompt":"hi","max_tokens":1,"stream":true})"),
+      503, "insufficient_memory", "server_error", true);
+  ExpectStableError(
+      server.Post("/v1/chat/completions",
+                  R"({"model":"test","messages":[{"role":"user","content":"hi"}],"stream":true})"),
+      503, "insufficient_memory", "server_error", true);
+  server.backend->reject_memory = false;
+  ExpectHealthy(server);
+}
+
+void TestBudgetAdmissionStreaming() {
+  RunningServer server;
+  const std::string completion =
+      R"({"prompt":"hi","max_tokens":1,"stream":true})";
+  const std::string chat =
+      R"({"model":"test","messages":[{"role":"user","content":"hi"}],"stream":true})";
+  // Thrown before the stream starts (the backend never reports a start):
+  // the refusal keeps its synchronous shape -- status, stable code and
+  // Retry-After semantics -- instead of committing a 200 stream.
+  server.backend->failure = 10;
+  ExpectStableError(server.Post("/v1/completions", completion), 507,
+                    "insufficient_memory_permanent", "server_error", false);
+  server.backend->failure = 11;
+  ExpectStableError(server.Post("/v1/chat/completions", chat), 503,
+                    "memory_pressure", "server_error", true);
+  server.backend->failure = 0;
+  ExpectHealthy(server);
+  // Raised after the stream has started: the status is already committed,
+  // so the refusal rides the terminal SSE error event with its stable code,
+  // followed by [DONE].
+  server.backend->admit = true;
+  server.backend->failure = 10;
+  const auto permanent = server.Post("/v1/completions", completion);
+  ExpectStatus(permanent, 200);
+  assert(permanent.find("\"code\":\"insufficient_memory_permanent\"") !=
+         std::string::npos);
+  assert(permanent.find("data: [DONE]") != std::string::npos);
+  server.backend->failure = 11;
+  const auto pressure = server.Post("/v1/chat/completions", chat);
+  ExpectStatus(pressure, 200);
+  assert(pressure.find("memory_pressure") != std::string::npos);
+  assert(pressure.find("data: [DONE]") != std::string::npos);
+  server.backend->failure = 0;
+  server.backend->admit = false;
+  ExpectHealthy(server);
+}
+
+void TestShapeRefusals() {
+  RunningServer server;
+  const std::string completion = R"({"prompt":"hi","max_tokens":1})";
+  const std::string chat =
+      R"({"model":"test","messages":[{"role":"user","content":"hi"}]})";
+  // A provider shape refusal (here the gemma4 head-dimension rule, sized by
+  // F16-156) crosses as std::invalid_argument and is a client error: 400
+  // invalid_prompt with the producer's message intact, never a 500.
+  for (const auto& [path, body] :
+       {std::pair{"/v1/completions", completion},
+        std::pair{"/v1/chat/completions", chat}}) {
+    server.backend->failure = 13;
+    const auto response = server.Post(path, body);
+    server.backend->failure = 0;
+    ExpectStableError(response, 400, "invalid_prompt",
+                      "invalid_request_error", false);
+    assert(BodyOf(response).find("positive multiples of 64") !=
+           std::string::npos);
+    ExpectHealthy(server);
+  }
+  // A refusal raised at request time keeps the synchronous 400 shape:
+  // the token-counting surface (the counting road a submit-time
+  // PromptTooLong is shaped on) refuses an over-context count with
+  // context_length_exceeded and an invalid one with invalid_prompt,
+  // never a 500 -- the same shapes the generation handlers give the
+  // same exception types at request time.
+  server.backend->count_failure = 2;
+  ExpectStableError(
+      server.Post("/v1/responses/input_tokens",
+                  R"({"model":"test","input":"hi"})"),
+      400, "context_length_exceeded", "invalid_request_error", false);
+  server.backend->count_failure = 1;
+  ExpectStableError(
+      server.Post("/v1/responses/input_tokens",
+                  R"({"model":"test","input":"hi"})"),
+      400, "invalid_prompt", "invalid_request_error", false);
+  server.backend->count_failure = 0;
+  ExpectHealthy(server);
+  // By contrast, a shape or context failure thrown out of generation
+  // itself (Wait, before the stream's start was reported) is a
+  // generation failure under the banked contract (http_server_test's
+  // TestGenerationFailureLogsCause): 500 server_exception, message
+  // intact. The F16-era producers do not refuse there -- admission,
+  // counting and binding all refuse at request/submit time -- so this
+  // shape is pinned as-is, not reclassified.
+  server.backend->failure = 13;
+  const auto wait_shape = server.Post(
+      "/v1/completions", R"({"prompt":"hi","max_tokens":1,"stream":true})");
+  ExpectStableError(wait_shape, 500, "server_exception", "internal_error",
+                    false);
+  assert(BodyOf(wait_shape).find("positive multiples of 64") !=
+         std::string::npos);
+  server.backend->failure = 9;
+  ExpectStableError(
+      server.Post("/v1/completions",
+                  R"({"prompt":"hi","max_tokens":1,"stream":true})"),
+      500, "server_exception", "internal_error", false);
+  server.backend->failure = 0;
+  ExpectHealthy(server);
+  // After the stream has started, a shape refusal is a terminal SSE error
+  // event under the generic generation_failed code, message intact.
+  server.backend->admit = true;
+  server.backend->failure = 13;
+  const auto streamed = server.Post(
+      "/v1/completions", R"({"prompt":"hi","max_tokens":1,"stream":true})");
+  ExpectStatus(streamed, 200);
+  assert(streamed.find("\"code\":\"generation_failed\"") != std::string::npos);
+  assert(streamed.find("positive multiples of 64") != std::string::npos);
+  assert(streamed.find("data: [DONE]") != std::string::npos);
+  server.backend->failure = 0;
+  server.backend->admit = false;
+  ExpectHealthy(server);
+  // A genuine internal failure is NOT reclassified by any of this: a plain
+  // std::runtime_error stays 500 server_exception, with or without a
+  // message.
+  for (const int failure : {4, 5}) {
+    server.backend->failure = failure;
+    const auto response = server.Post("/v1/completions", completion);
+    server.backend->failure = 0;
+    ExpectStableError(response, 500, "server_exception", "internal_error",
+                      false);
+    ExpectHealthy(server);
+  }
+}
+
+std::string RawRequest(int port, const std::string& request) {
+  sockaddr_storage address{};
+  auto* ipv4 = reinterpret_cast<sockaddr_in*>(&address);
+  ipv4->sin_family = AF_INET;
+  ipv4->sin_port = htons(static_cast<std::uint16_t>(port));
+  assert(::inet_pton(AF_INET, "127.0.0.1", &ipv4->sin_addr) == 1);
+  const net::Socket fd = net::CreateStreamSocket(AF_INET);
+  assert(fd != net::kInvalidSocket);
+  assert(net::SetSocketTimeouts(fd, 3'000));
+  assert(::connect(fd, reinterpret_cast<const sockaddr*>(&address),
+                   sizeof(*ipv4)) == 0);
+  std::string_view rest = request;
+  while (!rest.empty()) {
+    const auto count = net::SendNoSignal(fd, rest.data(), rest.size());
+    assert(count > 0);
+    rest.remove_prefix(static_cast<std::size_t>(count));
+  }
+  std::string response;
+  char buffer[4096];
+  for (;;) {
+    const auto count = net::Receive(fd, buffer, sizeof(buffer));
+    assert(count >= 0);
+    if (count == 0)
+      break;
+    response.append(buffer, static_cast<std::size_t>(count));
+  }
+  net::CloseSocket(fd);
+  return response;
+}
+
+void TestLoadFailureSurface() {
+  // A backend that exists but is not ready -- the serve-layer state while
+  // a model load is still running or has failed into a retry -- refuses
+  // readiness with the 503 not_ready shape on every readiness alias,
+  // while health (liveness) stays 200.
+  RunningServer server;
+  server.backend->ready_flag = false;
+  for (const std::string path : {"/ready", "/v1/ready", "/readyz"}) {
+    ExpectStableError(server.Send("GET " + path + " HTTP/1.1\r\n\r\n"), 503,
+                      "not_ready", "server_error", false);
+  }
+  const auto health = server.Send("GET /health HTTP/1.1\r\n\r\n");
+  ExpectStatus(health, 200);
+  assert(BodyOf(health).find("\"status\":\"ok\"") != std::string::npos);
+  server.backend->ready_flag = true;
+  ExpectStatus(server.Send("GET /ready HTTP/1.1\r\n\r\n"), 200);
+  ExpectHealthy(server);
+  // The loading window itself (a PLE load failure is preceded by this
+  // window and followed by process exit; the window is the HTTP surface
+  // a supervisor sees): every route, health and generation alike, is the
+  // same 503 loading shape with Retry-After and the progress report.
+  int port = 0;
+  {
+    gufo::server::HttpServer probe("127.0.0.1", 0, nullptr);
+    std::string error;
+    assert(probe.start(&error));
+    port = probe.port();
+    probe.stop();
+  }
+  gufo::server::LoadingResponder loading("127.0.0.1", port);
+  assert(loading.listening());
+  const auto ready = RawRequest(port, "GET /ready HTTP/1.1\r\n\r\n");
+  ExpectStatus(ready, 503);
+  assert(ready.find("\"code\":\"loading\"") != std::string::npos);
+  assert(ready.find("\"type\":\"unavailable_error\"") != std::string::npos);
+  assert(ready.find("Retry-After: 1") != std::string::npos);
+  const auto generation = RawRequest(
+      port,
+      "POST /v1/completions HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}");
+  ExpectStatus(generation, 503);
+  assert(generation.find("\"code\":\"loading\"") != std::string::npos);
+  loading.SetProgress(0.5, "Loading weights");
+  const auto progress = RawRequest(port, "GET /health HTTP/1.1\r\n\r\n");
+  ExpectStatus(progress, 503);
+  assert(progress.find("\"progress\":0.5") != std::string::npos);
+  assert(progress.find("Loading weights") != std::string::npos);
+  loading.stop();
+  assert(!loading.listening());
+}
+
 }  // namespace
 
 int main() {
@@ -284,5 +581,9 @@ int main() {
   TestPromptEdges();
   TestStreamingClientDisconnect();
   TestConcurrentStreamUnaffected();
+  TestBudgetAdmissionRefusals();
+  TestBudgetAdmissionStreaming();
+  TestShapeRefusals();
+  TestLoadFailureSurface();
   std::cout << "Serve hardening checks passed.\n";
 }

@@ -160,7 +160,20 @@ docs/models/gemma-4-26b-a4b/VISION-CAMPAIGN.md + artifacts/.
   the current build (binary gufo-wired-4938016, sha256
   66291eb5a6ec5114e3f891d1a85e97f3ee67f6c29fffe1d838f07722e3509549,
   API 0.2.14 core) — 0.2.14 is now the RESIDENT's API only, no
-  longer the house line's target. Full record: F16-046_RECORD.md
+  longer the house line's target. **[UPDATE 2026-12-11,
+  F16-176 Phase 10 close-out: the redeploy HAS since happened —
+  F16-045R, executed 2026-12-10 on Volmarr's word: the resident
+  now runs Ugla main @ ac806793 (binary gufo-main-ac806793,
+  sha256 0eefc889c0ac18dbbd4154e500e47fb8536de6e890f98046b99bd008fc1b826c),
+  supervisor pid 3207193, default model unchanged (26B Q8_0;
+  Change B still not executed); the F16-045R rollback window is
+  open until 2026-12-13 22:03 EST. Phase 10 (F16-165…176) is
+  closed: 165–171 + 173 integrated into Ugla main @ ac806793,
+  174/175 banked docs-only, F16-172 GATE FAIL carried open
+  (red vision case `Red` vs the F16-097 baseline `OK: Red`;
+  bisect across fe71fccb..ac806793 required before any
+  re-baseline). Full record: F16-045R_RECORD.md +
+  F16-176_RECORD.md in the F16 campaign folder.]** Full record: F16-046_RECORD.md
   in the F16 campaign folder; redeploy procedure:
   REDEPLOY_RUNBOOK.md (F16-043; its Change B, default-rung →
   F16, is unrehearsed — trigger T7 caveat applies).

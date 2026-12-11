@@ -90,7 +90,7 @@ The call form is Mojo's foreign-function surface
 from memory:
 
 - `from std.ffi import external_call`, used as
-  `external_call["name", ReturnType, ArgType...](args...)` -
+  `external_call["name", ReturnType, ArgType...]`, invoked with `(args...)` -
   the exact form in working programs built and run with this
   toolchain on this Pi: `/home/pi/c2/spikes/phase_a/
   gguf_parse_spike.mojo` (fopen/fseek/ftell/fread) and

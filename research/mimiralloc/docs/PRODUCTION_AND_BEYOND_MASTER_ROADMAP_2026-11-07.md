@@ -124,8 +124,8 @@ The [final Wave 13 exit packet](PHASE_13_EXIT_EVIDENCE.md) is the governing base
 | 0.1.0 research release; Phase 13 stable exit PARTIAL / NOT MET | M-009 / M-007 | Start with closure, not promotion |
 | 20 stable criteria: **11 MET, 6 PARTIAL, 3 OWED, 0 UNMET** | M-009 Section 3 | Every outstanding criterion gets an owner and proof plan |
 | ARM64 Linux/glibc Pi, 16 KiB pages VERIFIED-RUN | [SUPPORTED_TARGETS](SUPPORTED_TARGETS.md) | First potential Linux production scope only, with more evidence needed |
-| Latest banked aggregate suite: **4,590 checks, 0 failed** | [M-009 run](../tests/abi/recorded_run_m009.txt) | Maintain this as a non-regression floor; do not confuse individual suite counts with totals |
-| Exactly four dynamic exports | M-009 and [public header](../include/mimir_alloc.h) | Guard ABI compatibility until a versioned decision |
+| Latest banked aggregate suite: **4,590 checks, 0 failed** | [M-009 run](https://github.com/hrabanazviking/RuneForgeAI-MimirAlloc/blob/main/tests/abi/recorded_run_m009.txt) | Maintain this as a non-regression floor; do not confuse individual suite counts with totals |
+| Exactly four dynamic exports | M-009 and [public header](https://github.com/hrabanazviking/RuneForgeAI-MimirAlloc/blob/main/include/mimir_alloc.h) | Guard ABI compatibility until a versioned decision |
 | Standalone G-008: **214/1**, known stale expectation | M-009 / INC-H001-01 | Repoint or formally retire check without hiding it |
 | Fuzzer corpus run: **168,384/0** but assignment mismatch | M-004/M-009 | Align corpus with specification and expand coverage |
 | Soak: ten cycles, **159,476 operations**, flat reported RSS, six dlopen cycles | M-005 | Extend duration, environment variety and instrumentation |
@@ -1748,7 +1748,7 @@ A stop is not a project failure; it is a safety gate working as intended.
 24. [Phase 12 exit](PHASE_12_EXIT_EVIDENCE.md): harness versus real A.E.S.I.R. integration distinction.
 25. [Known limitations and defects](LIMITATIONS_AND_KNOWN_DEFECTS.md): public register with items needing M-006/M-007 reconciliation.
 26. [Versioned release notes](PHASE_13_VERSIONING_AND_RELEASE_M007.md) and [reproducible build](REPRODUCIBLE_BUILD.md).
-27. [SBOM](SBOM.md) and [security policy](../SECURITY.md).
+27. [SBOM](SBOM.md) and [security policy](https://github.com/hrabanazviking/RuneForgeAI-MimirAlloc/blob/main/SECURITY.md).
 28. [Original master research roadmap](MimirAlloc_Research_and_Development_Roadmap.md), plus the [research library](research/README.md) for speculative directions.
 
 **Research hygiene:** pin external docs by retrieval date or commit before writing a design decision; ensure examples are re-derived, testable and properly attributed. No third-party benchmark chart is evidence of this project's performance.

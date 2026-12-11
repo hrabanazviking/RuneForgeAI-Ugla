@@ -112,6 +112,7 @@
     "gemma4_target_test":             {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_continuation_test":       {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_ple_continuation_test":   {"requires": ["hip", "testing"], "role": "test"},
+    "gemma4_continuation_matrix_test": {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_ple_rung_load_test":      {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_mtp_precision_test":      {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_graph_decode_test":       {"requires": ["hip", "testing"], "role": "test"},

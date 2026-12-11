@@ -4,7 +4,7 @@ This guide is for anyone exploring or contributing to the project. **Status: doc
 
 ## Start here
 
-1. Read the [project README](../README.md) for the vision and current status.
+1. Read the [project README](https://github.com/hrabanazviking/RuneForgeAI-MimirAlloc/blob/main/README.md) for the vision and current status.
 2. Read the full [research and development roadmap](MimirAlloc_Research_and_Development_Roadmap.md) for design options, evidence gates, a testing matrix, and primary references.
 3. Check existing issues and discuss concrete findings with the project. If creating an issue, include the target and observable behavior.
 

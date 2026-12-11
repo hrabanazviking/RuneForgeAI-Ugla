@@ -20,6 +20,8 @@ own.
 - [Cache](cache.md): how Ugla reuses work across requests, and how to size it.
 - [Troubleshooting](troubleshooting.md): diagnostics, logs and common failures.
 - [Benchmarks](benchmarks.md): how the published speeds are measured.
+- [Gemma 4 26B speed-campaign baseline](speed-campaign-baseline-gemma4-26b.md): the measured Phase 0 baseline for the resident model.
+- [Bifröst Second Brain inference offload](BIFROST_SECOND_BRAIN_INFERENCE_OFFLOAD_2026-11-19.md): Gufo as the optional Z13 inference worker for Bifröst.
 - [Versions](versions.md): what a release promises and where it's published.
 
 ## Extend it

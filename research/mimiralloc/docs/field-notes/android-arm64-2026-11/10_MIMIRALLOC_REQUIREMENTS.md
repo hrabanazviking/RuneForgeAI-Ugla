@@ -16,7 +16,7 @@ Start with a namespaced API and deterministic tests. Only consider process-wide 
 
 ## Clean-room and licensing
 
-Record each source consulted, revision, license and purpose. Publicly visible TCMalloc behavior and the field notebook can inform independently written requirements and test vectors. Do not copy allocator implementation into a clean-room implementation. Where separation of investigation and implementation roles is practical, document the boundary; a single shared author who has read implementation sources should not claim a strict separation that did not occur. Follow the [engineering guide](../../ENGINEERING_GUIDE.md) and [MIT project license](../../../LICENSE).
+Record each source consulted, revision, license and purpose. Publicly visible TCMalloc behavior and the field notebook can inform independently written requirements and test vectors. Do not copy allocator implementation into a clean-room implementation. Where separation of investigation and implementation roles is practical, document the boundary; a single shared author who has read implementation sources should not claim a strict separation that did not occur. Follow the [engineering guide](../../ENGINEERING_GUIDE.md) and [MIT project license](https://github.com/hrabanazviking/RuneForgeAI-MimirAlloc/blob/main/LICENSE).
 
 ## Resource and platform goals
 

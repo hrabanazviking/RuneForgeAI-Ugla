@@ -1095,16 +1095,29 @@ __global__ void __launch_bounds__(kThreads* WPH)
     if (WPH == 3 && threadIdx.x >= kStageThreads) {
       return;
     }
+    // F16-187 (heals F16-139-D1): the q8_0 store this staging call
+    // serves -- the V store when `head_cache` is the V head base
+    // (derived-key layers stage their one tile from it, KV-09), the
+    // K store for a key staging call and the V store for a value
+    // staging call on plain layers (KV-07). Before this fix the
+    // dequant branch below required `derived`, so a plain q8_0 layer
+    // on a staged road (the grouped single-row decode road among
+    // them) staged its tiles by reading the q8_0 bytes through the
+    // binary16 cache pointers -- garbage keys and values, NaN
+    // logits from the first decoded token.
+    const std::uint8_t* q8src =
+        head_cache == v_head ? a.v_cache_q8 : a.k_cache_q8;
 #pragma unroll
     for (int n = 0; n < kStageLoads / 2; ++n) {
       const std::uint32_t key =
           key0 + static_cast<int>(threadIdx.x) / kGroups + n * kKeysPerPass;
-      if (key >= begin && key < end && derived && a.v_cache_q8 != nullptr) {
-        // KV-09: stage the V tile from the q8_0 V store. This thread's
-        // two 8-dim chunks (dims 8g and D / 2 + 8g of this head) each
-        // lie in one 32-value block; dequantize them into the staged
-        // binary16 pieces, so the tile the score/value loops consume
-        // is exactly the tile the binary16 path stages.
+      if (key >= begin && key < end && q8src != nullptr) {
+        // KV-07/KV-09: stage the tile from the q8_0 store `q8src`.
+        // This thread's two 8-dim chunks (dims 8g and D / 2 + 8g of
+        // this head) each lie in one 32-value block; dequantize
+        // them into the staged binary16 pieces, so the tile the
+        // score/value loops consume is exactly the tile the
+        // binary16 path stages.
         const std::uint32_t slot = slot_of(key);
         auto* lo = reinterpret_cast<__half*>(&staged[2 * n]);
         auto* hi = reinterpret_cast<__half*>(&staged[2 * n + 1]);
@@ -1113,7 +1126,7 @@ __global__ void __launch_bounds__(kThreads* WPH)
           const std::uint32_t dim0 =
               static_cast<std::uint32_t>(group) * 8 + seg * (D / 2);
           const std::uint8_t* row =
-              a.v_cache_q8 + static_cast<std::size_t>(slot) * row_bytes_q8;
+              q8src + static_cast<std::size_t>(slot) * row_bytes_q8;
           const std::size_t blk =
               static_cast<std::size_t>(blockIdx.y) * (D / 32) + dim0 / 32;
           const float scale =

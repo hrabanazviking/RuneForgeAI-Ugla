@@ -11,6 +11,7 @@
 # Env: GUFO_BIN (gufo binary under test), GUFO_GEMMA4_MODEL,
 # REG_OUT (evidence dir), BASELINE (override baseline json),
 # MEASURE=1 (write measured.json instead of checking).
+# GUFO_ROCPROF_FLAKE overrides the flake providing rocprofv3 (default: this repo root).
 # One heavy GPU job at a time under the campaign flock.
 # Exit: checker verdict (0 pass, 1 fail, 2 contention-suspect, 77 skip).
 set -u
@@ -41,7 +42,7 @@ done
 "$GUFO_BIN" bench -m "$MODEL" -p 128 -n 256 -d 0 -r 1 > bench_d0b.log 2>&1
 echo "bench_d0b(control) exit=$?" >> reg_state.txt
 for d in 0 2048; do
-  nix --extra-experimental-features 'nix-command flakes' develop ~/src/gufo-f16-verify -c rocprofv3 --kernel-trace --output-format csv -d "prof_dec_d${d}" -o prof -- "$GUFO_BIN" bench -m "$MODEL" -p 128 -n 256 -d $d -r 1 > "bench_d${d}_prof.log" 2>&1
+  nix --extra-experimental-features 'nix-command flakes' develop "${GUFO_ROCPROF_FLAKE:-$HERE/../../..}" -c rocprofv3 --kernel-trace --output-format csv -d "prof_dec_d${d}" -o prof -- "$GUFO_BIN" bench -m "$MODEL" -p 128 -n 256 -d $d -r 1 > "bench_d${d}_prof.log" 2>&1
   echo "prof_d${d} exit=$?" >> reg_state.txt
 done
 python3 "$HERE/bandwidth_dashboard.py" d0=prof_dec_d0/prof_kernel_trace.csv d2048=prof_dec_d2048/prof_kernel_trace.csv --json dashboard.json > dashboard.txt 2>&1

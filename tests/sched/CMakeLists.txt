@@ -15,3 +15,8 @@ if (NOT WIN32)
       ${CMAKE_CURRENT_BINARY_DIR}/sched-links-$<CONFIG>.txt)
   set_tests_properties(sched_boundary_test PROPERTIES LABELS "cpu;scheduler" TIMEOUT 30)
 endif()
+
+add_executable(sched_chunked_prefill_test chunked_prefill_test.cpp)
+target_link_libraries(sched_chunked_prefill_test PRIVATE gufo_sched)
+add_test(NAME sched_chunked_prefill_test COMMAND sched_chunked_prefill_test)
+set_tests_properties(sched_chunked_prefill_test PROPERTIES LABELS "cpu;scheduler" TIMEOUT 30)

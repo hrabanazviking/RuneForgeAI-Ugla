@@ -1,4 +1,4 @@
-add_library(gufo_cache STATIC completion.cpp eviction_policy.cpp radix_prefix_store.cpp uma_kv_placement.cpp identity.cpp ledger.cpp checkpoint.cpp prefix_index.cpp slot.cpp retention.cpp disk.cpp disk_catalog.cpp streaming.cpp kv_retention_selection.cpp paged_kv_allocator.cpp)
+add_library(gufo_cache STATIC completion.cpp eviction_policy.cpp radix_prefix_store.cpp uma_kv_placement.cpp identity.cpp ledger.cpp checkpoint.cpp prefix_index.cpp slot.cpp retention.cpp disk.cpp disk_catalog.cpp streaming.cpp kv_retention_selection.cpp paged_kv_allocator.cpp exact_response_reuse.cpp)
 target_include_directories(gufo_cache PUBLIC ${PROJECT_SOURCE_DIR})
 # disk.cpp consumes the platform leaves and the Rust manifest codec.
 target_link_libraries(gufo_cache PUBLIC Threads::Threads gufo_platform)

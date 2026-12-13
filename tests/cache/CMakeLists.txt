@@ -174,3 +174,9 @@ target_link_libraries(cache_uma_kv_placement_test PRIVATE gufo_cache)
 add_test(NAME cache_uma_kv_placement_test COMMAND cache_uma_kv_placement_test)
 set_tests_properties(cache_uma_kv_placement_test PROPERTIES
   LABELS "cpu;cache" TIMEOUT 30)
+
+add_executable(cache_exact_response_reuse_test exact_response_reuse_test.cpp)
+target_link_libraries(cache_exact_response_reuse_test PRIVATE gufo_cache)
+target_compile_options(cache_exact_response_reuse_test PRIVATE -UNDEBUG)
+add_test(NAME cache_exact_response_reuse_test COMMAND cache_exact_response_reuse_test)
+set_tests_properties(cache_exact_response_reuse_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)

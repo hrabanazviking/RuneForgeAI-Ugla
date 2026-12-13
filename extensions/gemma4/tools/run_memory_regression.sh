@@ -30,7 +30,7 @@ if [ "${GUFO_GPU_FLOCK_HELD:-0}" != "1" ]; then
   export GUFO_GPU_FLOCK_HELD=1
 fi
 echo "FLOCK_ACQUIRED $(date -Is)" > "$OUT/reg_state.txt"
-ps -p 3453405 -o pid,etime,cmd >> "$OUT/reg_state.txt" 2>&1 || true
+ps -p "$(systemctl show gufo-resident.service -p MainPID --value 2>/dev/null)" -o pid,etime,cmd >> "$OUT/reg_state.txt" 2>&1 || true
 grep MemAvailable /proc/meminfo >> "$OUT/reg_state.txt"
 sha256sum "$GUFO_BIN" >> "$OUT/reg_state.txt"
 GUFO_BIN="$GUFO_BIN" MEM_OUT="$OUT" python3 "$HERE/memory_churn.py" > "$OUT/churn.log" 2>&1
@@ -41,6 +41,6 @@ fi
 python3 "$HERE/memory_regression.py" check --results "$OUT/results.json" | tee "$OUT/verdict.txt"
 RC=${PIPESTATUS[0]}
 grep MemAvailable /proc/meminfo >> "$OUT/reg_state.txt"
-ps -p 3453405 -o pid,etime,cmd >> "$OUT/reg_state.txt" 2>&1 || true
+ps -p "$(systemctl show gufo-resident.service -p MainPID --value 2>/dev/null)" -o pid,etime,cmd >> "$OUT/reg_state.txt" 2>&1 || true
 echo "MEMORY_REGRESSION_RUN_DONE rc=$RC"
 exit $RC

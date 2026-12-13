@@ -115,9 +115,9 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
   l.attn = take(std::size_t{rows} * MaxQDim(c) * f);
   l.o = take(std::size_t{rows} * c.hidden_size * f);
   // Gate then up rows, or the [gate | up] rows of a fused projection.
-  l.gate = take(std::size_t{rows} * 2 * c.ffn_size * f);
-  l.up = l.gate + std::size_t{rows} * c.ffn_size * f;
-  l.act = take(std::size_t{rows} * c.ffn_size * f);
+  l.gate = take(std::size_t{rows} * 2 * c.MaxFfnSize() * f);
+  l.up = l.gate + std::size_t{rows} * c.MaxFfnSize() * f;
+  l.act = take(std::size_t{rows} * c.MaxFfnSize() * f);
   l.hsel = take(std::size_t{logit_rows} * c.hidden_size * f);
   l.logits = take(std::size_t{logit_rows} * vocab * f);
   l.partials = take(partial_floats * f);
@@ -178,9 +178,9 @@ Layout Plan(const Config& c, const Config* draft, std::uint32_t vocab,
     l.draft_q = take(n * MaxQDim(*draft) * f);
     l.draft_attn = take(n * MaxQDim(*draft) * f);
     l.draft_o = take(n * draft->hidden_size * f);
-    l.draft_gate = take(n * 2 * draft->ffn_size * f);
-    l.draft_up = l.draft_gate + n * draft->ffn_size * f;
-    l.draft_act = take(n * draft->ffn_size * f);
+    l.draft_gate = take(n * 2 * draft->MaxFfnSize() * f);
+    l.draft_up = l.draft_gate + n * draft->MaxFfnSize() * f;
+    l.draft_act = take(n * draft->MaxFfnSize() * f);
     l.draft_logits = take(n * vocab * f);
     l.draft_next = take(n * draft->target_hidden_size * f);
     // Top-64 proposal candidates for sampled drafting: ids, then scores.
@@ -1697,26 +1697,26 @@ void Executor::ForwardEager(std::span<const Segment> segments,
           act_fp32 && down_pack.hi == nullptr &&
           L.ffn_gate_up.type == core::GgmlType::kF16 &&
           LaunchFusedSwiGluHalfGemv(L.ffn_gate_up.data, h_, act_, n,
-                                    c.ffn_size, L.ffn_gate_up.cols,
+                                    c.FfnSize(l), L.ffn_gate_up.cols,
                                     stream_);
       if (!fused_swiglu) {
         Project(L.ffn_gate_up, h_, fq, n, gate_, ffn_packed);
-        GeGluPacked(gate_, act_fp32 ? act_ : nullptr, n, c.ffn_size, stream_,
+        GeGluPacked(gate_, act_fp32 ? act_ : nullptr, n, c.FfnSize(l), stream_,
                     half ? x_half_ : nullptr, down_pack);
       }
       down_in = act_;
-      gq = half ? x_half_ : Quantize(act_, n, c.ffn_size);
+      gq = half ? x_half_ : Quantize(act_, n, c.FfnSize(l));
     } else {
       Project(L.ffn_gate, h_, fq, n, gate_, ffn_packed);
       Project(L.ffn_up, h_, fq, n, up_,
               ffn_packed || WmmaProjection(L.ffn_gate, n));
       // A binary16 down projection narrows the FP32 GeGLU rows itself.
       if (prefill && L.ffn_down.type != core::GgmlType::kF16) {
-        GeGluQuantize(gate_, up_, q8_, n, c.ffn_size, stream_);
+        GeGluQuantize(gate_, up_, q8_, n, c.FfnSize(l), stream_);
         gq = q8_;
       } else {
-        GeGlu(gate_, up_, gate_, std::size_t{n} * c.ffn_size, stream_);
-        gq = Quantize(gate_, n, c.ffn_size);
+        GeGlu(gate_, up_, gate_, std::size_t{n} * c.FfnSize(l), stream_);
+        gq = Quantize(gate_, n, c.FfnSize(l));
       }
     }
     Project(L.ffn_down, down_in, gq, n, o_, down_pack.hi != nullptr);
@@ -2302,12 +2302,12 @@ void Executor::DraftChains(std::span<DraftJob> jobs) {
                         L.ffn_norm.f32(), draft_h_, n, hidden, eps, stream_);
       if (!L.ffn_gate_up.empty()) {
         ProjectDraft(L.ffn_gate_up, draft_h_, n, draft_gate_);
-        GeGluPacked(draft_gate_, draft_act_, n, c.ffn_size, stream_);
+        GeGluPacked(draft_gate_, draft_act_, n, c.FfnSize(l), stream_);
         ProjectDraft(L.ffn_down, draft_act_, n, draft_o_);
       } else {
         ProjectDraft(L.ffn_gate, draft_h_, n, draft_gate_);
         ProjectDraft(L.ffn_up, draft_h_, n, draft_up_);
-        GeGlu(draft_gate_, draft_up_, draft_gate_, std::size_t{n} * c.ffn_size,
+        GeGlu(draft_gate_, draft_up_, draft_gate_, std::size_t{n} * c.FfnSize(l),
               stream_);
         ProjectDraft(L.ffn_down, draft_gate_, n, draft_o_);
       }

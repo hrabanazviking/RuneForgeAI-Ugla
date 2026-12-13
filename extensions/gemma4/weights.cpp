@@ -29,6 +29,8 @@ struct Format {
       return {1, 2};
     case GgmlType::kQ8_0:
       return {32, 34};
+    case GgmlType::kQ4_0_4_4:
+      return {128, 72};
     case GgmlType::kQ4_0:
       return {32, 18};
     case GgmlType::kQ5_0:
@@ -57,8 +59,16 @@ constexpr std::initializer_list<GgmlType> kEmbedding = {
     GgmlType::kF16,  GgmlType::kBF16, GgmlType::kQ8_0, GgmlType::kQ4_0,
     GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K};
 /// The PLE model projection is F16 in every ladder rung (PLE_CENSUS.md),
-/// including both quantized rungs; nothing else is admitted for it.
-constexpr std::initializer_list<GgmlType> kPleModelProj = {GgmlType::kF16};
+/// including both quantized rungs. GEM-02 / REG-010: the real E2B
+/// artifact encodes it BF16 (type 30; byte span 1536*8960*2 verified
+/// against the file -- the F16-032 census's Q4_0_4_4 reading does not
+/// match the artifact's bytes). BF16 is admitted beside F16: the
+/// device upload already converts it to binary16 (Uploader::Half),
+/// so the executor's F16 gate still sees an F16 tensor. Q4_0_4_4
+/// (ggml's 4-row interleaved Q4_0) is admitted as well and is
+/// dequantized to F16 at upload; no other format is.
+constexpr std::initializer_list<GgmlType> kPleModelProj = {
+    GgmlType::kF16, GgmlType::kBF16, GgmlType::kQ4_0_4_4};
 constexpr std::initializer_list<GgmlType> kVector = {GgmlType::kF32};
 /// Routed expert formats with decode, verification and prefill kernels: the
 /// fused gate/up projection reduces over the hidden width, the down
@@ -383,9 +393,10 @@ struct Binder {
     w.post_attn_norm =
         Get(p + "post_attention_norm.weight", hidden, 1, kVector);
     w.ffn_norm = Get(p + "ffn_norm.weight", hidden, 1, kVector);
-    w.ffn_gate = Get(p + "ffn_gate.weight", hidden, c.ffn_size, kProjection);
-    w.ffn_up = Get(p + "ffn_up.weight", hidden, c.ffn_size, kProjection);
-    w.ffn_down = Get(p + "ffn_down.weight", c.ffn_size, hidden, kProjection);
+    const std::uint64_t ffn = c.FfnSize(l);
+    w.ffn_gate = Get(p + "ffn_gate.weight", hidden, ffn, kProjection);
+    w.ffn_up = Get(p + "ffn_up.weight", hidden, ffn, kProjection);
+    w.ffn_down = Get(p + "ffn_down.weight", ffn, hidden, kProjection);
     w.post_ffn_norm = Get(p + "post_ffw_norm.weight", hidden, 1, kVector);
     if (reader.FindTensor(p + "layer_output_scale.weight") != nullptr) {
       w.output_scale = Scalar(p + "layer_output_scale.weight");
@@ -486,7 +497,9 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
   }
   const std::uint32_t own_kv = c.num_layers - c.shared_kv_layers;
   for (std::uint32_t l = 0; b.ok && l < c.num_layers; ++l) {
-    const bool owns_kv = l < own_kv;
+    // GEM-02 / REG-009: when the artifact carries KV projections on
+    // every layer (E2B), every layer binds its own KV.
+    const bool owns_kv = c.kv_tensors_on_all_layers || l < own_kv;
     w.layers.push_back(
         b.Layer(c, l, owns_kv ? KvBinding::kOwn : KvBinding::kSharedTarget));
     // A missing V projection means V is the unnormalized K projection; that

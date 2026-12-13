@@ -207,9 +207,9 @@ Tensors TargetTensors(const g4::Config& c, std::uint64_t vocab) {
     t[p + "attn_output.weight"] = Q8(c.QDim(l), c.hidden_size);
     t[p + "post_attention_norm.weight"] = F32(c.hidden_size);
     t[p + "ffn_norm.weight"] = F32(c.hidden_size);
-    t[p + "ffn_gate.weight"] = Q8(c.hidden_size, c.ffn_size);
-    t[p + "ffn_up.weight"] = Q8(c.hidden_size, c.ffn_size);
-    t[p + "ffn_down.weight"] = Q8(c.ffn_size, c.hidden_size);
+    t[p + "ffn_gate.weight"] = Q8(c.hidden_size, c.FfnSize(l));
+    t[p + "ffn_up.weight"] = Q8(c.hidden_size, c.FfnSize(l));
+    t[p + "ffn_down.weight"] = Q8(c.FfnSize(l), c.hidden_size);
     t[p + "post_ffw_norm.weight"] = F32(c.hidden_size);
     t[p + "layer_output_scale.weight"] = F32(1, 0.5F + static_cast<float>(l));
   }
@@ -526,6 +526,74 @@ void CheckPleE2bGeometry() {
           "E2B PLE bind report: " + report);
 }
 
+
+/// GEM-02 (REG-008 + REG-009 + REG-010): the real E2B artifact's three
+/// admission gaps, in one synthetic image of its exact census shape:
+/// per-layer FFN widths (6144 on layers 0-14, 12288 on 15-34),
+/// shared_kv_layers=20 declared while attn_k rides on all 35 layers,
+/// and per_layer_model_proj encoded BF16 instead of F16 (the file's
+/// type id is 30 with a 1536*8960*2 byte span; the Q4_0_4_4 format
+/// admitted beside it is bound in a second image below).
+void CheckE2bRealArtifactAdmission() {
+  Metadata m = E2bMetadata();
+  const std::string p = "gemma4.";
+  std::vector<std::int32_t> ffn(35, 6144);
+  for (int l = 15; l < 35; ++l) {
+    ffn[l] = 12288;
+  }
+  m[p + "feed_forward_length"] = I32Array{ffn};
+  m[p + "attention.shared_kv_layers"] = std::uint32_t{20};
+  const auto c0 = Parse(m);
+  Require(c0.has_value(), "E2B real-artifact config rejected");
+  Require(c0->ffn_size == 6144 && c0->FfnSize(0) == 6144 &&
+              c0->FfnSize(14) == 6144 && c0->FfnSize(15) == 12288 &&
+              c0->FfnSize(34) == 12288 && c0->MaxFfnSize() == 12288,
+          "E2B per-layer FFN widths (REG-008)");
+  Tensors tensors = PleBindTensors(*c0, 96);
+  tensors["per_layer_model_proj.weight"] = {
+      {1536, 8960}, GgmlType::kBF16, Zeros(1536ULL * 8960 * 2)};
+  // The shared-KV cross-check reads the tensors, so the flag is only
+  // observable on a parse of the full image.
+  const auto [c, parse_error] = ParseFull(m, tensors);
+  Require(c.has_value(), "E2B full-image config rejected: " + parse_error);
+  Require(c->shared_kv_layers == 20 && c->kv_tensors_on_all_layers,
+          "E2B shared-KV declaration admitted (REG-009)");
+  GgufImage image(m, tensors);
+  std::string error;
+  const auto w = g4::ModelWeights::Bind(*image.reader(), &error);
+  Require(w.has_value(), "E2B real-artifact weights rejected: " + error);
+  Require(w->layers[0].ffn_gate.rows == 6144 &&
+              w->layers[15].ffn_gate.rows == 12288 &&
+              w->layers[34].ffn_down.cols == 12288,
+          "E2B per-layer FFN binding (REG-008)");
+  Require(!w->layers[20].attn_k.empty() && !w->layers[34].attn_k.empty(),
+          "E2B tail layers bind their own KV tensors (REG-009)");
+  Require(w->per_layer_model_proj.type == GgmlType::kBF16 &&
+              w->ple_tensors_bound == 108,
+          "E2B BF16 PLE projection bound (REG-010)");
+  // The Q4_0_4_4 encoding admitted beside BF16 binds as well.
+  Tensors q44 = tensors;
+  q44["per_layer_model_proj.weight"] = {
+      {1536, 8960}, GgmlType::kQ4_0_4_4, Zeros(1536ULL * 8960 / 128 * 72)};
+  GgufImage q44_image(m, q44);
+  const auto w44 = g4::ModelWeights::Bind(*q44_image.reader(), &error);
+  Require(w44.has_value() &&
+              w44->per_layer_model_proj.type == GgmlType::kQ4_0_4_4,
+          "Q4_0_4_4 PLE projection rejected: " + error);
+  // The shared-KV cross-check still rejects a partial pattern: a hole in
+  // the KV-owning prefix, or a tail that only partly carries attn_k.
+  Tensors holed = tensors;
+  holed.erase("blk.3.attn_k.weight");
+  GgufImage hole_image(m, holed);
+  Require(!g4::ModelWeights::Bind(*hole_image.reader(), &error).has_value(),
+          "shared-KV prefix hole accepted");
+  Tensors partial = tensors;
+  partial.erase("blk.20.attn_k.weight");
+  GgufImage partial_image(m, partial);
+  Require(!g4::ModelWeights::Bind(*partial_image.reader(), &error).has_value(),
+          "partial shared-KV tail accepted");
+}
+
 void CheckSharedKvWeights() {
   const auto base = Parse(TargetMetadata());
   Tensors tensors = TargetTensors(*base, 96);
@@ -602,14 +670,19 @@ void CheckSharedKvConfig() {
     Require(c.has_value(), "shared-KV miniature rejected: " + error);
     Require(c->shared_kv_layers == 1, "shared-KV count recorded");
   }
-  // The count must agree with which layers actually carry attn_k.
+  // GEM-02 / REG-009: when every layer carries attn_k the tensors
+  // govern (the E2B declaration: shared_kv_layers=20, attn_k on all 35
+  // layers) and the count is admitted with kv_tensors_on_all_layers.
   {
     const auto [c, error] =
         ParseFull(shared, TargetTensors(*base, 96));
-    Require(!c.has_value() &&
-                error.find("shared_kv_layers") != std::string::npos,
-            "shared-KV count vs attn_k tensors (error: " + error + ")");
+    Require(c.has_value() && c->kv_tensors_on_all_layers,
+            "all-carry shared-KV miniature rejected (error: " + error + ")");
   }
+  // Genuine disagreements (a hole in the KV-owning prefix, a partly
+  // carrying tail) still reject; CheckE2bRealArtifactAdmission covers
+  // both shapes on the 35-layer image, where blk.0.attn_k is present
+  // and the cross-check runs.
   // Sharing in every layer leaves no KV source.
   Metadata all_shared = TargetMetadata();
   all_shared["gemma4.attention.shared_kv_layers"] = std::uint32_t{2};
@@ -650,8 +723,11 @@ void CheckErrorSurface() {
          "general.architecture='qwen35'", "architecture names the actual");
   mutate("gemma4.block_count", std::uint32_t{0}, "block_count=0",
          "zero dimensions are sized");
-  mutate("gemma4.feed_forward_length", I32Array{{128, 64}},
-         "layer 1 declares feed_forward_length=64", "per-layer FFN widths");
+  // GEM-02 / REG-008: differing per-layer widths are admitted now; a
+  // zero width is the sized refusal that remains for this key.
+  mutate("gemma4.feed_forward_length", I32Array{{128, 0}},
+         "feed_forward_length has an invalid entry: entry 1 is 0",
+         "per-layer FFN widths");
   mutate("gemma4.attention.sliding_window_pattern", BoolArray{{true}},
          "has 1 entries, expected block_count=2", "pattern length sized");
   mutate("gemma4.attention.value_length", std::uint32_t{64},
@@ -772,6 +848,7 @@ int main() {
     CheckErrorSurface();
     CheckPleWeights();
     CheckPleE2bGeometry();
+    CheckE2bRealArtifactAdmission();
     CheckSharedKvWeights();
   });
 }

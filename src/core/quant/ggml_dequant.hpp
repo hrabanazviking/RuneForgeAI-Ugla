@@ -116,6 +116,7 @@ inline constexpr std::int8_t kValuesIq4Nl[16] = {
     case core::GgmlType::kQ8_1:
     case core::GgmlType::kQ8_0:
     case core::GgmlType::kIQ4_NL:
+    case core::GgmlType::kQ4_0_4_4:
       return 32;
     case core::GgmlType::kQ2_K:
     case core::GgmlType::kIQ2_XXS:
@@ -207,6 +208,15 @@ float DotProductIQ3_S(const void* row_data, std::span<const float> vec,
 // dequantize_row_* (Q4_0, Q4_1, Q5_0: 32 elements; Q2_K and the IQ1/IQ2/IQ3
 // formats: 256).
 void DequantizeQ4_0(const void* src, float* dst, std::size_t k);
+/// Q4_0_4_4 (ggml type 31): a whole-matrix format, not a per-row one.
+/// Rows are grouped in fours; for each group and each 32-column block the
+/// file holds one block_q4_0x4 { ggml_half d[4]; uint8_t qs[64] }: the four
+/// rows' Q4_0 scales, then their 16 qs bytes interleaved in 4-byte chunks,
+/// each byte XORed with 0x88 (ggml's make_block_q4_0x4 with
+/// blck_size_interleave=4, ggml-aarch64.c). Dequantizes `nrow` rows of
+/// `n_per_row` elements; both must be multiples of 4 and 32.
+void DequantizeQ4_0_4_4(const void* src, float* dst, std::size_t nrow,
+                        std::size_t n_per_row);
 void DequantizeQ4_1(const void* src, float* dst, std::size_t k);
 void DequantizeQ5_0(const void* src, float* dst, std::size_t k);
 void DequantizeQ2_K(const void* src, float* dst, std::size_t k);

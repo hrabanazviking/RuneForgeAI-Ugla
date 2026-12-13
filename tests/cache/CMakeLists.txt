@@ -147,3 +147,11 @@ if (NOT WIN32)
     target_compile_options(cache_disk_publication_bench PRIVATE -UNDEBUG)
   endif()
 endif()
+
+add_executable(cache_eviction_policy_test eviction_policy_test.cpp)
+target_link_libraries(cache_eviction_policy_test PRIVATE gufo_cache)
+add_test(NAME cache_eviction_policy_test
+  COMMAND cache_eviction_policy_test
+    ${PROJECT_SOURCE_DIR}/tests/cache/divya_r1_trace.txt)
+set_tests_properties(cache_eviction_policy_test PROPERTIES
+  LABELS "cpu;cache" TIMEOUT 30)

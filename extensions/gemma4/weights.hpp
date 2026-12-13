@@ -92,7 +92,7 @@ struct ModelWeights {
   // PLE (F16-018). A PLE target that cannot bind every one of them fails the
   // load by name; nothing is zero-filled.
   TensorRef per_layer_token_embd;  ///< [ple_total -> vocab]
-  TensorRef per_layer_model_proj;  ///< [hidden -> ple_total], F16
+  TensorRef per_layer_model_proj;  ///< [hidden -> ple_total], F16, BF16 or Q4_0_4_4 (E2B)
   TensorRef per_layer_proj_norm;   ///< [ple_dim], F32
   /// PLE tensors actually bound (3 global + 3 per layer) and the number of
   /// layer_output_scale tensors accounted for, out of num_layers.

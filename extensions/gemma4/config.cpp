@@ -229,17 +229,11 @@ Config ReadCommon(Reader& r) {
   if (!r.ok) {
     return c;
   }
+  // GEM-02 / REG-008: per-layer FFN widths are admitted (the E2B target
+  // declares 6144 on layers 0-14 and 12288 on layers 15-34). ffn_size
+  // keeps the layer-0 width; consumers that run per layer read FfnSize.
   c.ffn_size = ffn[0];
-  for (std::size_t i = 0; i < ffn.size(); ++i) {
-    if (ffn[i] != c.ffn_size) {
-      r.Fail("per-layer feed-forward widths are not supported: layer " +
-             std::to_string(i) + " declares feed_forward_length=" +
-             std::to_string(ffn[i]) + " but layer 0 declares " +
-             std::to_string(c.ffn_size) +
-             "; every layer must share one width");
-      return c;
-    }
-  }
+  c.ffn_sizes = ffn;
   c.kv_heads = r.PerLayer("attention.head_count_kv", c.num_layers);
 
   const auto pattern = r.U64Array("attention.sliding_window_pattern");
@@ -382,9 +376,11 @@ std::optional<Config> Config::FromGguf(const core::GgufReader& gguf,
   c.final_logit_softcap = r.F32("final_logit_softcapping", false, 0.0F);
   // E4B targets share KV in their trailing layers (18 of 42 on the ladder:
   // blocks 24..41 read an earlier layer's KV). Admit and record the count;
-  // it must leave at least one layer owning KV, and when the image carries
-  // tensors the own-KV prefix must match it exactly (attn_k present on the
-  // first num_layers - shared layers, absent on the shared tail).
+  // it must leave at least one layer owning KV. When the image carries
+  // tensors, either the own-KV prefix matches it exactly (attn_k present
+  // on the first num_layers - shared layers, absent on the shared tail)
+  // or every layer carries attn_k (the E2B declaration, REG-009), in
+  // which case kv_tensors_on_all_layers records that the tensors govern.
   c.shared_kv_layers = r.U32("attention.shared_kv_layers", false, 0);
   if (r.ok && c.shared_kv_layers >= c.num_layers) {
     r.Fail("gemma4 attention.shared_kv_layers=" +
@@ -395,16 +391,40 @@ std::optional<Config> Config::FromGguf(const core::GgufReader& gguf,
   if (r.ok && c.shared_kv_layers != 0 &&
       gguf.FindTensor("blk.0.attn_k.weight") != nullptr) {
     const std::uint32_t own = c.num_layers - c.shared_kv_layers;
+    bool all_carry_k = true;
     for (std::uint32_t l = 0; l < c.num_layers; ++l) {
       const bool has_k =
           gguf.FindTensor("blk." + std::to_string(l) + ".attn_k.weight") !=
           nullptr;
-      if (has_k != (l < own)) {
+      if (!has_k) {
+        all_carry_k = false;
+      }
+      // GEM-02 / REG-009: a layer missing attn_k must sit in the shared
+      // tail; a layer carrying it in the prefix is the E4B pattern. The
+      // E2B pattern (every layer carries attn_k) is admitted whole via
+      // kv_tensors_on_all_layers below, so only a hole in the prefix or
+      // a partial tail disagrees.
+      if (!has_k && l < own) {
         r.Fail("gemma4 attention.shared_kv_layers=" +
                std::to_string(c.shared_kv_layers) +
                " disagrees with the attn_k tensors at layer " +
                std::to_string(l));
         break;
+      }
+    }
+    if (r.ok && all_carry_k) {
+      c.kv_tensors_on_all_layers = true;
+    } else if (r.ok && !all_carry_k) {
+      // E4B pattern: the shared tail must carry no attn_k at all.
+      for (std::uint32_t l = own; l < c.num_layers; ++l) {
+        if (gguf.FindTensor("blk." + std::to_string(l) +
+                            ".attn_k.weight") != nullptr) {
+          r.Fail("gemma4 attention.shared_kv_layers=" +
+                 std::to_string(c.shared_kv_layers) +
+                 " disagrees with the attn_k tensors at layer " +
+                 std::to_string(l));
+          break;
+        }
       }
     }
   }

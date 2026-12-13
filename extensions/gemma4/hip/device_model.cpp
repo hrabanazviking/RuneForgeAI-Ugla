@@ -141,6 +141,45 @@ struct Uploader {
     return d;
   }
 
+  /// GEM-02 / REG-010: uploads a Q4_0_4_4 tensor (an E2B-class
+  /// per_layer_model_proj) dequantized to binary16 on the host; the
+  /// device tensor is F16-typed, so the executor's F16 PLE gate and the
+  /// binary16 projection op read it exactly like a ladder F16 tensor.
+  /// (The real E2B artifact's tensor is BF16, which Copy + Half below
+  /// already convert.)
+  DeviceTensor CopyQ4_0_4_4AsHalf(const TensorRef& t) {
+    DeviceTensor d;
+    if (t.empty() || !ok) {
+      return d;
+    }
+    const std::size_t rows = static_cast<std::size_t>(t.rows);
+    const std::size_t cols = static_cast<std::size_t>(t.cols);
+    std::vector<float> flat(rows * cols);
+    gufo::quant::DequantizeQ4_0_4_4(t.data, flat.data(), rows, cols);
+    std::vector<_Float16> half(flat.size());
+    for (std::size_t i = 0; i < flat.size(); ++i) {
+      half[i] = static_cast<_Float16>(flat[i]);
+    }
+    const std::size_t size = half.size() * sizeof(_Float16);
+    void* ptr = Allocate(size, std::string(t.name));
+    if (ptr == nullptr) {
+      return d;
+    }
+    if (hipMemcpy(ptr, half.data(), size, hipMemcpyHostToDevice) !=
+        hipSuccess) {
+      Fail("copy failed for " + std::string(t.name));
+      return d;
+    }
+    d.data = ptr;
+    d.type = core::GgmlType::kF16;
+    d.cols = static_cast<std::uint32_t>(t.cols);
+    d.rows = static_cast<std::uint32_t>(t.rows);
+    d.experts = static_cast<std::uint32_t>(t.experts);
+    max_cols = std::max<std::size_t>(max_cols, t.cols);
+    max_half_cols = std::max<std::size_t>(max_half_cols, t.cols);
+    return d;
+  }
+
   float* Floats(const std::vector<float>& values, const char* what) {
     const std::size_t size = values.size() * sizeof(float);
     auto* ptr = static_cast<float*>(Allocate(size, what));
@@ -341,7 +380,10 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     // exactly as encoded (the gather reads one row per token from it);
     // the projection and its norm weight join the ordinary upload.
     m->per_layer_token_embd_ = up.Copy(weights.per_layer_token_embd);
-    m->per_layer_model_proj_ = up.Copy(weights.per_layer_model_proj);
+    m->per_layer_model_proj_ =
+        weights.per_layer_model_proj.type == core::GgmlType::kQ4_0_4_4
+            ? up.CopyQ4_0_4_4AsHalf(weights.per_layer_model_proj)
+            : up.Copy(weights.per_layer_model_proj);
     m->per_layer_proj_norm_ = up.Copy(weights.per_layer_proj_norm);
     m->ple_table_bytes_ = weights.per_layer_token_embd.SizeBytes();
     up.Half(m->per_layer_model_proj_, weights.per_layer_model_proj.name);

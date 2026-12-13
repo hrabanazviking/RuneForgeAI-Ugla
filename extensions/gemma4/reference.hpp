@@ -103,6 +103,9 @@ private:
   std::vector<float> layer_trace_;
   std::vector<float> ple_raw_;
   std::vector<float> ple_in_;
+  /// GEM-02 / REG-010: F16 conversion of a BF16 or Q4_0_4_4
+  /// per_layer_model_proj (the E2B artifact), built once on first use.
+  std::vector<_Float16> ple_model_proj_f16_;
   PleTelemetry ple_telemetry_;
 };
 

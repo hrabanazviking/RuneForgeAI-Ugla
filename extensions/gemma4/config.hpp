@@ -1,6 +1,7 @@
 #ifndef GUFO_MODELS_GEMMA4_CONFIG_HPP_
 #define GUFO_MODELS_GEMMA4_CONFIG_HPP_
 
+#include <algorithm>
 #include <cstdint>
 #include <gufo/ext/gguf_reader.hpp>
 #include <optional>
@@ -22,7 +23,12 @@ inline constexpr std::uint32_t kMaxExperts = 256;
 struct Config {
   std::uint32_t num_layers{0};      ///< 60 for the 31B target, 4 for its draft.
   std::uint32_t hidden_size{0};     ///< 5376 (target) or 1024 (draft).
-  std::uint32_t ffn_size{0};        ///< Dense MLP: 21504 (31B), 2112 (26B-A4B).
+  std::uint32_t ffn_size{0};        ///< Dense MLP width of layer 0.
+  /// Per-layer dense MLP widths (GEM-02 / REG-008): the E2B target
+  /// declares 6144 on layers 0-14 and 12288 on layers 15-34, so the
+  /// widths are a per-layer array like kv_heads; ffn_size keeps the
+  /// layer-0 width for the uniform-width consumers.
+  std::vector<std::uint32_t> ffn_sizes;
   std::uint32_t context_length{0};  ///< 262144.
   float rms_eps{1e-6F};
 
@@ -54,6 +60,11 @@ struct Config {
   /// Layers reading another layer's KV: every layer on a draft; the
   /// trailing shared_kv_layers layers on an E4B target.
   std::uint32_t shared_kv_layers{0};
+  /// GEM-02 / REG-009: the E2B target declares shared_kv_layers=20 yet
+  /// carries attn_k/attn_v on all 35 layers. When every layer carries
+  /// its KV projections the tensors govern: every layer binds and uses
+  /// its own KV, whatever the declared count says.
+  bool kv_tensors_on_all_layers{false};
 
   [[nodiscard]] bool HasExperts() const noexcept { return num_experts != 0; }
   [[nodiscard]] bool HasPerLayerEmbeddings() const noexcept {
@@ -65,6 +76,16 @@ struct Config {
   }
   [[nodiscard]] bool IsSliding(std::uint32_t layer) const noexcept {
     return sliding[layer] != 0;
+  }
+  [[nodiscard]] std::uint32_t FfnSize(std::uint32_t layer) const noexcept {
+    return ffn_sizes.empty() ? ffn_size : ffn_sizes[layer];
+  }
+  [[nodiscard]] std::uint32_t MaxFfnSize() const noexcept {
+    std::uint32_t widest = ffn_size;
+    for (auto w : ffn_sizes) {
+      widest = std::max(widest, w);
+    }
+    return widest;
   }
   [[nodiscard]] std::uint32_t HeadDim(std::uint32_t layer) const noexcept {
     return IsSliding(layer) ? head_dim_sliding : head_dim_global;

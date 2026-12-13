@@ -581,6 +581,56 @@ void TestDequantizeRowMatchesGgufPy() {
   }
 }
 
+
+void TestQ4_0_4_4() {
+  // GEM-02 / REG-010: ggml's Q4_0_4_4 layout (block_q4_0x4 in
+  // ggml-common.h, make_block_q4_0x4 in ggml-aarch64.c): rows grouped in
+  // fours; per column block, the four rows' Q4_0 scales then their qs
+  // bytes interleaved in 4-byte chunks, each byte XORed with 0x88.
+  // Build the interleaved bytes here from plain per-row Q4_0 blocks and
+  // require the dequantizer to recover every value exactly.
+  constexpr std::size_t kRows = 4;
+  constexpr std::size_t kCols = 64;  // two Q4_0 blocks per row
+  constexpr std::array<std::uint16_t, kRows> kScales{0x3800, 0x3C00, 0x4000,
+                                                     0x3400};  // .5, 1, 2, .25
+  std::array<std::array<std::uint8_t, kCols / 2>, kRows> plain{};
+  for (std::size_t r = 0; r < kRows; ++r) {
+    for (std::size_t i = 0; i < kCols / 2; ++i) {
+      plain[r][i] = static_cast<std::uint8_t>((r * 37 + i * 11) & 0xFF);
+    }
+  }
+  std::vector<std::uint8_t> packed;
+  for (std::size_t x = 0; x < kCols / 32; ++x) {
+    for (std::size_t r = 0; r < kRows; ++r) {
+      const auto bits = kScales[r];
+      packed.push_back(static_cast<std::uint8_t>(bits & 0xFF));
+      packed.push_back(static_cast<std::uint8_t>(bits >> 8));
+    }
+    std::array<std::uint8_t, 64> qs{};
+    for (std::size_t i = 0; i < qs.size(); ++i) {
+      const std::size_t src_id = (i % 16) / 4;
+      const std::size_t src_offset = (i / 16) * 4 + (i % 4);
+      qs[i] = static_cast<std::uint8_t>(
+          plain[src_id][x * 16 + src_offset] ^ 0x88);
+    }
+    packed.insert(packed.end(), qs.begin(), qs.end());
+  }
+  std::array<float, kRows * kCols> actual{};
+  gufo::quant::DequantizeQ4_0_4_4(packed.data(), actual.data(), kRows, kCols);
+  for (std::size_t r = 0; r < kRows; ++r) {
+    const float d = gufo::quant::Fp16ToFloat(kScales[r]);
+    for (std::size_t x = 0; x < kCols / 32; ++x) {
+      for (std::size_t p = 0; p < 16; ++p) {
+        const std::uint8_t q = plain[r][x * 16 + p];
+        ExpectNear(actual[r * kCols + x * 32 + p],
+                   d * static_cast<float>((q & 0x0F) - 8), "Q4_0_4_4 low");
+        ExpectNear(actual[r * kCols + x * 32 + p + 16],
+                   d * static_cast<float>((q >> 4) - 8), "Q4_0_4_4 high");
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -590,6 +640,7 @@ int main() {
   TestQ3();
   TestQ8();
   TestQ8_0();
+  TestQ4_0_4_4();
   TestQ5_K();
   TestDequantizeRowMatchesGgufPy();
   if (const char* model = std::getenv("GUFO_MTP_MODEL");

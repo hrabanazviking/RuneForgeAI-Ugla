@@ -139,6 +139,9 @@ std::size_t QuantizedRowBytes(core::GgmlType type,
     case core::GgmlType::kQ8_0:
       block_bytes = sizeof(block_q8_0);
       break;
+    case core::GgmlType::kQ4_0_4_4:
+      block_bytes = 18;  // one Q4_0 block's share of a block_q4_0x4
+      break;
     case core::GgmlType::kIQ4_NL:
       block_bytes = sizeof(block_iq4_nl);
       break;
@@ -1004,6 +1007,30 @@ void DequantizeQ4_0(const void* src, float* dst, std::size_t k) {
     for (int j = 0; j < 16; ++j) {
       y[j] = static_cast<float>((qs[j] & 0x0F) - 8) * d;
       y[j + 16] = static_cast<float>((qs[j] >> 4) - 8) * d;
+    }
+  }
+}
+
+void DequantizeQ4_0_4_4(const void* src, float* dst, std::size_t nrow,
+                        std::size_t n_per_row) {
+  const auto* bytes = static_cast<const std::uint8_t*>(src);
+  const std::size_t nb = n_per_row / 32;  // Q4_0 blocks per row
+  constexpr std::size_t kBlockBytes = 72;  // 4 * fp16 + 64 qs bytes
+  for (std::size_t g = 0; g < nrow / 4; ++g) {
+    for (std::size_t x = 0; x < nb; ++x) {
+      const std::uint8_t* blk = bytes + (g * nb + x) * kBlockBytes;
+      const std::uint8_t* qs = blk + 8;
+      for (std::size_t r = 0; r < 4; ++r) {
+        const float d = Fp16ToFloat(LoadU16(blk + 2 * r));
+        float* y = dst + (g * 4 + r) * n_per_row + x * 32;
+        // Row r's 16 qs bytes sit at qs[(p / 4) * 16 + r * 4 + (p % 4)].
+        for (int p = 0; p < 16; ++p) {
+          const std::uint8_t q =
+              static_cast<std::uint8_t>(qs[(p / 4) * 16 + r * 4 + (p % 4)] ^ 0x88);
+          y[p] = static_cast<float>((q & 0x0F) - 8) * d;
+          y[p + 16] = static_cast<float>((q >> 4) - 8) * d;
+        }
+      }
     }
   }
 }

@@ -331,9 +331,32 @@ void Reference::Forward(std::span<const TokenId> tokens,
     dims.hidden = c.hidden_size;
     dims.ple_dim = c.per_layer_input_dim;
     dims.layers = c.num_layers;
+    const _Float16* model_proj =
+        static_cast<const _Float16*>(weights_.per_layer_model_proj.data);
+    if (weights_.per_layer_model_proj.type == core::GgmlType::kQ4_0_4_4 ||
+        weights_.per_layer_model_proj.type == core::GgmlType::kBF16) {
+      // GEM-02 / REG-010: convert the E2B artifact's BF16 (or a
+      // Q4_0_4_4) projection to binary16 once; the math is F16.
+      if (ple_model_proj_f16_.empty()) {
+        const auto& mp = weights_.per_layer_model_proj;
+        std::vector<float> flat(static_cast<std::size_t>(mp.cols * mp.rows));
+        if (mp.type == core::GgmlType::kQ4_0_4_4) {
+          gufo::quant::DequantizeQ4_0_4_4(mp.data, flat.data(),
+                                          static_cast<std::size_t>(mp.rows),
+                                          static_cast<std::size_t>(mp.cols));
+        } else {
+          gufo::quant::DequantizeRow(core::GgmlType::kBF16, mp.data,
+                                     flat.data(), flat.size());
+        }
+        ple_model_proj_f16_.resize(flat.size());
+        for (std::size_t i = 0; i < flat.size(); ++i) {
+          ple_model_proj_f16_[i] = static_cast<_Float16>(flat[i]);
+        }
+      }
+      model_proj = ple_model_proj_f16_.data();
+    }
     ProjectPerLayerInputs(
-        dims, x.data(),
-        static_cast<const _Float16*>(weights_.per_layer_model_proj.data),
+        dims, x.data(), model_proj,
         Vec(weights_.per_layer_proj_norm), ple_raw_.data(), eps, n,
         ple_in_.data());
     ple_telemetry_.projections_cpu += 1;
@@ -436,7 +459,7 @@ void Reference::Forward(std::span<const TokenId> tokens,
       RmsNorm(&x[r * d], Vec(w.ffn_norm), d, eps, &h[r * d]);
     }
 
-    const std::size_t ff = c.ffn_size;
+    const std::size_t ff = c.FfnSize(l);
     std::vector<float> gate(n * ff);
     std::vector<float> up(n * ff);
     MatMul(w.ffn_gate, h.data(), n, gate.data());

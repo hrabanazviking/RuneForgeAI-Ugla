@@ -174,3 +174,8 @@ target_link_libraries(cache_uma_kv_placement_test PRIVATE gufo_cache)
 add_test(NAME cache_uma_kv_placement_test COMMAND cache_uma_kv_placement_test)
 set_tests_properties(cache_uma_kv_placement_test PROPERTIES
   LABELS "cpu;cache" TIMEOUT 30)
+
+add_executable(cache_paged_kv_allocator_test paged_kv_allocator_test.cpp)
+target_link_libraries(cache_paged_kv_allocator_test PRIVATE gufo_cache)
+add_test(NAME cache_paged_kv_allocator_test COMMAND cache_paged_kv_allocator_test)
+set_tests_properties(cache_paged_kv_allocator_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)

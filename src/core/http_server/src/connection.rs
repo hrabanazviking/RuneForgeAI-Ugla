@@ -17,7 +17,7 @@ use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, oneshot, watch};
@@ -255,7 +255,18 @@ impl Body for ConnectionBody {
 
 /// Writes an immediate 503 overloaded response and closes the socket when
 /// `max_connections` is reached.
+///
+/// The request the client already sent must be drained before the socket
+/// closes: closing with unread request bytes in the receive buffer makes
+/// the kernel answer with a TCP reset, and the client then sees a
+/// connection failure instead of this refusal (the F16-158-D1 flood
+/// defect: excess requests under a concurrent burst were dropped at the
+/// connection level in most rounds, with the clean 503 reaching only
+/// some of them). The drain is bounded in bytes and by a per-read stall
+/// timeout, so a client that never finishes its request cannot hold the
+/// rejection open.
 pub(crate) async fn reject_overloaded(mut stream: TcpStream) {
+    drain_pending_request(&mut stream).await;
     let body = r#"{"error":{"message":"connection limit reached","type":"server_error","code":"overloaded"}}"#;
     let resp = format!(
         "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -264,6 +275,83 @@ pub(crate) async fn reject_overloaded(mut stream: TcpStream) {
     );
     let _ = stream.write_all(resp.as_bytes()).await;
     let _ = stream.shutdown().await;
+    // Anything sent after the refusal (or still in flight when it was
+    // written) is drained until the client closes, so the final close is
+    // a FIN the client has already read the response behind, never a
+    // reset that can discard it.
+    drain_to_eof(&mut stream).await;
+}
+
+/// Reads and discards one pending request (head plus body) from a socket
+/// that is about to be refused. Returns once the request framed by its
+/// headers is whole, once the peer goes idle past a short grace (a client
+/// waiting on `Expect: 100-continue` sends no body until it sees a final
+/// response, so it must not be waited on), or once a bound is hit.
+async fn drain_pending_request(stream: &mut TcpStream) {
+    const MAX_DRAIN_BYTES: usize = 64 * 1024 * 1024;
+    const FIRST_BYTE_GRACE: Duration = Duration::from_millis(500);
+    const STALL: Duration = Duration::from_secs(2);
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 16384];
+    loop {
+        if request_is_whole(&buf) || buf.len() >= MAX_DRAIN_BYTES {
+            return;
+        }
+        let grace = if buf.is_empty() {
+            FIRST_BYTE_GRACE
+        } else {
+            STALL
+        };
+        match tokio::time::timeout(grace, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) => return,
+            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+            _ => return,
+        }
+    }
+}
+
+/// True once `buf` holds a complete request head and, for a
+/// `Content-Length` body, the whole body. Chunked or length-less
+/// requests are drained by the caller's idle/EOF bounds instead.
+fn request_is_whole(buf: &[u8]) -> bool {
+    let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let head = &buf[..head_end];
+    let mut content_length: Option<usize> = None;
+    for line in head.split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(colon) = line.iter().position(|&b| b == b':') else {
+            continue;
+        };
+        if line[..colon]
+            .trim_ascii()
+            .eq_ignore_ascii_case(b"content-length")
+        {
+            content_length = std::str::from_utf8(line[colon + 1..].trim_ascii())
+                .ok()
+                .and_then(|v| v.parse().ok());
+        }
+    }
+    match content_length {
+        Some(len) => buf.len() >= head_end + 4 + len,
+        None => false,
+    }
+}
+
+/// Discards whatever the peer still sends until it closes, bounded by a
+/// short stall timeout so a peer that holds the socket open cannot pin
+/// the rejection task.
+async fn drain_to_eof(stream: &mut TcpStream) {
+    const STALL: Duration = Duration::from_secs(1);
+    let mut chunk = [0u8; 16384];
+    loop {
+        match tokio::time::timeout(STALL, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) | Err(_) => return,
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => return,
+        }
+    }
 }
 
 pub(crate) struct ConnectionContext {
@@ -835,5 +923,46 @@ mod tests {
         };
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         drop(client);
+    }
+
+    #[tokio::test]
+    async fn overloaded_rejection_reaches_a_client_that_sent_its_body() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            reject_overloaded(stream).await;
+        });
+        // The flood shape: the whole request, body included, is sent
+        // before the response is read. If the server closed with those
+        // bytes unread, the kernel would reset the connection and the
+        // read below would fail or lose the response.
+        let mut client = TcpStream::connect(addr).await.expect("connect");
+        let request = b"POST /v1/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 42\r\n\r\n{\"model\":\"m\",\"prompt\":\"hi\",\"max_tokens\":8}";
+        client.write_all(request).await.expect("send request");
+        let mut response = Vec::new();
+        client
+            .read_to_end(&mut response)
+            .await
+            .expect("the refusal must arrive whole, not as a reset");
+        let response = String::from_utf8(response).expect("response is utf8");
+        assert!(response.starts_with("HTTP/1.1 503"), "response: {response}");
+        assert!(
+            response.contains("\"code\":\"overloaded\""),
+            "response: {response}"
+        );
+        server.await.expect("server task");
+    }
+
+    #[test]
+    fn request_wholeness_follows_content_length() {
+        let head = b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n";
+        assert!(!request_is_whole(head));
+        let mut whole = head.to_vec();
+        whole.extend_from_slice(b"body");
+        assert!(request_is_whole(&whole));
+        assert!(!request_is_whole(b"POST / HTTP/1.1\r\n\r\n"));
     }
 }

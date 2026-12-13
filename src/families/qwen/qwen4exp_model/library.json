@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "qwen4exp_model",
+  "target": "gufo_qwen_qwen4exp_model",
+  "kind": "static",
+  "purpose": "Host model layer of the qwen4exp architecture (Qwen3.8-Flash-Next, Qwen4-35B-A3B): Config and kernel Geometry, and YaRN RoPE scaling. CPU only; reaches no HIP. Ported in Q4-009 (config + rope_scaling); weights/ngram/model_traits/reference land with later slices.",
+  "depends": []
+}

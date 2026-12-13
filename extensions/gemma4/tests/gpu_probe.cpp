@@ -9,6 +9,10 @@
 //       --repeat-penalty R --seed S] [--tokens-out T.i32]
 //       [--taps 1,12,... --taps-out F.f32]  ([tokens][taps][hidden] float32,
 //       the residual after each listed layer)
+// or dumps the per-layer hidden states of the teacher-forced pass in the
+// reference probe's trace format, for residual-ladder bisection:
+//       --trace-out F.g4lt  (header {layers, tokens, hidden} then
+//       [layer][token][hidden] float32, every layer; single chunk only)
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -31,7 +35,7 @@ using gemma4_test::Require;
 
 int main(int argc, char** argv) {
   std::string model, tokens_path, logits_out, chat, tokens_out, taps_arg,
-      taps_out;
+      taps_out, trace_out;
   std::size_t generate = 0;
   gufo::sampling::SamplingConfig sampling;
   std::size_t chunk = 0;
@@ -76,6 +80,8 @@ int main(int argc, char** argv) {
       taps_arg = value();
     else if (arg == "--taps-out")
       taps_out = value();
+    else if (arg == "--trace-out")
+      trace_out = value();
     else {
       std::cerr << "unknown argument " << arg << '\n';
       return 2;
@@ -84,7 +90,8 @@ int main(int argc, char** argv) {
   return gemma4_test::Run([&] {
     Require(
         !model.empty() && (!tokens_path.empty() || !chat.empty()) &&
-            (!logits_out.empty() || !taps_out.empty() || !tokens_out.empty()),
+            (!logits_out.empty() || !taps_out.empty() ||
+             !trace_out.empty() || !tokens_out.empty()),
         "usage: --model GGUF (--tokens T.i32 | --chat TEXT) "
         "[--logits-out L] [--taps-out F]");
     std::vector<g4::TokenId> tokens;
@@ -146,7 +153,14 @@ int main(int argc, char** argv) {
     }
     const std::size_t hidden = m->config().hidden_size;
     std::map<std::uint32_t, std::vector<float>> taps;
-    if (!taps_out.empty()) {
+    if (!trace_out.empty()) {
+      // The trace names every layer; --taps may only narrow --taps-out.
+      tap_layers.clear();
+      for (std::uint32_t layer = 0; layer < m->config().num_layers; ++layer) {
+        tap_layers.push_back(layer);
+      }
+    }
+    if (!taps_out.empty() || !trace_out.empty()) {
       Require(!tap_layers.empty(), "--taps-out needs --taps");
       m->SetTapSink(
           [&](std::uint32_t layer, const float* rows, std::uint32_t count) {
@@ -167,6 +181,8 @@ int main(int argc, char** argv) {
     gemma4_test::LogitFile file;
     file.vocab = m->VocabSize();
     const std::size_t step = chunk == 0 ? tokens.size() : chunk;
+    Require(trace_out.empty() || step == tokens.size(),
+            "--trace-out needs a single chunk");
     for (std::size_t begin = 0; begin < tokens.size(); begin += step) {
       const std::size_t count = std::min(step, tokens.size() - begin);
       std::vector<float> logits;
@@ -197,6 +213,21 @@ int main(int argc, char** argv) {
           out.write(reinterpret_cast<const char*>(rows.data() + p * hidden),
                     static_cast<std::streamsize>(hidden * sizeof(float)));
         }
+      }
+    }
+    if (!trace_out.empty()) {
+      m->SetTapSink({});
+      std::ofstream out(trace_out, std::ios::binary);
+      const std::uint32_t header[3] = {
+          m->config().num_layers, static_cast<std::uint32_t>(tokens.size()),
+          static_cast<std::uint32_t>(hidden)};
+      out.write(reinterpret_cast<const char*>(header), sizeof(header));
+      for (std::uint32_t layer = 0; layer < m->config().num_layers; ++layer) {
+        const auto& rows = taps.at(layer);
+        Require(rows.size() == tokens.size() * hidden,
+                "trace rows do not cover the sequence");
+        out.write(reinterpret_cast<const char*>(rows.data()),
+                  static_cast<std::streamsize>(rows.size() * sizeof(float)));
       }
     }
     std::cout << "load "

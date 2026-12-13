@@ -460,7 +460,11 @@ int RunGemma4Chat(const ext::TextPromptOptions& opt, const core::GgufReader&,
 }
 
 /// llama-bench style pp/tg: prefill of `n_prompts` tokens after `n_depths`
-/// cached tokens, and generation of `n_gens` tokens.
+/// cached tokens, and generation of `n_gens` tokens. Concurrency C > 1
+/// (REG-014) steps C sessions of the one model together through
+/// Session::DecodeBatch -- one shared verification forward per step --
+/// and reports pp as the aggregate over the C prefills and tg as the
+/// per-user rate: the --concurrency semantics the bench verb promises.
 int RunGemma4Bench(const ext::TextBenchOptions& options,
                    const std::shared_ptr<const core::GgufReader>& reader,
                    Clock::time_point model_load_start) {
@@ -474,11 +478,6 @@ int RunGemma4Bench(const ext::TextBenchOptions& options,
   }
   if (mtp && options.mtp_model_path.empty()) {
     std::cerr << "Error: --speculative mtp/combined requires --mtp-model\n";
-    return 1;
-  }
-  if (options.concurrency != std::vector<std::size_t>{1}) {
-    std::cerr << "Error: Gemma 4 bench supports C1; use the serving benchmark "
-                 "for concurrent requests\n";
     return 1;
   }
   const auto max_or_zero = [](const std::vector<std::size_t>& values) {
@@ -555,78 +554,199 @@ int RunGemma4Bench(const ext::TextBenchOptions& options,
               << std::flush;
   };
   const auto context = static_cast<std::uint32_t>(required_context);
-  for (const std::size_t depth : options.n_depths) {
-    for (const std::size_t prompt_length : options.n_prompts) {
-      std::vector<double> runs;
-      // The first repetition is an untimed warm-up of the chunk shapes.
-      for (std::size_t repetition = 0; repetition <= options.repetitions;
-           ++repetition) {
-        auto session = model->CreateSession(context, &error);
-        if (!session ||
-            (depth > 0 &&
-             !session->Sync(std::span(tokens).first(depth), &error))) {
-          std::cerr << "Error preparing depth: " << error << '\n';
-          return 1;
-        }
-        const auto start = Clock::now();
-        if (!session->Sync(std::span(tokens).first(depth + prompt_length),
-                           &error)) {
-          std::cerr << "Error running prefill: " << error << '\n';
-          return 1;
-        }
-        const double seconds = SecondsSince(start);
-        if (repetition > 0) {
-          runs.push_back(static_cast<double>(prompt_length) / seconds);
-        }
-      }
-      print_result(MakeTestName("pp", prompt_length, depth),
-                   ComputeStats(runs));
-    }
-    for (const std::size_t generation_length : options.n_gens) {
-      const std::size_t prefix_length = depth > 0 ? depth : 16;
-      std::vector<double> runs;
-      for (std::size_t repetition = 0; repetition < options.repetitions;
-           ++repetition) {
-        auto session = model->CreateSession(context, &error);
-        if (!session ||
-            !session->Sync(std::span(tokens).first(prefix_length), &error)) {
-          std::cerr << "Error preparing generation: " << error << '\n';
-          return 1;
-        }
-        const std::vector<sampling::TokenId> history(
-            tokens.begin(),
-            tokens.begin() + static_cast<std::ptrdiff_t>(prefix_length));
-        sampling::SamplerState sampler(options.sampling, history);
-        std::vector<TokenId> generated;
-        const auto start = Clock::now();
-        while (generated.size() < generation_length) {
-          Session::DecodeResult step;
-          if (!session->DecodeStep(generation_length - generated.size(),
-                                   sampler, &step, &error, false) ||
-              step.tokens.empty()) {
-            std::cerr << "Error running Gemma 4 decode: " << error << '\n';
-            return 1;
+  for (const std::size_t concurrency : options.concurrency) {
+    for (const std::size_t depth : options.n_depths) {
+      for (const std::size_t prompt_length : options.n_prompts) {
+        std::vector<double> runs;
+        // The first repetition is an untimed warm-up of the chunk shapes.
+        for (std::size_t repetition = 0; repetition <= options.repetitions;
+             ++repetition) {
+          if (concurrency == 1) {
+            auto session = model->CreateSession(context, &error);
+            if (!session ||
+                (depth > 0 &&
+                 !session->Sync(std::span(tokens).first(depth), &error))) {
+              std::cerr << "Error preparing depth: " << error << '\n';
+              return 1;
+            }
+            const auto start = Clock::now();
+            if (!session->Sync(std::span(tokens).first(depth + prompt_length),
+                               &error)) {
+              std::cerr << "Error running prefill: " << error << '\n';
+              return 1;
+            }
+            const double seconds = SecondsSince(start);
+            if (repetition > 0) {
+              runs.push_back(static_cast<double>(prompt_length) / seconds);
+            }
+          } else {
+            std::vector<std::unique_ptr<Session>> sessions;
+            for (std::size_t s = 0; s < concurrency; ++s) {
+              auto session = model->CreateSession(context, &error);
+              if (!session ||
+                  (depth > 0 &&
+                   !session->Sync(std::span(tokens).first(depth), &error))) {
+                std::cerr << "Error preparing depth: " << error << '\n';
+                return 1;
+              }
+              sessions.push_back(std::move(session));
+            }
+            const auto start = Clock::now();
+            for (auto& session : sessions) {
+              if (!session->Sync(
+                      std::span(tokens).first(depth + prompt_length),
+                      &error)) {
+                std::cerr << "Error running batched prefill: " << error << '\n';
+                return 1;
+              }
+            }
+            const double seconds = SecondsSince(start);
+            if (repetition > 0) {
+              runs.push_back(
+                  static_cast<double>(concurrency * prompt_length) / seconds);
+            }
           }
-          generated.insert(generated.end(), step.tokens.begin(),
-                           step.tokens.end());
         }
-        const double seconds = SecondsSince(start);
-        runs.push_back(static_cast<double>(generation_length) / seconds);
-        if (options.verbose) {
-          const auto& stats = session->Statistics();
-          std::cerr << "Gemma 4 tg depth=" << depth
-                    << " cycles=" << stats.cycles
-                    << " drafted=" << stats.drafted
-                    << " accepted=" << stats.accepted
-                    << " lookup_proposed=" << stats.copied
-                    << " lookup_accepted=" << stats.copied_accepted << " text="
-                    << model->Decode(std::span(generated).first(
-                           std::min<std::size_t>(generated.size(), 48)))
-                    << '\n';
-        }
+        print_result(MakeTestName("pp", prompt_length, depth) +
+                         (concurrency == 1
+                              ? std::string{}
+                              : " C" + std::to_string(concurrency)),
+                     ComputeStats(runs));
       }
-      print_result(MakeTestName("tg", generation_length, depth),
-                   ComputeStats(runs));
+      for (const std::size_t generation_length : options.n_gens) {
+        const std::size_t prefix_length = depth > 0 ? depth : 16;
+        std::vector<double> runs;
+        for (std::size_t repetition = 0; repetition < options.repetitions;
+             ++repetition) {
+          if (concurrency == 1) {
+            auto session = model->CreateSession(context, &error);
+            if (!session ||
+                !session->Sync(std::span(tokens).first(prefix_length),
+                               &error)) {
+              std::cerr << "Error preparing generation: " << error << '\n';
+              return 1;
+            }
+            const std::vector<sampling::TokenId> history(
+                tokens.begin(),
+                tokens.begin() + static_cast<std::ptrdiff_t>(prefix_length));
+            sampling::SamplerState sampler(options.sampling, history);
+            std::vector<TokenId> generated;
+            const auto start = Clock::now();
+            while (generated.size() < generation_length) {
+              Session::DecodeResult step;
+              if (!session->DecodeStep(generation_length - generated.size(),
+                                       sampler, &step, &error, false) ||
+                  step.tokens.empty()) {
+                std::cerr << "Error running Gemma 4 decode: " << error << '\n';
+                return 1;
+              }
+              generated.insert(generated.end(), step.tokens.begin(),
+                               step.tokens.end());
+            }
+            const double seconds = SecondsSince(start);
+            runs.push_back(static_cast<double>(generation_length) / seconds);
+            if (options.verbose) {
+              const auto& stats = session->Statistics();
+              std::cerr << "Gemma 4 tg depth=" << depth
+                        << " cycles=" << stats.cycles
+                        << " drafted=" << stats.drafted
+                        << " accepted=" << stats.accepted
+                        << " lookup_proposed=" << stats.copied
+                        << " lookup_accepted=" << stats.copied_accepted
+                        << " text="
+                        << model->Decode(std::span(generated).first(
+                               std::min<std::size_t>(generated.size(), 48)))
+                        << '\n';
+            }
+          } else {
+            std::vector<std::unique_ptr<Session>> sessions;
+            std::vector<sampling::SamplerState> samplers;
+            std::vector<Session::DecodeResult> results(concurrency);
+            std::vector<std::vector<TokenId>> generated(concurrency);
+            for (std::size_t s = 0; s < concurrency; ++s) {
+              auto session = model->CreateSession(context, &error);
+              if (!session ||
+                  !session->Sync(std::span(tokens).first(prefix_length),
+                                 &error)) {
+                std::cerr << "Error preparing generation: " << error << '\n';
+                return 1;
+              }
+              sessions.push_back(std::move(session));
+              const std::vector<sampling::TokenId> history(
+                  tokens.begin(),
+                  tokens.begin() +
+                      static_cast<std::ptrdiff_t>(prefix_length));
+              samplers.emplace_back(options.sampling, history);
+            }
+            const auto start = Clock::now();
+            for (;;) {
+              std::vector<std::size_t> active;
+              std::vector<Session::BatchDecode> batch;
+              for (std::size_t s = 0; s < concurrency; ++s) {
+                if (generated[s].size() >= generation_length) {
+                  continue;
+                }
+                active.push_back(s);
+                batch.push_back({.session = sessions[s].get(),
+                                 .max_tokens =
+                                     generation_length - generated[s].size(),
+                                 .sampler = &samplers[s],
+                                 .result = &results[s],
+                                 .stop_at_eos = false,
+                                 .error = {}});
+              }
+              if (batch.empty()) {
+                break;
+              }
+              if (!Session::DecodeBatch(batch)) {
+                for (const auto& item : batch) {
+                  if (!item.error.empty()) {
+                    std::cerr << "Error running batched decode: "
+                              << item.error << '\n';
+                    return 1;
+                  }
+                }
+                std::cerr << "Error running batched decode\n";
+                return 1;
+              }
+              for (const std::size_t s : active) {
+                if (results[s].tokens.empty()) {
+                  std::cerr << "Error running batched decode: a session "
+                               "emitted no tokens\n";
+                  return 1;
+                }
+                generated[s].insert(generated[s].end(),
+                                    results[s].tokens.begin(),
+                                    results[s].tokens.end());
+              }
+            }
+            const double seconds = SecondsSince(start);
+            runs.push_back(static_cast<double>(generation_length) / seconds);
+            if (options.verbose) {
+              for (std::size_t s = 0; s < concurrency; ++s) {
+                const auto& stats = sessions[s]->Statistics();
+                std::cerr << "Gemma 4 tg C=" << concurrency
+                          << " depth=" << depth << " session=" << s
+                          << " cycles=" << stats.cycles
+                          << " drafted=" << stats.drafted
+                          << " accepted=" << stats.accepted
+                          << " lookup_proposed=" << stats.copied
+                          << " lookup_accepted=" << stats.copied_accepted
+                          << " text="
+                          << model->Decode(std::span(generated[s]).first(
+                                 std::min<std::size_t>(generated[s].size(),
+                                                       48)))
+                          << '\n';
+              }
+            }
+          }
+        }
+        print_result(MakeTestName("tg", generation_length, depth) +
+                         (concurrency == 1
+                              ? std::string{}
+                              : " C" + std::to_string(concurrency)),
+                     ComputeStats(runs));
+      }
     }
   }
   std::cout << '\n';

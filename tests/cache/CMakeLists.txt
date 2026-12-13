@@ -148,6 +148,13 @@ if (NOT WIN32)
   endif()
 endif()
 
+add_executable(cache_kv_retention_selection_test kv_retention_selection_test.cpp)
+target_link_libraries(cache_kv_retention_selection_test PRIVATE gufo_cache)
+add_test(NAME cache_kv_retention_selection_test
+  COMMAND cache_kv_retention_selection_test)
+set_tests_properties(cache_kv_retention_selection_test PROPERTIES
+  LABELS "cpu;cache" TIMEOUT 30)
+
 add_executable(cache_eviction_policy_test eviction_policy_test.cpp)
 target_link_libraries(cache_eviction_policy_test PRIVATE gufo_cache)
 add_test(NAME cache_eviction_policy_test

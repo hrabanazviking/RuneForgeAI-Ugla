@@ -155,3 +155,9 @@ add_test(NAME cache_eviction_policy_test
     ${PROJECT_SOURCE_DIR}/tests/cache/divya_r1_trace.txt)
 set_tests_properties(cache_eviction_policy_test PROPERTIES
   LABELS "cpu;cache" TIMEOUT 30)
+
+add_executable(cache_radix_prefix_store_test radix_prefix_store_test.cpp)
+target_link_libraries(cache_radix_prefix_store_test PRIVATE gufo_cache)
+add_test(NAME cache_radix_prefix_store_test COMMAND cache_radix_prefix_store_test)
+set_tests_properties(cache_radix_prefix_store_test PROPERTIES
+  LABELS "cpu;cache" TIMEOUT 30)

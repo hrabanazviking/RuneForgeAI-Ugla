@@ -155,3 +155,9 @@ add_test(NAME cache_eviction_policy_test
     ${PROJECT_SOURCE_DIR}/tests/cache/divya_r1_trace.txt)
 set_tests_properties(cache_eviction_policy_test PROPERTIES
   LABELS "cpu;cache" TIMEOUT 30)
+
+add_executable(cache_uma_kv_placement_test uma_kv_placement_test.cpp)
+target_link_libraries(cache_uma_kv_placement_test PRIVATE gufo_cache)
+add_test(NAME cache_uma_kv_placement_test COMMAND cache_uma_kv_placement_test)
+set_tests_properties(cache_uma_kv_placement_test PROPERTIES
+  LABELS "cpu;cache" TIMEOUT 30)

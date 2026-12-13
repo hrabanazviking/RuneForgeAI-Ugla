@@ -953,7 +953,7 @@ void PrintServeHelp(std::string_view program_name,
       << "  -i, --host <IP>        Bind address (default: 127.0.0.1)\n"
       << "  -p, --port <N>         Port to listen on (default: 8080)\n"
       << "  -j, --sessions <N>     Preallocated GPU request sessions (default: "
-         "1)\n"
+         "1; serve llm: 8)\n"
       << "      --max-connections <N>\n"
       << "                         Maximum simultaneous HTTP connections "
          "(default: 16)\n"
@@ -1719,6 +1719,18 @@ int RunServe(std::span<const char* const> args) {
     }
     if (!llm_parser.WasSupplied("--max-pending-per-client")) {
       max_pending_requests_per_client = max_pending_requests;
+    }
+    // Admission width for text serving (F16-171 fairness evidence, GEM-06):
+    // with a single session the scheduler's admit-and-interleave policy can
+    // never engage, so a short request arriving during a long stream's
+    // decode waited for the remainder of that generation -- short-stream
+    // TTFT inflation 4.67x at ITL inflation 1.0005x. Session state is
+    // demand-mapped over shared state, so idle sessions cost little; a
+    // default width of eight admits short requests beside a long stream
+    // (the F16-171 harness at width five measured TTFT inflation 1.21x).
+    // An explicit -j/--sessions keeps its value, including 1.
+    if (!llm_parser.WasSupplied("--sessions")) {
+      session_count = 8;
     }
     if (!prepare_server_options()) {
       return 2;

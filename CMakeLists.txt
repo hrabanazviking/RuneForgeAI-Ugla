@@ -273,6 +273,7 @@ endif()
 
 add_subdirectory(src/cache)
 add_subdirectory(src/sched)
+add_subdirectory(src/speculative)
 add_subdirectory(src/mem)
 
 if (ENGINE_ENABLE_HIP)
@@ -707,6 +708,7 @@ if (BUILD_TESTING)
 
   add_subdirectory(tests/cache)
   add_subdirectory(tests/sched)
+  add_subdirectory(tests/speculative)
   add_subdirectory(tests/mem)
   add_subdirectory(tests/extensions)
 

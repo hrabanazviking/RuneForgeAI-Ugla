@@ -12,7 +12,10 @@
 #   4. idle footprint after churn (same averaging as the baseline).
 # Raw measurements land in results.json; the gates live in
 # memory_regression.py. Env: GUFO_BIN, MEM_OUT, MEM_CYCLES (10),
-# MEM_REQUESTS (12), MEM_PORT (18747), RESIDENT_PID (3453405).
+# MEM_REQUESTS (12), MEM_PORT (18747), RESIDENT_PID (env override;
+# default: the live gufo-resident supervisor MainPID via systemctl,
+# falling back to a gufo_supervisor.py process scan -- never a
+# hardcoded pid, which goes stale at every redeploy, REG-019).
 import json, os, re, subprocess, time, urllib.request
 BIN = os.environ['GUFO_BIN']
 OUT = os.environ.get('MEM_OUT', os.path.expanduser('~/src/gufo-f16-bench/membatt127'))
@@ -21,7 +24,26 @@ RUNGS = ['F16', 'Q8_0', 'Q6_K', 'Q5_K_M', 'Q4_K_M']
 CYCLES = int(os.environ.get('MEM_CYCLES', '10'))
 NREQ = int(os.environ.get('MEM_REQUESTS', '12'))
 PORT = int(os.environ.get('MEM_PORT', '18747'))
-RPID = os.environ.get('RESIDENT_PID', '3453405')
+def resolve_resident_pid():
+    env = os.environ.get('RESIDENT_PID', '').strip()
+    if env:
+        return env
+    try:
+        out = subprocess.run(['systemctl', 'show', 'gufo-resident.service', '-p', 'MainPID', '--value'], capture_output=True, text=True, timeout=10)
+        pid = out.stdout.strip()
+        if pid and pid != '0':
+            return pid
+    except Exception:
+        pass
+    try:
+        out = subprocess.run(['pgrep', '-f', 'gufo_supervisor.py'], capture_output=True, text=True, timeout=10)
+        lines = [l.strip() for l in out.stdout.splitlines() if l.strip()]
+        if lines:
+            return lines[0]
+    except Exception:
+        pass
+    return ''
+RPID = resolve_resident_pid()
 os.makedirs(OUT + '/cycles', exist_ok=True)
 def path(r): return f'{LAD}/gemma4-e4b-heretic-housetuned.{r}.gguf'
 def gtt():
@@ -36,6 +58,8 @@ def memtotal_kb():
         if line.startswith('MemTotal'): return int(line.split()[1])
     return -1
 def resident_alive():
+    if not RPID:
+        return False
     return subprocess.run(['kill', '-0', RPID], capture_output=True).returncode == 0
 def idle_sample(n=3, dt=1.0):
     gs, ms = [], []

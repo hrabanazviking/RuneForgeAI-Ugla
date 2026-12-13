@@ -298,6 +298,13 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     server::Logger::Warn(
         "gemma4", error + "; rendering prompts with the built-in " +
                       std::string(ChatTemplate::TemplateId()) + " template");
+    // F16-152 W1 (REG-033a): the warning above is not a load failure.
+    // Leaving its text in `error` let a later failure whose own message
+    // is empty (a truncated GGUF, whose parser rejection carries no
+    // message of its own) surface this unrelated chat-template string
+    // as the load error. Clear it so every later failure reports its
+    // own cause.
+    error.clear();
   }
   auto weights = ModelWeights::Bind(*m->reader_, &error);
   if (!weights) {
@@ -360,10 +367,17 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
                           std::to_string(options.draft_tokens));
       return nullptr;
     }
+    error.clear();
     std::unique_ptr<core::GgufReader> draft_reader =
         core::GgufReader::OpenFile(options.mtp_model_path, &error);
     if (!draft_reader) {
-      Fail(error_msg, error);
+      // F16-152 W1 (REG-033a): name the drafter and, when the GGUF
+      // parser left no message of its own, the truncation its
+      // fallback names -- never an unrelated earlier string.
+      Fail(error_msg, "MTP drafter: " +
+                          (error.empty()
+                               ? std::string("Malformed or truncated GGUF")
+                               : error));
       return nullptr;
     }
     m->draft_reader_ = std::move(draft_reader);

@@ -21,11 +21,17 @@ namespace gufo::models::qwen {
 // hipBLASLt beats the BEST hand variant by >20%. That happens for no
 // admitted census shape (the single library win, (256,256,256), is
 // +6% over the best hand variant). Shapes below the WMMA admission
-// floor are library-owned: there hipBLASLt-best beats the wired
-// rocBLAS fallback by 3.4-3.5x, but no F16 hipBLASLt launcher exists
-// in-tree (HipblasLtGemm is BF16-only), so production keeps the
-// rocBLAS fallback for them this slice -- the exception and its
-// justification are filed in DISPATCH_RULES.md.
+// floor were library-owned at F16-089: hipBLASLt-best beats the wired
+// rocBLAS fallback by 3.4-3.5x there, but no F16 hipBLASLt launcher
+// existed in-tree. GEM-10 / REG-022 closes that leg with the hand
+// kernel instead: the same yardstick measured the un-admitted WMMA
+// variant 10 at 14.57-25.65 TFLOPS on the below-floor shapes --
+// ahead of hipBLASLt-best (13.24-13.66) and 4-8x the rocBLAS
+// fallback (2.96-3.85) -- and the kernel stages K in 16-wide steps
+// with edge-masked tiles, so every below-floor shape with k % 16 == 0
+// is hand-owned by variant 10 (UseDenseWmmaGemmBelowFloor). Only a
+// shape the hand kernel cannot stage (k % 16 != 0, or a zero extent)
+// remains library-owned.
 
 enum class DenseGemmOwner : std::uint8_t {
   kHandWmma,
@@ -87,6 +93,19 @@ struct DenseGemmDispatch {
   return 7;
 }
 
+// GEM-10 / REG-022: below-floor hand admission. The F16-088 floors
+// (batch/m/k >= 256) keep small launches off the 256-tile production
+// stack; the 128-tile variant 10 stack measured ahead of every
+// library road at the below-floor shapes (F16-089 yardstick), and
+// the kernel's only hard staging requirement is k % 16 == 0 (it
+// throws on any other k). A below-floor shape meeting that one
+// requirement is hand-owned; anything else stays library-owned.
+[[nodiscard]] constexpr bool UseDenseWmmaGemmBelowFloor(
+    std::size_t batch, std::size_t m, std::size_t k) noexcept {
+  return batch != 0 && m != 0 && k != 0 && k % 16 == 0 &&
+         !UseDenseWmmaGemm(batch, m, k);
+}
+
 [[nodiscard]] constexpr DenseGemmDispatch ResolveDenseGemmDispatch(
     std::size_t batch, std::size_t m, std::size_t k) noexcept {
   for (const auto& rule : kDenseGemmDispatchTable) {
@@ -95,6 +114,9 @@ struct DenseGemmDispatch {
     }
   }
   if (!UseDenseWmmaGemm(batch, m, k)) {
+    if (UseDenseWmmaGemmBelowFloor(batch, m, k)) {
+      return {.owner = DenseGemmOwner::kHandWmma, .wmma_variant = 10};
+    }
     return {.owner = DenseGemmOwner::kLibraryHipBlas, .wmma_variant = -1};
   }
   return {.owner = DenseGemmOwner::kHandWmma,

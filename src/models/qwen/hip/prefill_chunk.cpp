@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "src/families/qwen/hip_common/attention_policy.hpp"
+#include "src/families/qwen/hip_common/gemm_dispatch_rules.hpp"
 #include "src/families/qwen/hip_common/gemm_route.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/families/qwen/kernels/ops/prefill_dense_wmma.hpp"
@@ -154,12 +155,32 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
         // accumulate, K16 order) instead; the predicate is structural
         // (UseDenseWmmaGemm) and the hipBLAS route remains the loud
         // fallback for unadmitted shapes.
+        // GEM-10 / REG-022: below-floor shapes (sub-256 chunk tails)
+        // take the hand WMMA kernel too -- variant 10 by the dispatch
+        // data -- instead of the rocBLAS hipblasGemmEx fallback they
+        // rode until this slice. Only a shape the hand kernel cannot
+        // stage (k % 16 != 0) still takes the hipBLAS route. Every
+        // dispatch names its path in the dense-GEMM telemetry.
         if (models::qwen::UseDenseWmmaGemm(batch_size, m, k)) {
+          detail::EmitDenseGemmDispatch(
+              batch_size, m, k, "hand_wmma",
+              models::qwen::ResolveDenseGemmDispatch(batch_size, m, k)
+                  .wmma_variant);
+          LaunchFloatToFp16(fp32_input, arena_.d_scratch_bf16,
+                            batch_size * k, arena_.stream);
+          LaunchBatchedDenseGEMMF16(w.data, arena_.d_scratch_bf16, output,
+                                    batch_size, m, k, arena_.stream);
+        } else if (models::qwen::UseDenseWmmaGemmBelowFloor(batch_size, m,
+                                                             k)) {
+          detail::EmitDenseGemmDispatch(batch_size, m, k,
+                                        "hand_wmma_below_floor", 10);
           LaunchFloatToFp16(fp32_input, arena_.d_scratch_bf16,
                             batch_size * k, arena_.stream);
           LaunchBatchedDenseGEMMF16(w.data, arena_.d_scratch_bf16, output,
                                     batch_size, m, k, arena_.stream);
         } else {
+          detail::EmitDenseGemmDispatch(batch_size, m, k, "hipblas_rocblas",
+                                        -1);
           LaunchHipblasGEMMF16(arena_.hipblas_handle, w.data, fp32_input,
                                output, batch_size, m, k, arena_.d_scratch_bf16,
                                arena_.stream);
@@ -416,21 +437,22 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
         // F16-086: a shape admitted by no per-kernel predicate falls
         // back LOUDLY -- the telemetry record lands before the
         // baseline launcher throws on its online-leg admission check.
-        if (detail::ClassifyPrefillAttention(
-                {.batch_size = batch_size,
-                 .start_pos = start_pos,
-                 .max_context = arena_.GetMaxContext(),
-                 .num_heads = config.num_attention_heads,
-                 .num_kv_heads = config.num_key_value_heads,
-                 .head_dim = config.head_dim,
-                 .has_k_cache_f16 = arena_.d_attention_kv_f16 != nullptr,
-                 .has_v_cache_f16 = arena_.d_attention_kv_f16 != nullptr}) ==
+        const detail::AttentionSupportParams attention_support{
+            .batch_size = batch_size,
+            .start_pos = start_pos,
+            .max_context = arena_.GetMaxContext(),
+            .num_heads = config.num_attention_heads,
+            .num_kv_heads = config.num_key_value_heads,
+            .head_dim = config.head_dim,
+            .has_k_cache_f16 = arena_.d_attention_kv_f16 != nullptr,
+            .has_v_cache_f16 = arena_.d_attention_kv_f16 != nullptr};
+        if (detail::ClassifyPrefillAttention(attention_support) ==
             detail::PrefillAttentionKernel::kNone) {
           detail::RecordAttentionPath({"qwen", "prefill_unadmitted", true, config.num_attention_heads, config.num_key_value_heads, config.head_dim, visible_context, batch_size});
         }
         bool tiled_attention = false;
         detail::DispatchPrefillAttention(
-            visible_context,
+            attention_support,
             [&] {
               tiled_attention = LaunchBatchedAttentionTile(
                   arena_.d_q, arena_.d_k, arena_.d_v, attention_gate,

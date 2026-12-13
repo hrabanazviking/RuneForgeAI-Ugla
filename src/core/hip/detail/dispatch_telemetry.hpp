@@ -91,6 +91,22 @@ inline void EmitHipblasLtDispatch(
   });
 }
 
+/// GEM-10 / REG-022: dense F16 prefill GEMM dispatch proof. The
+/// below-floor leg was invisible before this emitter: production
+/// silently rode the rocBLAS hipblasGemmEx fallback for every
+/// sub-floor shape. Every F16 dense GEMM dispatch on the prefill
+/// chunk now names the path it took (hand_wmma / hand_wmma_below_floor
+/// / hipblas_rocblas) and the WMMA variant when hand-owned.
+inline void EmitDenseGemmDispatch(std::size_t batch_size, std::size_t m,
+                                  std::size_t k, std::string_view path,
+                                  int wmma_variant) {
+  EmitDispatchTelemetry("dense_gemm", [&](std::ostringstream& output) {
+    output << ",\"batchSize\":" << batch_size << ",\"m\":" << m
+           << ",\"k\":" << k << ",\"wmmaVariant\":" << wmma_variant;
+    WriteTelemetryField(output, "path", path);
+  });
+}
+
 inline void EmitGraphDispatch(std::string_view cache_status,
                               std::uint64_t requested_execution_identity = 0,
                               std::uint64_t requested_workload_identity = 0,

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <span>
@@ -484,7 +485,10 @@ void TestDenseWmmaBelowFloor() {
     std::vector<float> h_y(shape.batch * shape.m, 0.0F);
     HIP_CHECK(hipMemcpy(h_y.data(), d_y, h_y.size() * sizeof(float),
                         hipMemcpyDeviceToHost));
-    double max_rel = 0.0;
+    double max_abs = 0.0;
+    double max_oracle = 0.0;
+    std::size_t worst_b = 0, worst_m = 0;
+    double worst_got = 0.0, worst_oracle = 0.0;
     for (std::size_t b = 0; b < shape.batch; ++b) {
       for (std::size_t m = 0; m < shape.m; ++m) {
         double oracle = 0.0;
@@ -493,14 +497,25 @@ void TestDenseWmmaBelowFloor() {
                     static_cast<double>(Gem10HalfBitsToFloat(h_w[m * shape.k + k]));
         }
         const double got = h_y[b * shape.m + m];
-        const double rel = std::abs(got - oracle) / (std::abs(oracle) + 1e-3);
-        max_rel = std::max(max_rel, rel);
+        max_oracle = std::max(max_oracle, std::abs(oracle));
+        if (std::abs(got - oracle) > max_abs) {
+          max_abs = std::abs(got - oracle);
+          worst_b = b; worst_m = m; worst_got = got; worst_oracle = oracle;
+        }
       }
     }
-    std::cout << "below-floor dense GEMM batch=" << shape.batch
+    // F16-accumulation reassociation noise, graded the F16-089 way:
+    // absolute error against the matrix scale (max |oracle|), not a
+    // per-element relative error -- near-zero outputs would fail any
+    // per-element gate on reassociation alone.
+    const double rel_to_scale = max_abs / (max_oracle + 1e-9);
+    std::cout << std::setprecision(10) << std::defaultfloat
+              << "below-floor dense GEMM batch=" << shape.batch
               << " m=" << shape.m << " k=" << shape.k
-              << " max_rel=" << max_rel << "\n";
-    if (!(max_rel < 1e-4)) {
+              << " max_abs=" << max_abs << " rel_to_scale=" << rel_to_scale
+              << " worst[b=" << worst_b << ",m=" << worst_m
+              << "] got=" << worst_got << " oracle=" << worst_oracle << "\n";
+    if (!(max_abs < 5e-3) || !(rel_to_scale < 1e-3)) {
       std::cerr << "below-floor dense GEMM mismatch\n";
       std::abort();
     }

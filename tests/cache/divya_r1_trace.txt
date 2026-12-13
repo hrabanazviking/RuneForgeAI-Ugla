@@ -1,0 +1,33 @@
+# Divya R1 replay fixture: fixed trace of repeated sends, interleaved
+# sessions, and pause-and-resume agent loops. Columns:
+#   time_s  key  tokens  bytes  step_pending
+# Capacity for the replay is 300 bytes (three 100-byte entries).
+# Cycle 1: agent sessions A and B pause for tool calls while single-shot
+# session S1 and filler sends F1-F4 interleave. A resumes after a short
+# pause (t=10), B after a short pause (t=20), A finally after a long
+# pause (t=70, beyond the 30 s TTL), then A is re-sent exactly (t=73).
+0 A 8000 100 1
+1 B 8000 100 1
+2 S1 2000 100 0
+10 A 8000 100 1
+11 F1 500 100 0
+12 F2 500 100 0
+20 B 8000 100 0
+21 F3 500 100 0
+22 F4 500 100 0
+70 A 8000 100 0
+73 A 8000 100 0
+# Cycle 2: the same shape with sessions C and D, S2, and fillers G1-G4,
+# shifted by 100 s. C finally resumes at t=170 (beyond the TTL) and is
+# re-sent exactly at t=173.
+100 C 8000 100 1
+101 D 8000 100 1
+102 S2 2000 100 0
+110 C 8000 100 1
+111 G1 500 100 0
+112 G2 500 100 0
+120 D 8000 100 0
+121 G3 500 100 0
+122 G4 500 100 0
+170 C 8000 100 0
+173 C 8000 100 0

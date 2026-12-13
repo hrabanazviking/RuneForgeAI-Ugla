@@ -60,8 +60,8 @@ K=2560 shapes both roads sit at ~1.1e-05, filed here plainly.)
 | 300, 400, 528 (edge) | 2.97 | 6.70 | 3.41 | 2.98 | 6.89 (v10) | hand v10 |
 | 256, 256, 256 | 0.43 | 2.58 | 1.97 | 1.26 | 2.43 (v1) | hand v1 * |
 | 256, 4096, 2560 | 5.26 | 23.79 | 4.06 | 29.36 | 29.36 (v7) | hand v7 |
-| 128, 4096, 2560 | 5.04 | 13.66 | 3.85 | -- | 25.65 (v10) | library (below floor) |
-| 64, 2560, 2560 | 5.20 | 13.24 | 2.96 | -- | 14.57 (v10) | library (below floor) |
+| 128, 4096, 2560 | 5.04 | 13.66 | 3.85 | -- | 25.65 (v10) | hand v10 (below floor, GEM-10) |
+| 64, 2560, 2560 | 5.20 | 13.24 | 2.96 | -- | 14.57 (v10) | hand v10 (below floor, GEM-10) |
 
 * (256,256,256) is the single shape where hipBLASLt-best beats the
 best hand variant at all: 2.58 vs 2.43, +6% -- under the gate's 20%
@@ -76,7 +76,9 @@ other admitted shape is hand-owned outright.
    row: hand-owned; variant by the general rule -- M==1024 or any
    non-256-multiple dimension -> variant 10 (128-tile stack); cube
    (N==M==K >= 4096) or tiny (all <= 256) -> variant 1; else variant 7.
-3. Below the admission floor: library-owned.
+3. Below the admission floor: hand-owned by variant 10 when the
+   hand kernel can stage the shape (k%16==0, non-zero extents) --
+   GEM-10 / REG-022; library-owned only when it cannot.
 
 ## Where the library wins by >20%, and what happened about it
 
@@ -88,21 +90,25 @@ one a measured hand variant beats or matches the library (v10:
 32.64 / 6.89 / --, v1: 2.43). The gap was variant selection, not
 ownership, and it is closed by the dispatch data above: production
 now routes those shape classes to the winning hand variant. The
-(64,256,2560) shape is below the WMMA floor, so its remedy is the
-library ownership in rule 3.
+(64,256,2560) shape is below the WMMA floor; its remedy is the
+below-floor hand ownership in rule 3 (GEM-10).
 
-**Exception (justified, named remainder):** below-floor shapes are
-library-owned in the data, and hipBLASLt-best measures 13.24-13.66
-TFLOPS there against the wired fallback's 2.96-3.85 (rocBLAS
-GemmEx) -- a >20% library win that is NOT yet routed in production.
-Justification: no F16 hipBLASLt launcher exists in the tree (the
-in-tree `HipblasLtGemm` is BF16-only), so routing means a new F16 LT
-plan/cache path in the prefill chunk, not a dispatch change; the
-affected shapes are sub-256-token chunk tails whose absolute GEMM
-time is launch-scale (~0.06-0.6 ms). The dispatch data already
-returns library ownership for them, so the future LT launcher slots
-in behind `ResolveDenseGemmDispatch` with no rule change. Filed as
-the F16-089 remainder.
+**Exception -- CLOSED by GEM-10 / REG-022 (2026-12-13):** the
+F16-089 remainder stood because below-floor shapes were
+library-owned in the data while production wired only the rocBLAS
+GemmEx fallback (2.96-3.85 TFLOPS) for them. The remedy taken is
+the hand kernel, not a new F16 hipBLASLt launcher: the yardstick's
+own un-admitted variant 10 measured 25.65 / 14.57 TFLOPS at the two
+below-floor shapes -- ahead of hipBLASLt-best (13.66 / 13.24) and
+4-8x the rocBLAS fallback -- and the kernel's only hard staging
+requirement is k%16==0. `ResolveDenseGemmDispatch` now returns
+hand ownership (variant 10) for every below-floor shape with
+k%16==0, the prefill chunk routes those shapes to
+`LaunchBatchedDenseGEMMF16`, and the dense-GEMM dispatch telemetry
+names the path taken (`hand_wmma_below_floor`). A below-floor
+shape with k%16!=0 remains on the hipBLAS (rocBLAS) route: the
+hand kernel throws on such a k, and no F16 hipBLASLt launcher
+exists in-tree -- that narrower remainder is stated, not hidden.
 
 ## Yardstick note (F16-088 remainder #1, closed as far as it goes)
 

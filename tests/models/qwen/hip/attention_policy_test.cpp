@@ -22,24 +22,58 @@ void Check(bool condition, std::string_view message) {
 }
 
 void TestDispatchThresholdAndFallbackOrder() {
+  using gufo::hip::detail::AttentionSupportParams;
   using gufo::hip::detail::DispatchPrefillAttention;
-  for (const std::size_t length : {1023U, 1024U}) {
-    for (const bool supported : {false, true}) {
+  // GEM-10 / REG-021: dispatch is gated on the shape's own tiled
+  // admission, not a visible-context floor. A table shape (Zen
+  // 32,8,128) attempts the tiled road at 512 and at 1024 alike; a
+  // shape admitted nowhere goes straight to the baseline leg; a
+  // tiled decline falls through to the baseline leg.
+  const AttentionSupportParams zen{.batch_size = 512,
+                                   .start_pos = 0,
+                                   .max_context = 65536,
+                                   .num_heads = 32,
+                                   .num_kv_heads = 8,
+                                   .head_dim = 128,
+                                   .has_k_cache_f16 = true,
+                                   .has_v_cache_f16 = true};
+  const AttentionSupportParams nowhere{.batch_size = 512,
+                                       .start_pos = 0,
+                                       .max_context = 65536,
+                                       .num_heads = 16,
+                                       .num_kv_heads = 4,
+                                       .head_dim = 256,
+                                       .has_k_cache_f16 = false,
+                                       .has_v_cache_f16 = false};
+  for (const std::size_t batch : {512U, 1024U}) {
+    for (const bool tiled_ok : {false, true}) {
+      auto params = zen;
+      params.batch_size = batch;
       std::vector<Attempt> attempts;
       DispatchPrefillAttention(
-          length,
+          params,
           [&] {
             attempts.push_back(Attempt::kTiled);
-            return supported;
+            return tiled_ok;
           },
           [&] { attempts.push_back(Attempt::kBaseline); });
-      const auto expected =
-          length < 1024 ? std::vector{Attempt::kBaseline}
-          : supported   ? std::vector{Attempt::kTiled}
-                        : std::vector{Attempt::kTiled, Attempt::kBaseline};
-      Check(attempts == expected, "threshold and unsupported-shape fallback");
+      const auto expected = tiled_ok
+                                ? std::vector{Attempt::kTiled}
+                                : std::vector{Attempt::kTiled, Attempt::kBaseline};
+      Check(attempts == expected,
+            "table shape attempts tiled at short and long context");
     }
   }
+  std::vector<Attempt> attempts;
+  DispatchPrefillAttention(
+      nowhere,
+      [&] {
+        attempts.push_back(Attempt::kTiled);
+        return true;
+      },
+      [&] { attempts.push_back(Attempt::kBaseline); });
+  Check(attempts == std::vector{Attempt::kBaseline},
+        "shape admitted nowhere goes straight to the baseline leg");
 }
 
 void TestBackendSupportPredicates() {
@@ -147,8 +181,9 @@ void TestOnlinePredicateAndClassification() {
                                    .head_dim = 128,
                                    .has_k_cache_f16 = true,
                                    .has_v_cache_f16 = true};
-  Check(ClassifyPrefillAttention(zen) == PrefillAttentionKernel::kBaseline,
-        "Zen shape below 1024 visible tokens is the baseline leg (T4)");
+  Check(ClassifyPrefillAttention(zen) == PrefillAttentionKernel::kTiled,
+        "Zen shape below 1024 visible tokens is the tiled leg (GEM-10 / "
+        "REG-021: the short leg is tiled-owned)");
   auto zen_long = zen;
   zen_long.batch_size = 1024;
   Check(ClassifyPrefillAttention(zen_long) == PrefillAttentionKernel::kTiled,

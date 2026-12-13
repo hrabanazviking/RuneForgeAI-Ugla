@@ -453,25 +453,38 @@ void TestDenseGemmDispatchRules() {
         "edge-masked shapes take the 128-tile stack");
   Check(ResolveDenseGemmDispatch(2048, 2560, 2560).wmma_variant == 7,
         "generic admitted shapes keep the production variant");
-  // Below the admission floor the library owns the shape.
+  // GEM-10 / REG-022: below the admission floor the hand kernel owns
+  // every shape it can stage (k % 16 == 0), by variant 10; only an
+  // unstageable k stays library-owned.
   Check(ResolveDenseGemmDispatch(128, 4096, 2560).owner ==
-            DenseGemmOwner::kLibraryHipBlas,
-        "small batch is library-owned");
+            DenseGemmOwner::kHandWmma &&
+            ResolveDenseGemmDispatch(128, 4096, 2560).wmma_variant == 10,
+        "small batch is hand-owned below the floor (GEM-10)");
   Check(ResolveDenseGemmDispatch(64, 2560, 2560).owner ==
-            DenseGemmOwner::kLibraryHipBlas,
-        "decode-class batch is library-owned");
+            DenseGemmOwner::kHandWmma &&
+            ResolveDenseGemmDispatch(64, 2560, 2560).wmma_variant == 10,
+        "decode-class batch is hand-owned below the floor (GEM-10)");
   Check(ResolveDenseGemmDispatch(2048, 2560, 2552).owner ==
             DenseGemmOwner::kLibraryHipBlas,
         "k not divisible by 16 is library-owned");
-  // Owner agrees with the F16-088 admission predicate everywhere on a
-  // coarse grid: hand-owned exactly where WMMA is admitted.
+  Check(ResolveDenseGemmDispatch(128, 4096, 2552).owner ==
+            DenseGemmOwner::kLibraryHipBlas,
+        "below-floor k not divisible by 16 is library-owned");
+  Check(!gufo::models::qwen::UseDenseWmmaGemmBelowFloor(256, 4096, 2560),
+        "admitted shapes are not below-floor shapes");
+  Check(gufo::models::qwen::UseDenseWmmaGemmBelowFloor(128, 4096, 2560),
+        "below-floor predicate admits the chunk-tail shape");
+  // Owner agrees with the combined admission everywhere on a coarse
+  // grid: hand-owned exactly where WMMA is admitted or the
+  // below-floor hand predicate holds.
   for (std::size_t b : {64, 128, 256, 512, 2048}) {
     for (std::size_t m : {128, 256, 1024, 4096}) {
       for (std::size_t k : {128, 256, 2560}) {
         const bool hand = ResolveDenseGemmDispatch(b, m, k).owner ==
                           DenseGemmOwner::kHandWmma;
-        Check(hand == UseDenseWmmaGemm(b, m, k),
-              "dispatch owner matches WMMA admission");
+        Check(hand == (UseDenseWmmaGemm(b, m, k) ||
+                       gufo::models::qwen::UseDenseWmmaGemmBelowFloor(b, m, k)),
+              "dispatch owner matches combined WMMA admission");
       }
     }
   }

@@ -197,12 +197,22 @@ enum class PrefillAttentionKernel : std::uint8_t {
   if (IsWmmaAttentionSupported(params)) {
     return PrefillAttentionKernel::kWmma;
   }
-  const std::size_t visible_context =
-      static_cast<std::size_t>(params.start_pos) + params.batch_size;
-  if (ShouldAttemptOptimizedAttention(visible_context) &&
-      IsTiledAttentionSupported(params)) {
+  // GEM-10 / REG-021: the tiled road owns its table shapes at every
+  // visible context, including the short leg below 1024. The 1024
+  // floor was a dispatch policy, not a kernel limit: the tiled
+  // kernel's own admission (IsTiledAttentionSupported) carries no
+  // context floor, its grid is ceil(batch/16) query tiles by
+  // per-KV-head blocks, and its key loop tiles the visible prefix in
+  // 64-row steps -- exact at short contexts (kernel-level proof: the
+  // backend-ops tile leg at batch 128 and chunked 64+64). Until this
+  // slice the floor kept every <1024 qwen3 (32,8,128) prefill on the
+  // scalar-class baseline leg. ShouldAttemptOptimizedAttention keeps
+  // its 1024 meaning for the kernel-bench gate that reads it.
+  if (IsTiledAttentionSupported(params)) {
     return PrefillAttentionKernel::kTiled;
   }
+  const std::size_t visible_context =
+      static_cast<std::size_t>(params.start_pos) + params.batch_size;
   if (!BatchedAttentionScoresFitLds(visible_context)) {
     return IsOnlineAttentionSupported(params)
                ? PrefillAttentionKernel::kOnline
@@ -219,12 +229,17 @@ enum class PrefillAttentionKernel : std::uint8_t {
 }
 
 /// Executes the existing prefill attention fallback chain without virtual
-/// dispatch: tiled, then the baseline implementation.
+/// dispatch: tiled, then the baseline implementation. GEM-10 / REG-021:
+/// the tiled attempt is gated on the shape's own admission predicate
+/// (IsTiledAttentionSupported), not on a visible-context floor, so a
+/// table shape takes the tiled road at short contexts too; a shape the
+/// table does not admit goes straight to the baseline leg, exactly as
+/// the floored dispatch did for it.
 template<typename TiledLauncher, typename BaselineLauncher>
-inline void DispatchPrefillAttention(std::size_t visible_context,
+inline void DispatchPrefillAttention(const AttentionSupportParams& params,
                                      TiledLauncher&& launch_tiled,
                                      BaselineLauncher&& launch_baseline) {
-  if (ShouldAttemptOptimizedAttention(visible_context)) {
+  if (IsTiledAttentionSupported(params)) {
     if (std::forward<TiledLauncher>(launch_tiled)()) {
       return;
     }

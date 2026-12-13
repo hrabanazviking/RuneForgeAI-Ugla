@@ -19,6 +19,8 @@
 #include "src/core/quant/ggml_dequant.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
+#include "src/families/qwen/hip_common/gemm_dispatch_rules.hpp"
+#include "src/families/qwen/kernels/ops/prefill_dense_wmma.hpp"
 #include "src/models/qwen/modules/ffn.hpp"
 #include "src/models/qwen/modules/layer_view.hpp"
 #include "src/models/qwen/modules/module_ctx.hpp"
@@ -401,6 +403,113 @@ void TestHipblasLtGEMM() {
   HIP_CHECK(hipFree(d_a));
 }
 
+
+// GEM-10 / REG-022: the below-floor hand road. Shapes under the
+// F16-088 admission floor (batch/m/k < 256) with k % 16 == 0 must
+// resolve hand-owned (variant 10) and the production launcher must
+// compute them correctly against the FP32 scalar oracle on the
+// F16-rounded inputs -- these are the chunk-tail shapes that rode
+// the rocBLAS hipblasGemmEx fallback until this slice.
+std::uint16_t Gem10FloatToHalfBits(float value) {
+  std::uint32_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  const std::uint32_t sign = (bits >> 16) & 0x8000U;
+  const int exponent = static_cast<int>((bits >> 23) & 0xFFU) - 112;
+  const std::uint32_t mantissa = bits & 0x7FFFFFU;
+  if (exponent <= 0) {
+    return static_cast<std::uint16_t>(sign);
+  }
+  if (exponent >= 31) {
+    return static_cast<std::uint16_t>(sign | 0x7C00U);
+  }
+  std::uint32_t half = sign | (static_cast<std::uint32_t>(exponent) << 10) |
+                       (mantissa >> 13);
+  if ((mantissa & 0x1FFFU) > 0x1000U ||
+      ((mantissa & 0x1FFFU) == 0x1000U && (half & 1U) != 0U)) {
+    ++half;
+  }
+  return static_cast<std::uint16_t>(half);
+}
+
+float Gem10HalfBitsToFloat(std::uint16_t half) {
+  const std::uint32_t sign = (half & 0x8000U) << 16;
+  const std::uint32_t exponent = (half >> 10) & 0x1FU;
+  const std::uint32_t mantissa = half & 0x3FFU;
+  std::uint32_t bits = 0;
+  if (exponent == 0) {
+    bits = sign;
+  } else if (exponent == 31) {
+    bits = sign | 0x7F800000U | (mantissa << 13);
+  } else {
+    bits = sign | ((exponent + 112U) << 23) | (mantissa << 13);
+  }
+  float value = 0.0F;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+void TestDenseWmmaBelowFloor() {
+  struct Shape { std::size_t batch; std::size_t m; std::size_t k; };
+  for (const Shape shape : {Shape{128, 512, 256}, Shape{64, 384, 160},
+                            Shape{37, 250, 48}, Shape{128, 1024, 512}}) {
+    const auto dispatch = gufo::models::qwen::ResolveDenseGemmDispatch(
+        shape.batch, shape.m, shape.k);
+    if (dispatch.owner != gufo::models::qwen::DenseGemmOwner::kHandWmma ||
+        dispatch.wmma_variant != 10) {
+      std::cerr << "below-floor shape not hand-owned by variant 10\n";
+      std::abort();
+    }
+    std::vector<std::uint16_t> h_w(shape.m * shape.k);
+    std::vector<std::uint16_t> h_x(shape.batch * shape.k);
+    for (std::size_t i = 0; i < h_w.size(); ++i) {
+      h_w[i] = Gem10FloatToHalfBits(
+          0.2F * std::sin(static_cast<float>((i % 251) + 1) * 0.019F));
+    }
+    for (std::size_t i = 0; i < h_x.size(); ++i) {
+      h_x[i] = Gem10FloatToHalfBits(
+          0.25F * std::cos(static_cast<float>((i % 239) + 1) * 0.023F));
+    }
+    void *d_w = nullptr, *d_x = nullptr;
+    float* d_y = nullptr;
+    HIP_CHECK(hipMalloc(&d_w, h_w.size() * sizeof(std::uint16_t)));
+    HIP_CHECK(hipMalloc(&d_x, h_x.size() * sizeof(std::uint16_t)));
+    HIP_CHECK(hipMalloc(&d_y, shape.batch * shape.m * sizeof(float)));
+    HIP_CHECK(hipMemcpy(d_w, h_w.data(), h_w.size() * sizeof(std::uint16_t),
+                        hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_x, h_x.data(), h_x.size() * sizeof(std::uint16_t),
+                        hipMemcpyHostToDevice));
+    gufo::hip::LaunchBatchedDenseGEMMF16(d_w, d_x, d_y, shape.batch, shape.m,
+                                         shape.k, nullptr);
+    HIP_CHECK(hipDeviceSynchronize());
+    std::vector<float> h_y(shape.batch * shape.m, 0.0F);
+    HIP_CHECK(hipMemcpy(h_y.data(), d_y, h_y.size() * sizeof(float),
+                        hipMemcpyDeviceToHost));
+    double max_rel = 0.0;
+    for (std::size_t b = 0; b < shape.batch; ++b) {
+      for (std::size_t m = 0; m < shape.m; ++m) {
+        double oracle = 0.0;
+        for (std::size_t k = 0; k < shape.k; ++k) {
+          oracle += static_cast<double>(Gem10HalfBitsToFloat(h_x[b * shape.k + k])) *
+                    static_cast<double>(Gem10HalfBitsToFloat(h_w[m * shape.k + k]));
+        }
+        const double got = h_y[b * shape.m + m];
+        const double rel = std::abs(got - oracle) / (std::abs(oracle) + 1e-3);
+        max_rel = std::max(max_rel, rel);
+      }
+    }
+    std::cout << "below-floor dense GEMM batch=" << shape.batch
+              << " m=" << shape.m << " k=" << shape.k
+              << " max_rel=" << max_rel << "\n";
+    if (!(max_rel < 1e-4)) {
+      std::cerr << "below-floor dense GEMM mismatch\n";
+      std::abort();
+    }
+    HIP_CHECK(hipFree(d_w));
+    HIP_CHECK(hipFree(d_x));
+    HIP_CHECK(hipFree(d_y));
+  }
+}
+
 #endif  // defined(ENGINE_ENABLE_HIP)
 
 int main() {
@@ -423,6 +532,7 @@ int main() {
   TestExactBf16SmallBatchGEMM(135, 12288, 5120);
   TestHipblasGEMM();
   TestHipblasLtGEMM();
+  TestDenseWmmaBelowFloor();
   std::cout << "Qwen dense GEMM and BLAS ops test passed on gfx1151.\n";
   return 0;
 #else

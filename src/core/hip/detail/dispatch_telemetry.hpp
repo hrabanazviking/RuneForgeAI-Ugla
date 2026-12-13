@@ -107,6 +107,24 @@ inline void EmitDenseGemmDispatch(std::size_t batch_size, std::size_t m,
   });
 }
 
+/// GEM-09 / REG-033(b): gemma4 projection dispatch proof.
+/// Executor::Project is the one dispatch point every gemma4 forward's
+/// projections cross (decode, verify and prefill; dense and quantized),
+/// and none of its roads emitted gufo.dispatch records -- the only
+/// emitter in the extension was ExecuteDenseGemv's, on a road the F16
+/// serve forwards did not exercise (F16-157 named gap 1). Every
+/// Project/ProjectHalf/ProjectDraft call now names the road it took.
+inline void EmitProjectionDispatch(std::size_t rows, std::size_t m,
+                                   std::size_t k,
+                                   std::string_view weight_type,
+                                   std::string_view road) {
+  EmitDispatchTelemetry("projection", [&](std::ostringstream& output) {
+    output << ",\"rows\":" << rows << ",\"m\":" << m << ",\"k\":" << k;
+    WriteTelemetryField(output, "weightType", weight_type);
+    WriteTelemetryField(output, "road", road);
+  });
+}
+
 inline void EmitGraphDispatch(std::string_view cache_status,
                               std::uint64_t requested_execution_identity = 0,
                               std::uint64_t requested_workload_identity = 0,

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <gufo/ext/experimental/dispatch_telemetry.hpp>
 #include <gufo/ext/experimental/hip_utils.hpp>
 #include <gufo/ext/experimental/kv_placement.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
@@ -744,6 +745,17 @@ WmmaPackOut Executor::PackFor(const DeviceTensor& w, std::uint32_t rows) const {
   return WmmaProjection(w, rows) ? WmmaPackOf(wmma_, w.cols) : WmmaPackOut{};
 }
 
+/// GEM-09 / REG-033(b): every projection road Project/ProjectHalf/
+/// ProjectDraft takes names itself in the core dispatch telemetry
+/// (gufo.dispatch) when GUFO_DISPATCH_TELEMETRY is on; before this, the
+/// extension's only emitter sat on a road the serve forwards did not
+/// exercise (F16-157 named gap 1).
+void NoteProjection(const DeviceTensor& w, std::uint32_t rows,
+                    std::string_view road) {
+  ::gufo::hip::detail::EmitProjectionDispatch(rows, w.rows, w.cols,
+                                              core::ToString(w.type), road);
+}
+
 void Executor::Project(const DeviceTensor& w, const float* x, const void* xq,
                        std::uint32_t rows, float* y, bool packed) {
   if (w.type == core::GgmlType::kF16) {
@@ -756,6 +768,7 @@ void Executor::Project(const DeviceTensor& w, const float* x, const void* xq,
           LaunchPackedPrefillGemm(w.prefill_format, w.prefill_layout, w.prefill,
                                   xq, y, nullptr, rows, w.rows, w.cols,
                                   stream_)) {
+        NoteProjection(w, rows, "packed_prefill_gemm");
         return;
       }
       // Binary16 activations: Q8_0, Q4_0 and K-quant weights decode to
@@ -767,18 +780,21 @@ void Executor::Project(const DeviceTensor& w, const float* x, const void* xq,
       if (w.type == core::GgmlType::kQ8_0 && w.rows == 2816 && w.cols >= 4096 &&
           LaunchDenseHalfGemm(ExpertFormat::kQ8_0, w.data, xq, y, nullptr, rows,
                               w.rows, w.cols, stream_, false, w.grouped)) {
+        NoteProjection(w, rows, "dense_half_gemm");
         return;
       }
       if (w.type == core::GgmlType::kQ8_0 &&
           rocm::DenseF16Gemm(w.data, static_cast<const __half*>(xq), y, rows,
                              w.rows, w.cols, stream_, HalfPlan(w.rows, w.cols),
                              w.grouped)) {
+        NoteProjection(w, rows, "dense_f16_gemm");
         return;
       }
       if (const auto format = DenseHalfFormat(w.type);
           format &&
           LaunchDenseHalfGemm(*format, w.data, xq, y, nullptr, rows, w.rows,
                               w.cols, stream_, false, w.grouped)) {
+        NoteProjection(w, rows, "dense_half_gemm");
         return;
       }
       ggml::LaunchQuantizeActivationQ8_1FromFp32(x, q8_, rows, w.cols, stream_);
@@ -790,6 +806,7 @@ void Executor::Project(const DeviceTensor& w, const float* x, const void* xq,
     }
     ggml::LaunchBatchedQuantGEMMPreQuantized(w.type, w.data, xq, y, rows,
                                              w.rows, w.cols, stream_);
+    NoteProjection(w, rows, "batched_quant_gemm_prequantized");
     return;
   }
   // One kernel at every decode width, so verification rows round like
@@ -797,6 +814,7 @@ void Executor::Project(const DeviceTensor& w, const float* x, const void* xq,
   if (const auto format = DenseGemvFormat(w.type, w.cols);
       format &&
       LaunchDenseGemv(*format, w.data, x, y, rows, w.rows, w.cols, stream_)) {
+    NoteProjection(w, rows, "dense_gemv");
     return;
   }
   // Target projections take the WMMA kernel at every width when the drafter
@@ -805,6 +823,7 @@ void Executor::Project(const DeviceTensor& w, const float* x, const void* xq,
   if (WmmaProjection(w, rows) &&
       LaunchWmmaGemv(w.type, w.data, x, y, rows, w.rows, w.cols, wmma_, stream_,
                      packed, w.grouped)) {
+    NoteProjection(w, rows, "wmma_gemv");
     return;
   }
   // DeviceModel::Upload groups only weights the WMMA projections take.
@@ -822,16 +841,19 @@ void Executor::Project(const DeviceTensor& w, const float* x, const void* xq,
     if (double_stage &&
         ggml::LaunchKQuantSmallBatchDoubleStage(w.type, w.data, x, y, rows,
                                                 w.rows, w.cols, stream_)) {
+      NoteProjection(w, rows, "kquant_small_batch_double_stage");
       return;
     }
     // Q8_0 past eight rows reads its weights once instead of per eight rows.
     if (w.type == core::GgmlType::kQ8_0 &&
         ggml::LaunchQ8_0SmallBatchWide(w.data, x, y, rows, w.rows, w.cols,
                                        stream_)) {
+      NoteProjection(w, rows, "q8_0_small_batch_wide");
       return;
     }
     ggml::LaunchBatchedQuantGEMMFp32(w.type, w.data, x, y, rows, w.rows, w.cols,
                                      stream_);
+    NoteProjection(w, rows, "batched_quant_gemm_fp32");
     return;
   }
   if (model_.has_draft()) {
@@ -845,13 +867,16 @@ void Executor::Project(const DeviceTensor& w, const float* x, const void* xq,
         (w.type == core::GgmlType::kQ5_K && w.rows > 4096);
     if (double_stage && ggml::LaunchKQuantSmallBatchDoubleStage(
                             w.type, w.data, x, y, 1, w.rows, w.cols, stream_)) {
+      NoteProjection(w, rows, "kquant_small_batch_double_stage");
       return;
     }
     if (w.rows <= 4096 && w.type != core::GgmlType::kQ4_0) {
       ggml::LaunchGEMV(w.data, w.type, x, y, w.rows, w.cols, stream_);
+      NoteProjection(w, rows, "ggml_gemv");
     } else {
       ggml::LaunchBatchedQuantGEMMFp32(w.type, w.data, x, y, 1, w.rows, w.cols,
                                        stream_);
+      NoteProjection(w, rows, "batched_quant_gemm_fp32");
     }
     return;
   }
@@ -865,9 +890,11 @@ void Executor::Project(const DeviceTensor& w, const float* x, const void* xq,
   if (const auto format = GemvFormatOf(w.type);
       format && gemma_gemv &&
       LaunchKQuantGemv(*format, w.data, x, y, w.rows, w.cols, stream_)) {
+    NoteProjection(w, rows, "kquant_gemv");
     return;
   }
   ggml::LaunchGEMV(w.data, w.type, x, y, w.rows, w.cols, stream_);
+  NoteProjection(w, rows, "ggml_gemv");
 }
 
 void Executor::ProjectDraft(const DeviceTensor& w, const float* x,
@@ -881,6 +908,7 @@ void Executor::ProjectDraft(const DeviceTensor& w, const float* x,
     if (const auto format = GemvFormatOf(w.type);
         format &&
         LaunchKQuantGemv(*format, w.data, x, y, w.rows, w.cols, stream_)) {
+      NoteProjection(w, 1, "kquant_gemv");
       return;
     }
   }
@@ -900,6 +928,7 @@ void Executor::ProjectHalf(const DeviceTensor& w, const float* x,
     if (!LaunchHalfGemv(w.data, x, y, rows, w.rows, w.cols, stream_)) {
       throw std::runtime_error("gemma4 binary16 projection shape unsupported");
     }
+    NoteProjection(w, rows, "half_gemv");
     return;
   }
   // Binary16 prefill inputs come from their producers; the W8A8 prefill
@@ -917,6 +946,7 @@ void Executor::ProjectHalf(const DeviceTensor& w, const float* x,
                                 /*wide_from=*/128)) {
     throw std::runtime_error("gemma4 binary16 prefill shape unsupported");
   }
+  NoteProjection(w, rows, "unquantized_f16_gemm");
 }
 
 bool Executor::DerivedKeys(std::uint32_t layer) const {

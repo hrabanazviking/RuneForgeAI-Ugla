@@ -111,7 +111,8 @@ public:
   /// how many rows of one forward may request logits.
   Executor(const DeviceModel& model, std::uint32_t max_rows,
            std::uint32_t max_logit_rows, std::uint32_t max_context,
-           KvCacheFormat kv_format = KvCacheFormat::kF16);
+           KvCacheFormat kv_format = KvCacheFormat::kF16,
+           std::uint32_t loop_passes = 1, double loop_omega = 0.0);
   ~Executor();
   Executor(const Executor&) = delete;
   Executor& operator=(const Executor&) = delete;
@@ -329,6 +330,12 @@ public:
   [[nodiscard]] std::uint32_t max_rows() const noexcept { return max_rows_; }
   [[nodiscard]] std::uint32_t ring() const noexcept { return ring_; }
   [[nodiscard]] KvCacheFormat kv_format() const noexcept { return kv_format_; }
+  /// F16-LOOP-01: configured recurrent-depth passes (1 = stock) and the
+  /// LoopCD weight this executor was built with.
+  [[nodiscard]] std::uint32_t loop_passes() const noexcept {
+    return loop_passes_;
+  }
+  [[nodiscard]] double loop_omega() const noexcept { return loop_omega_; }
   [[nodiscard]] const std::vector<std::uint32_t>& key_widths() const noexcept {
     return key_widths_;
   }
@@ -412,6 +419,16 @@ private:
   std::size_t copy_runs_capacity_{0};
   float* x_{nullptr};
   float* h_{nullptr};
+  // F16-LOOP-01 recurrent depth: passes over the middle-third block
+  // (1 = stock path, untouched) and the LoopCD weight. loop_snapshot_
+  // is a dedicated [max_rows][hidden] FP32 buffer (allocated only when
+  // loop_passes_ > 1) holding the residual stream at block exit after
+  // pass 1, for the LoopCD intervention after the final pass. It is
+  // NOT carved from the F16-120 arena: the arena plan is the filed
+  // exact peak of the stock forward, and the loop is an opt-in extra.
+  std::uint32_t loop_passes_{1};
+  double loop_omega_{0.0};
+  float* loop_snapshot_{nullptr};
   float* q_{nullptr};
   float* k_{nullptr};
   float* v_{nullptr};

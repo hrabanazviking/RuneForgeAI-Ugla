@@ -33,6 +33,25 @@ inline void ApplyProviderOptions(const ext::ParsedOptions& given,
           FindOption<std::string>(given, "--prefill-weights")) {
     options.prefill_weights = ParsePrefillWeightsOption(*layout);
   }
+  // F16-LOOP-01 recurrent depth: --loop-passes (1 stock / 2 looped) and
+  // --loop-omega (LoopCD weight). Unset keeps the stock defaults.
+  if (const auto* passes =
+          FindOption<std::int64_t>(given, "--loop-passes")) {
+    if (*passes < 1 || *passes > 2) {
+      throw std::invalid_argument(
+          "--loop-passes must be 1 or 2 in Stage 1 (F16-LOOP-01)");
+    }
+    options.loop_passes = static_cast<std::uint32_t>(*passes);
+  }
+  if (const auto* omega = FindOption<std::string>(given, "--loop-omega")) {
+    try {
+      std::size_t used = 0;
+      options.loop_omega = std::stod(*omega, &used);
+      if (used != omega->size()) throw std::invalid_argument("trailing");
+    } catch (const std::exception&) {
+      throw std::invalid_argument("--loop-omega: not a number: " + *omega);
+    }
+  }
   // --kv-cache-type wins; GUFO_KV_CACHE_TYPE is the fallback (Ollama
   // style, like GUFO_MODELS_DIR). An explicit selection is reported
   // on stderr once per model load; the unset default stays silent.

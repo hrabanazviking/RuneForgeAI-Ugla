@@ -20,6 +20,13 @@ void ScaleRmsNorm(float* x, float scale, const float* weight, float* h,
 void RmsNorm(const float* x, const float* weight, float* y, std::uint32_t rows,
              std::uint32_t dim, float eps, hipStream_t stream);
 
+/// F16-LOOP-01 LoopCD: x[i] += omega * (x[i] - snapshot[i]) over `count`
+/// FP32 elements (the residual stream at the loop-block exit, per
+/// position). With omega == 0 the caller never launches this: the
+/// looped-without-LoopCD path stays the exact looped path.
+void LoopCdAdjust(float* x, const float* snapshot, float omega,
+                  std::size_t count, hipStream_t stream);
+
 /// Per-head attention input post-processing for `rows` consecutive positions
 /// starting at `first_position`:
 ///   Q = rope(rms(q) * q_norm) in place (FP32);

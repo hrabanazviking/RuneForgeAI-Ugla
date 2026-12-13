@@ -80,6 +80,17 @@ struct ModelOptions {
   PrefillWeights prefill_weights = PrefillWeights::kOff;
   /// KV cache storage format (--kv-cache-type / GUFO_KV_CACHE_TYPE).
   KvCacheFormat kv_cache_format = KvCacheFormat::kF16;
+  /// F16-LOOP-01 recurrent depth (Stage 1): passes over the middle-third
+  /// loop block (Config::LoopBlockBegin/End). 1 = stock engine, the
+  /// default; 2 is the only looped value Stage 1 admits. With passes == 1
+  /// the forward is the stock path untouched, whatever loop_omega holds.
+  std::uint32_t loop_passes = 1;
+  /// LoopCD weight omega: after the final loop pass, before the first
+  /// coda layer, h <- h + omega * (h_final - h_pass1) on the residual
+  /// stream, per position, identically in prefill and decode. 0.0 (the
+  /// default) reduces exactly to the looped model without LoopCD, and
+  /// LoopCD is a no-op at passes == 1.
+  double loop_omega = 0.0;
 };
 
 class Session;

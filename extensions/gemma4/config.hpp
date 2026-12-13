@@ -81,6 +81,15 @@ struct Config {
   [[nodiscard]] std::uint32_t KvDim(std::uint32_t layer) const noexcept {
     return kv_heads[layer] * HeadDim(layer);
   }
+  /// F16-LOOP-01 recurrent depth: the looped block is the middle third
+  /// of the layers, derived from this model's own block_count -- never
+  /// hardcoded. For 42 layers: [14, 28). LoopBlockEnd is exclusive.
+  [[nodiscard]] std::uint32_t LoopBlockBegin() const noexcept {
+    return num_layers / 3;
+  }
+  [[nodiscard]] std::uint32_t LoopBlockEnd() const noexcept {
+    return LoopBlockBegin() + num_layers / 3;
+  }
   [[nodiscard]] std::uint32_t GlobalLayerCount() const noexcept;
   /// Target layer whose KV cache a shared-KV draft layer attends: the last
   /// target layer of the same attention kind.

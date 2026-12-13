@@ -60,6 +60,20 @@
       "help": "KV cache storage format: f16 or q8_0 (default: f16; env GUFO_KV_CACHE_TYPE)"
     },
     {
+      "name": "--loop-passes",
+      "type": "integer",
+      "commands": ["serve", "bench", "prompt", "chat"],
+      "providers": ["gemma4"],
+      "help": "Recurrent-depth passes over the middle-third layer block: 1 (stock, default) or 2 (F16-LOOP-01)"
+    },
+    {
+      "name": "--loop-omega",
+      "type": "string",
+      "commands": ["serve", "bench", "prompt", "chat"],
+      "providers": ["gemma4"],
+      "help": "LoopCD weight omega for the looped block (default 0.0; no-op at 1 pass)"
+    },
+    {
       "name": "--image-tokens",
       "type": "integer",
       "commands": ["serve", "prompt", "chat"],
@@ -134,6 +148,7 @@
     "gemma4_vision_generate_probe":   {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_gpu_probe":               {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_batch_decode_bench":      {"requires": ["hip", "testing"], "role": "test"},
+    "gemma4_loop_grade":              {"requires": ["hip", "testing"], "role": "test"},
     "gemma4_chunked_prefill_sweep_bench": {"requires": ["hip", "testing"], "role": "test"}
   },
   "licenses": ["LICENSE", "LICENSES/gufo.txt"]

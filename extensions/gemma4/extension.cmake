@@ -464,6 +464,9 @@ _gemma4_tool(gemma4_gpu_probe
 _gemma4_tool(gemma4_batch_decode_bench
   SOURCES tools/batch_decode_bench.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
+_gemma4_tool(gemma4_loop_grade
+  SOURCES tests/loop_grade.cpp
+  LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)
 _gemma4_tool(gemma4_chunked_prefill_sweep_bench
   SOURCES tools/chunked_prefill_sweep_bench.cpp
   LINK_LIBRARIES gufo_gemma4_hip gufo_gemma4 gufo_ext_hip)

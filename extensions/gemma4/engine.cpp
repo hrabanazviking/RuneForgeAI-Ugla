@@ -275,6 +275,27 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
   std::shared_ptr<Model> m(new Model());
   m->options_ = options;
   const auto load_t0 = loadprof::Now();
+  // F16-LOOP-01 Stage 1 scope: looping is a target-only feature and
+  // speculation (MTP drafter or prompt lookup) stays off on the looped
+  // path -- both return as follow-on measurements, not Stage 1.
+  if (options.loop_passes < 1 || options.loop_passes > 2) {
+    Fail(error_msg, "gemma4 loop passes must be 1 or 2 in Stage 1 "
+                    "(F16-LOOP-01), got " +
+                        std::to_string(options.loop_passes));
+    return nullptr;
+  }
+  if (!std::isfinite(options.loop_omega)) {
+    Fail(error_msg, "gemma4 loop omega must be finite");
+    return nullptr;
+  }
+  if (options.loop_passes > 1 &&
+      (!options.mtp_model_path.empty() || options.lookup_speculation)) {
+    Fail(error_msg,
+         "gemma4 loop passes > 1 with speculation (MTP or prompt "
+         "lookup) is out of Stage 1 scope (F16-LOOP-01): load the "
+         "looped model without a drafter");
+    return nullptr;
+  }
   if (options.prefill_chunk == 0 || options.max_logit_rows == 0) {
     Fail(error_msg, "gemma4 model options must be positive: prefill_chunk=" +
                         std::to_string(options.prefill_chunk) +
@@ -446,7 +467,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     m->executor_ = std::make_unique<rocm::Executor>(
         *m->device_, options.prefill_chunk + rocm::kSplitRows,
         options.max_logit_rows, m->options_.max_context,
-        options.kv_cache_format);
+        options.kv_cache_format, options.loop_passes, options.loop_omega);
   } catch (const std::exception& e) {
     Fail(error_msg, e.what());
     return nullptr;

@@ -2016,6 +2016,15 @@ __global__ void ScaleKernel(const float* x, float scale, float* y,
   }
 }
 
+__global__ void LoopCdKernel(float* x, const float* snapshot, float omega,
+                             std::size_t count) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < count) {
+    x[i] += omega * (x[i] - snapshot[i]);
+  }
+}
+
 __global__ void SoftcapKernel(float* logits, std::size_t count, float cap) {
   const std::size_t i =
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -2078,6 +2087,13 @@ void ScaleRmsNorm(float* x, float scale, const float* weight, float* h,
 void RmsNorm(const float* x, const float* weight, float* y, std::uint32_t rows,
              std::uint32_t dim, float eps, hipStream_t stream) {
   RmsNormKernel<<<rows, kThreads, 0, stream>>>(x, weight, y, dim, eps);
+}
+
+void LoopCdAdjust(float* x, const float* snapshot, float omega,
+                  std::size_t count, hipStream_t stream) {
+  if (count == 0) return;
+  LoopCdKernel<<<Blocks(count), kThreads, 0, stream>>>(x, snapshot, omega,
+                                                       count);
 }
 
 void QueryPost(float* q, const float* q_norm, float theta_scale,

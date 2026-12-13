@@ -316,14 +316,26 @@ std::vector<std::uint32_t> Executor::KeyWidths(const DeviceModel& model) {
 
 Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
                    std::uint32_t max_logit_rows, std::uint32_t max_context,
-                   KvCacheFormat kv_format)
+                   KvCacheFormat kv_format, std::uint32_t loop_passes,
+                   double loop_omega)
     : model_(model),
       max_rows_(max_rows),
       max_logit_rows_(max_logit_rows),
       max_context_(max_context),
       ring_(RingSlots(model.config(), max_rows)),
       key_widths_(KeyWidths(model)),
-      kv_format_(kv_format) {
+      kv_format_(kv_format),
+      loop_passes_(loop_passes),
+      loop_omega_(loop_omega) {
+  if (loop_passes_ < 1 || loop_passes_ > 2) {
+    throw std::invalid_argument(
+        "gemma4 loop passes must be 1 or 2 in Stage 1 (F16-LOOP-01), "
+        "got " +
+        std::to_string(loop_passes_));
+  }
+  if (!std::isfinite(loop_omega_)) {
+    throw std::invalid_argument("gemma4 loop omega must be finite");
+  }
   const Layout l =
       Plan(model.config(), model.has_draft() ? &model.draft().config : nullptr,
            model.vocab_size(), model.max_cols(), model.max_half_cols(),
@@ -392,6 +404,12 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
     }
   }
   HIP_CHECK(hip::AllocateDevice(&scratch_, ArenaBytes(l.total)));  // F16-120: exact peak + filed headroom guard (never carved/touched)
+  if (loop_passes_ > 1) {
+    // F16-LOOP-01: the retained pass-1 residual stream for LoopCD.
+    HIP_CHECK(hip::AllocateDevice(
+        &loop_snapshot_,
+        std::size_t{max_rows} * model.config().hidden_size * sizeof(float)));
+  }
   auto* base = static_cast<std::uint8_t*>(scratch_);
   tokens_ = reinterpret_cast<std::int32_t*>(base + l.tokens);
   logit_index_ = reinterpret_cast<std::uint32_t*>(base + l.logit_index);
@@ -545,6 +563,9 @@ Executor::~Executor() {
   }
   if (draft_candidates_host_ != nullptr) {
     hip::LogCleanupError(hipHostFree(draft_candidates_host_));
+  }
+  if (loop_snapshot_ != nullptr) {
+    hip::LogCleanupError(hipFree(loop_snapshot_));
   }
   if (scratch_ != nullptr) {
     hip::LogCleanupError(hipFree(scratch_));
@@ -1110,7 +1131,8 @@ void Executor::Forward(std::span<const Segment> segments,
                        std::span<const std::int32_t> tokens,
                        std::span<const std::uint32_t> logit_rows,
                        std::span<const ImageRows> images) {
-  if (graph_enabled_ && segments.size() == 1 && images.empty() &&
+  if (graph_enabled_ && loop_passes_ == 1 && segments.size() == 1 &&
+      images.empty() &&
       fences_ == nullptr && tap_sink_ == nullptr &&
       segments[0].cache->hooks == nullptr &&
       segments[0].rows == tokens.size() &&
@@ -1127,7 +1149,7 @@ void Executor::Forward(std::span<const Segment> segments,
     }
     // Loud fallback already counted in graph_telemetry_; run eager.
     if (tokens.size() > 1) graph_telemetry_.verify_fallbacks += 1;
-  } else if (graph_enabled_ && segments.size() == 1 &&
+  } else if (graph_enabled_ && loop_passes_ == 1 && segments.size() == 1 &&
              ((tokens.size() == 1 && segments[0].rows == 1) ||
               (tokens.size() >= 2 &&
                tokens.size() <= kMaxGraphStagedTokens &&
@@ -1341,6 +1363,32 @@ void Executor::ForwardEager(std::span<const Segment> segments,
   const auto qkv_fp32 = [&](const DeviceLayer& L) {
     return fp32_input({&L.attn_qkv, &L.attn_q, &L.attn_k, &L.attn_v});
   };
+  // F16-LOOP-01 recurrent depth (Stage 1): with loop_passes_ > 1 the
+  // middle-third block [loop_begin, loop_end) runs loop_passes_ times,
+  // feeding its output back as its input; layers below and above the
+  // block (the coda) run once. No adapter module exists in Stage 1:
+  // the adapter is the zero-init identity by construction, so passes
+  // == 1 is the stock path untouched (loop_begin/loop_end stay 0 and
+  // the boundary block below never fires). KV policy: SINGLE
+  // CANONICAL CACHE, recompute-and-replace (Policy 3 of doc 04 (a)):
+  // QkvPost/FusedQkvPost write K/V at seg.first_position with the
+  // token's own RoPE on every pass, so pass 2's projections overwrite
+  // pass 1's entries for the block's current positions at identical
+  // slots; history positions are never rewritten by a pass (they are
+  // not in this forward's rows) and read identically on both passes;
+  // shared-KV block layers re-attend their source layer's cache,
+  // whose entries the same pass just recomputed when the source is
+  // inside the block (on the E4B the sources of block layers 24..27
+  // are 22/23, inside [14, 28)). Downstream of the block, everything
+  // sees an ordinary cache. The re-entry and LoopCD fixups below act
+  // on x_, the residual stream: the layer finish has already normed
+  // x_ into h_ with the FOLLOWING layer's attn_norm, so re-entering
+  // the block (or intervening before the coda) re-norms x_ with the
+  // correct next layer's norm and clears the half/packed carry
+  // flags, exactly as a stock forward entering that layer would see.
+  const std::uint32_t loop_begin = loop_passes_ > 1 ? c.LoopBlockBegin() : 0;
+  const std::uint32_t loop_end = loop_passes_ > 1 ? c.LoopBlockEnd() : 0;
+  std::uint32_t loop_pass = 1;
   for (std::uint32_t l = 0; l < c.num_layers; ++l) {
     const DeviceLayer& L = layers[l];
     const bool sliding = c.IsSliding(l);
@@ -1818,6 +1866,45 @@ void Executor::ForwardEager(std::span<const Segment> segments,
     h_packed = next_h_packed;
     if (tap_sink_) {
       tap_sink_(l, x_, n, stream_);
+    }
+    // F16-LOOP-01 block boundary: x_ now holds the block's output
+    // residual stream for this pass (h_ holds it normed for layer
+    // l + 1, which the fixups below replace when they apply).
+    if (loop_passes_ > 1 && l + 1 == loop_end) {
+      if (loop_pass < loop_passes_) {
+        if (loop_pass == 1) {
+          // Retain the pass-1 block-exit state for LoopCD.
+          HIP_CHECK(hipMemcpyAsync(loop_snapshot_, x_,
+                                   std::size_t{n} * d * sizeof(float),
+                                   hipMemcpyDeviceToDevice, stream_));
+        }
+        ++loop_pass;
+        // Feed the block's output back as its input: re-norm the
+        // residual stream with the block's first layer's norm.
+        RmsNorm(x_, layers[loop_begin].attn_norm.f32(), h_, n, d, eps,
+                stream_);
+        half_ready = false;
+        h_packed = false;
+        l = loop_begin - 1;  // the loop increment enters loop_begin
+        continue;
+      }
+      if (loop_omega_ != 0.0) {
+        // LoopCD, after the final pass, before the first coda layer:
+        // h <- h + omega * (h_final - h_pass1) on the residual
+        // stream, per position, identically in prefill and decode
+        // (one elementwise op over all rows of this forward). With
+        // omega == 0 this branch never runs, so the LoopCD code
+        // present at omega == 0 is exactly the looped model without
+        // LoopCD. At passes == 1 this whole boundary never fires.
+        LoopCdAdjust(x_, loop_snapshot_, static_cast<float>(loop_omega_),
+                     std::size_t{n} * d, stream_);
+        const float* coda_norm =
+            loop_end < c.num_layers ? layers[loop_end].attn_norm.f32()
+                                    : model_.output_norm().f32();
+        RmsNorm(x_, coda_norm, h_, n, d, eps, stream_);
+        half_ready = false;
+        h_packed = false;
+      }
     }
   }
 

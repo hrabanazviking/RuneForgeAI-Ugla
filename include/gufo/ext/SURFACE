@@ -13,6 +13,7 @@ include/gufo/ext/device_probe.hpp
 include/gufo/ext/draft_backend.hpp
 include/gufo/ext/embeddings.hpp
 include/gufo/ext/experimental/admission_query.hpp
+include/gufo/ext/experimental/device_lora.hpp
 include/gufo/ext/experimental/dispatch_telemetry.hpp
 include/gufo/ext/experimental/expert_stream.hpp
 include/gufo/ext/experimental/gemv_dispatcher.hpp
@@ -29,6 +30,7 @@ include/gufo/ext/experimental/npu.hpp
 include/gufo/ext/experimental/rocblas_gemm.hpp
 include/gufo/ext/experimental/snapshot_transfer.hpp
 include/gufo/ext/experimental/state_memory.hpp
+include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/weight_upload.hpp
 include/gufo/ext/families/qwen/control_tokens/control_tokens.hpp
 include/gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp
@@ -133,6 +135,11 @@ src/core/json_constraint.hpp
 src/core/json_schema_lexeme.hpp
 src/core/logging/logging.hpp
 src/core/lora/adapter.hpp
+src/core/lora/device_lora.hpp
+src/core/lora/lora_leases.hpp
+src/core/lora/low_rank.hpp
+src/core/lora/steering_kernels.hpp
+src/core/lora/text_adapter.hpp
 src/core/mapped_prefetch.hpp
 src/core/model_config.hpp
 src/core/npu/bfp_gemm.hpp

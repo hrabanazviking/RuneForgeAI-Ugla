@@ -100,12 +100,25 @@ struct QwenToolCallScan {
 
 enum class QwenReasoningEffort : std::uint8_t {
   kLow,
-  kMedium,
+  kMedium,  ///< Qwen3.8 only.
+  kHigh,    ///< Qwen4 only.
   kXHigh,
+};
+
+/// The chat protocol a Qwen model was trained on.
+enum class QwenChatDialect : std::uint8_t {
+  /// Qwen3.8 (27B, Flash-Next): one leading system turn, tool results as
+  /// `<tool_response>` blocks in a user turn, `<think>\n...\n</think>\n\n`.
+  kQwen38,
+  /// Qwen4 (`encoding_qwen4.py`): a reasoning-effort system turn, system and
+  /// tool turns in place, tight `<think>...</think>` blocks, and each data
+  /// segment tokenized on its own.
+  kQwen4,
 };
 
 /// Formatting options for rendering a conversation into a text prompt.
 struct ChatTemplateOptions {
+  QwenChatDialect dialect{QwenChatDialect::kQwen38};
   bool add_generation_prompt{true};
   bool enable_thinking{true};
   QwenReasoningEffort reasoning_effort{QwenReasoningEffort::kXHigh};
@@ -145,6 +158,7 @@ public:
   enum class Profile : std::uint8_t {
     kLegacyChatMl,
     kQwen38Reasoning,
+    kQwen4Encoding,
   };
 
   ~QwenChatTemplate() = default;
@@ -177,6 +191,10 @@ public:
     return template_sha256_;
   }
   [[nodiscard]] Profile GetProfile() const noexcept { return profile_; }
+  [[nodiscard]] QwenChatDialect GetDialect() const noexcept {
+    return profile_ == Profile::kQwen4Encoding ? QwenChatDialect::kQwen4
+                                               : QwenChatDialect::kQwen38;
+  }
   [[nodiscard]] std::string_view GetTemplateId() const noexcept;
 
   [[nodiscard]] static constexpr std::string_view
@@ -187,6 +205,24 @@ public:
   [[nodiscard]] static constexpr std::string_view
   UnslothArtifactTemplateSha256() noexcept {
     return "12827f24b742ea4e80cdc12dbcf9622227056b9f797252a3149263d4f9aaadce";
+  }
+
+  /// `Qwen/Qwen4-35B-A3B` `tokenizer-compat/chat_template.jinja`.
+  [[nodiscard]] static constexpr std::string_view
+  OfficialQwen4TemplateSha256() noexcept {
+    return "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0";
+  }
+
+  /// `unsloth/Qwen4-35B-A3B-GGUF` tokenizer.chat_template.
+  [[nodiscard]] static constexpr std::string_view
+  UnslothQwen4TemplateSha256() noexcept {
+    return "50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78";
+  }
+
+  /// `ggml-org/Qwen4-35B-A3B-GGUF` tokenizer.chat_template.
+  [[nodiscard]] static constexpr std::string_view
+  GgmlOrgQwen4TemplateSha256() noexcept {
+    return "fa5c7fb06ab489f810663114f507c0473460162d89721c3b6b85081a1b65da4f";
   }
 
   /// Formats a list of messages into a deterministic UTF-8 prompt string.

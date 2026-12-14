@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "qwen4_35b_a3b",
+  "target": "gufo_qwen4_35b_a3b",
+  "kind": "static",
+  "purpose": "Qwen4-35B-A3B's binding of the shared qwen4exp family model layer (src/families/qwen/qwen4exp_model): its probe and ModelTraits. The shared engine binding and operator table land with the engine/kernel slices (Q4-012+).",
+  "consumers": []
+}

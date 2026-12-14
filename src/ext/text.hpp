@@ -493,6 +493,94 @@ struct ChatTool {
   std::string definition_json;
 };
 
+// Q4-012 compile-demanded delta-port (Q4-011 §1D1 named deferral):
+// the ext LoRA type surface the vendored src/core/lora headers
+// require, verbatim from upstream @ 3a21d3c3. The scattered
+// TextLora()/lora{} members land with the engine LoRA slice.
+struct TextLoraScale {
+  bool operator==(const TextLoraScale&) const = default;
+  std::size_t id;
+  float scale;
+};
+
+/// What a registered request adapter does. Steering vectors are llama.cpp
+/// control-vector GGUFs applied to the selected layers' residual writes:
+/// ablation removes the component along each layer's unit direction,
+/// w <- w - s*(w.v)*v, and addition adds the scaled vector to the layer's
+/// output write, w <- w + s*v.
+enum class TextAdapterKind : std::uint8_t {
+  kLora,
+  kSteeringAblation,
+  kSteeringAddition,
+};
+
+struct TextLoraFile {
+  std::string path;
+  float scale{1};
+  TextAdapterKind kind{TextAdapterKind::kLora};
+};
+
+struct TextLoraOptions {
+  std::vector<TextLoraFile> files;
+  bool init_without_apply{false};
+  /// Adapters to register. The flag alone registers none, as in llama-server.
+  bool Requested() const { return !files.empty(); }
+};
+
+/// Provider-owned allocations. Destruction releases an unsuccessful
+/// registration too.
+struct TextLoraHandle {
+  virtual ~TextLoraHandle() = default;
+};
+
+struct TextLoraRegistration {
+  std::shared_ptr<const TextLoraHandle> handle;
+  /// Lowercase GgufIdentityHex of the mapped file, stable across path changes.
+  std::string fingerprint, task_name, prompt_prefix;
+  float alpha{};
+  /// LoRA ranks in pair order; empty for a steering vector.
+  std::vector<std::uint32_t> ranks;
+  TextAdapterKind kind{TextAdapterKind::kLora};
+  /// Nonfatal registration findings for the host log, such as a steering
+  /// vector's mismatched model hint.
+  std::vector<std::string> warnings;
+};
+
+struct TextLoraTerm {
+  std::shared_ptr<const TextLoraHandle> handle;
+  /// A steering vector's coefficient s.
+  float scale;
+  // In the registration's pair order; empty for a steering vector.
+  std::vector<float> multipliers;
+};
+using TextLoraSelection = std::vector<TextLoraTerm>;
+
+class TextLoraCapability {
+public:
+  virtual ~TextLoraCapability() = default;
+  /// Validate, allocate and account for the factors before fitting sessions.
+  virtual TextLoraRegistration Register(const std::string& path) = 0;
+  /// Validate and upload a steering vector of a kind other than kLora. Its
+  /// terms join the same selections, install and cache identity as LoRA
+  /// terms. The default rejects steering.
+  virtual TextLoraRegistration RegisterSteering(const std::string& path,
+                                                TextAdapterKind) {
+    throw std::invalid_argument(path +
+                                ": runner does not support steering vectors");
+  }
+  /// Null selects stock. Keep the selection alive through executor completion.
+  /// A changed selection invalidates a populated continuation. Replay its
+  /// prompt before selecting or appending a token. Equivalent ordered factors
+  /// and coefficients preserve the frontier, including a restored frontier.
+  /// Fail the execution if applying an update produces nonfinite logits, so
+  /// the host invalidates the affected state before its next acquisition.
+  virtual void Install(TextRunnerState&,
+                       std::shared_ptr<const TextLoraSelection>) const = 0;
+  /// Fit session resources after all registrations and defaults validate,
+  /// before the pool reads the claim or allocates any slots.
+  virtual void FinalizeRegistration(std::size_t /*sessions*/) {}
+};
+
 struct ChatRequest {
   enum class ToolChoice : std::uint8_t {
     kAuto,

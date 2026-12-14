@@ -190,7 +190,8 @@ std::optional<Config> Config::FromGguf(const core::GgufReader& gguf,
   {
     const auto layers = r.U64Array(key("ple.layers"), false);
     if (layers.size() > 1) {
-      r.Fail("only one PLE layer is supported");
+      r.Fail("ple.layers: only one PLE layer is supported (got " +
+             std::to_string(layers.size()) + " entries)");
     } else if (layers.size() == 1) {
       if (layers[0] >= c.num_layers) {
         r.Fail("PLE layer lies outside the trunk");
@@ -308,9 +309,103 @@ std::optional<Config> Config::Validated(Config c, bool require_trunk,
        (c.ple_ngram_size == 3 && c.ple_heads_per_ngram == 8 &&
         c.ple_conv_kernel == 4));
   // A model accepts only its own Geometry (ModelTraits::geometry()); this
-  // check admits every geometry the family kernels implement.
-  if (!shared_geometry || !c.MatchGeometry().has_value()) {
-    r.Fail("unsupported qwen4exp kernel geometry");
+  // check admits every geometry the family kernels implement. Q4-013
+  // (Q4-003 section 4, gate A4): a rejection names the field, expected vs
+  // actual, in the F16-017 shape -- the acceptance set is unchanged.
+  if (!shared_geometry) {
+    auto mismatch = [&c](std::string_view field, std::uint64_t expected,
+                         std::uint64_t actual) {
+      return "qwen4exp shared geometry mismatch: " + std::string(field) +
+             " expected " + std::to_string(expected) + ", got " +
+             std::to_string(actual);
+    };
+    if (c.nextn_layers > 1)
+      r.Fail(mismatch("nextn_layers (at most 1)", 1, c.nextn_layers));
+    else if (c.hc_count != 4)
+      r.Fail(mismatch("hc_count", 4, c.hc_count));
+    else if (c.full_attention_interval != 4)
+      r.Fail(mismatch("full_attention_interval", 4, c.full_attention_interval));
+    else if (c.num_kv_heads != 2)
+      r.Fail(mismatch("num_kv_heads", 2, c.num_kv_heads));
+    else if (c.head_dim != 256)
+      r.Fail(mismatch("head_dim", 256, c.head_dim));
+    else if (c.rotary_dim != 64)
+      r.Fail(mismatch("rotary_dim", 64, c.rotary_dim));
+    else if (c.rope_sections != std::array<std::uint32_t, 4>{11, 11, 10, 0})
+      r.Fail("qwen4exp shared geometry mismatch: rope_sections expected "
+             "{11, 11, 10, 0}, got {" +
+             std::to_string(c.rope_sections[0]) + ", " +
+             std::to_string(c.rope_sections[1]) + ", " +
+             std::to_string(c.rope_sections[2]) + ", " +
+             std::to_string(c.rope_sections[3]) + "}");
+    else if (c.indexer_heads != 4)
+      r.Fail(mismatch("indexer_heads", 4, c.indexer_heads));
+    else if (c.indexer_head_dim != 128)
+      r.Fail(mismatch("indexer_head_dim", 128, c.indexer_head_dim));
+    else if (c.indexer_top_k != 2048)
+      r.Fail(mismatch("indexer_top_k", 2048, c.indexer_top_k));
+    else if (c.compress_ratio != 4)
+      r.Fail(mismatch("compress_ratio", 4, c.compress_ratio));
+    else if (c.ssm_conv_kernel != 4)
+      r.Fail(mismatch("ssm_conv_kernel", 4, c.ssm_conv_kernel));
+    else if (c.ssm_head_dim != 128)
+      r.Fail(mismatch("ssm_head_dim", 128, c.ssm_head_dim));
+    else if (c.ssm_num_k_heads != 16)
+      r.Fail(mismatch("ssm_num_k_heads", 16, c.ssm_num_k_heads));
+    else if (c.ple_layer >= 0 && c.ple_ngram_size != 3)
+      r.Fail(mismatch("ple_ngram_size", 3, c.ple_ngram_size));
+    else if (c.ple_layer >= 0 && c.ple_heads_per_ngram != 8)
+      r.Fail(mismatch("ple_heads_per_ngram", 8, c.ple_heads_per_ngram));
+    else if (c.ple_layer >= 0 && c.ple_conv_kernel != 4)
+      r.Fail(mismatch("ple_conv_kernel", 4, c.ple_conv_kernel));
+    else
+      r.Fail("unsupported qwen4exp kernel geometry");
+    return std::nullopt;
+  }
+  if (!c.MatchGeometry().has_value()) {
+    // Name the first field that differs from the closest known geometry.
+    const Geometry* closest = nullptr;
+    std::size_t fewest = SIZE_MAX;
+    for (const Geometry& g : kKnownGeometries) {
+      const std::size_t misses =
+          (c.num_layers != g.layers) + (c.hidden_size != g.hidden) +
+          (c.hc_low_rank != g.hc_rank) + (c.num_heads != g.heads) +
+          (c.ssm_num_v_heads != g.ssm_v_heads) +
+          (c.num_experts != g.experts) +
+          (c.num_experts_used != g.experts_used) +
+          (c.expert_ff != g.expert_ff) +
+          (c.shared_expert_ff != g.expert_ff) +
+          (c.ple_layer >= 0 && c.ple_head_dim != g.ple_head_dim);
+      if (misses < fewest) { fewest = misses; closest = &g; }
+    }
+    const Geometry& g = *closest;
+    auto mismatch = [&g](std::string_view field, std::uint64_t expected,
+                         std::uint64_t actual) {
+      return "qwen4exp geometry mismatch: " + std::string(field) +
+             " expected " + std::to_string(expected) + " (geometry " +
+             std::to_string(g.layers) + "x" + std::to_string(g.hidden) +
+             "), got " + std::to_string(actual);
+    };
+    if (c.num_layers != g.layers)
+      r.Fail(mismatch("num_layers", g.layers, c.num_layers));
+    else if (c.hidden_size != g.hidden)
+      r.Fail(mismatch("hidden_size (embedding_length)", g.hidden, c.hidden_size));
+    else if (c.hc_low_rank != g.hc_rank)
+      r.Fail(mismatch("hc_low_rank", g.hc_rank, c.hc_low_rank));
+    else if (c.num_heads != g.heads)
+      r.Fail(mismatch("num_heads", g.heads, c.num_heads));
+    else if (c.ssm_num_v_heads != g.ssm_v_heads)
+      r.Fail(mismatch("ssm_num_v_heads", g.ssm_v_heads, c.ssm_num_v_heads));
+    else if (c.num_experts != g.experts)
+      r.Fail(mismatch("num_experts (expert_count)", g.experts, c.num_experts));
+    else if (c.num_experts_used != g.experts_used)
+      r.Fail(mismatch("num_experts_used", g.experts_used, c.num_experts_used));
+    else if (c.expert_ff != g.expert_ff)
+      r.Fail(mismatch("expert_ff", g.expert_ff, c.expert_ff));
+    else if (c.shared_expert_ff != g.expert_ff)
+      r.Fail(mismatch("shared_expert_ff", g.expert_ff, c.shared_expert_ff));
+    else
+      r.Fail(mismatch("ple_head_dim", g.ple_head_dim, c.ple_head_dim));
     return std::nullopt;
   }
   if (require_trunk) {
@@ -320,7 +415,10 @@ std::optional<Config> Config::Validated(Config c, bool require_trunk,
     }
     if (c.ple_layer >= 0 &&
         !c.IsLinearLayer(static_cast<std::uint32_t>(c.ple_layer))) {
-      r.Fail("PLE layer must be a linear attention layer");
+      r.Fail("ple_layer=" + std::to_string(c.ple_layer) +
+             ": PLE layer must be a linear attention layer "
+             "(full_attention_interval=" +
+             std::to_string(c.full_attention_interval) + ")");
       return std::nullopt;
     }
   }

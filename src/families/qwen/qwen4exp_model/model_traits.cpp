@@ -2,6 +2,8 @@
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 
+#include <string_view>
+
 namespace gufo::models::qwen4exp {
 
 bool ModelTraits::AcceptsConfig(const Config& config,
@@ -10,7 +12,43 @@ bool ModelTraits::AcceptsConfig(const Config& config,
     return true;
   }
   if (error != nullptr) {
-    *error = "unsupported " + std::string(display_name()) + " kernel geometry";
+    // Q4-013 (Q4-003 section 4, gate A4): name the first field that
+    // differs from this model's geometry, expected vs actual.
+    const Geometry& g = geometry();
+    auto mismatch = [&g, this](std::string_view field,
+                               std::uint64_t expected, std::uint64_t actual) {
+      return "unsupported " + std::string(display_name()) +
+             " kernel geometry: " + std::string(field) + " expected " +
+             std::to_string(expected) + ", got " + std::to_string(actual);
+    };
+    if (config.num_layers != g.layers)
+      *error = mismatch("num_layers", g.layers, config.num_layers);
+    else if (config.hidden_size != g.hidden)
+      *error = mismatch("hidden_size (embedding_length)", g.hidden,
+                        config.hidden_size);
+    else if (config.hc_low_rank != g.hc_rank)
+      *error = mismatch("hc_low_rank", g.hc_rank, config.hc_low_rank);
+    else if (config.num_heads != g.heads)
+      *error = mismatch("num_heads", g.heads, config.num_heads);
+    else if (config.ssm_num_v_heads != g.ssm_v_heads)
+      *error = mismatch("ssm_num_v_heads", g.ssm_v_heads,
+                        config.ssm_num_v_heads);
+    else if (config.num_experts != g.experts)
+      *error = mismatch("num_experts (expert_count)", g.experts,
+                        config.num_experts);
+    else if (config.num_experts_used != g.experts_used)
+      *error = mismatch("num_experts_used", g.experts_used,
+                        config.num_experts_used);
+    else if (config.expert_ff != g.expert_ff)
+      *error = mismatch("expert_ff", g.expert_ff, config.expert_ff);
+    else if (config.shared_expert_ff != g.expert_ff)
+      *error = mismatch("shared_expert_ff", g.expert_ff,
+                        config.shared_expert_ff);
+    else if (config.ple_layer >= 0 && config.ple_head_dim != g.ple_head_dim)
+      *error = mismatch("ple_head_dim", g.ple_head_dim, config.ple_head_dim);
+    else
+      *error = "unsupported " + std::string(display_name()) +
+               " kernel geometry";
   }
   return false;
 }

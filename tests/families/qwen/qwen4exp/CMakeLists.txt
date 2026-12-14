@@ -49,3 +49,14 @@ target_link_libraries(qwen4exp_mmq_q8_gemm_ops_test PRIVATE
 add_test(NAME qwen4exp.mmq_q8_gemm_ops COMMAND qwen4exp_mmq_q8_gemm_ops_test)
 set_tests_properties(qwen4exp.mmq_q8_gemm_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# Q4-019 oracle: Q8_0 routed-expert GEMM/GEMV of the ported qwen4exp_mmq
+# library (moe_raw + moe_vec + build_ids_maps) vs FP64 references and
+# the upstream ids-map contract (fork-authored; see the test header).
+add_executable(qwen4exp_mmq_q8_expert_ops_test mmq_q8_expert_ops_test.cpp)
+target_include_directories(qwen4exp_mmq_q8_expert_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_mmq_q8_expert_ops_test PRIVATE
+  gufo_qwen_qwen4exp_mmq hip::host)
+add_test(NAME qwen4exp.mmq_q8_expert_ops COMMAND qwen4exp_mmq_q8_expert_ops_test)
+set_tests_properties(qwen4exp.mmq_q8_expert_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

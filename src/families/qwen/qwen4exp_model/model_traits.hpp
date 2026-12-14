@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_model/config.hpp"
+#include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 
 namespace gufo::tokenization {
@@ -27,13 +28,11 @@ class QwenTokenizer;
 
 namespace gufo::models::qwen4exp {
 
-// Q4-010 fork adaptations (recorded in Q4-010_RECORD.md):
-//  * weights.hpp lands with Q4-014; AcceptsWeights below needs only the
-//    names, forward-declared here instead of the include.
-//  * QwenChatDialect is upstream's chat_template.hpp type; Q4-011's B2
-//    delta-port moved it there and this header includes that header.
-struct ModelWeights;
-struct MtpWeights;
+// Q4-010 fork adaptation (recorded in Q4-010_RECORD.md): QwenChatDialect
+// is upstream's chat_template.hpp type; Q4-011's B2 delta-port moved it
+// there and this header includes that header. (The weights.hpp forward
+// declarations that stood here until Q4-013 were replaced by the real
+// include in Q4-014, when weights.hpp landed.)
 
 /// Groups of tokens above the draft prefix that a request's MTP draft table
 /// takes on demand, each in whole (draft_vocab.hpp, DraftVocab::CatchUp with

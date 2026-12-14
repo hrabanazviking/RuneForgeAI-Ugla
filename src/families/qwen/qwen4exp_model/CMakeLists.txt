@@ -4,7 +4,8 @@
 # from upstream gufo @ 3a21d3c3 (Q4-009: config + rope_scaling; Q4-010:
 # model_traits + script_extension); the remaining upstream sources land
 # with their own slices (weights Q4-014, ngram Q4-033, reference + cpu_ops
-# Q4-029).
+# Q4-029). Q4-011 vendored hadamard_metadata.hpp here (header only; its
+# includers weights.cpp/engine_lora.cpp land with their own slices).
 add_library(gufo_qwen_qwen4exp_model STATIC
   config.cpp
   model_traits.cpp

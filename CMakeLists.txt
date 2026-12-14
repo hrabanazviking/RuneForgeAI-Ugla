@@ -414,6 +414,8 @@ add_library(gufo_core STATIC
   src/core/json_schema_lexeme.cpp
   src/core/json_schema_regex.cpp
   src/core/lora/adapter.cpp
+  src/core/lora/steering.cpp
+  src/core/lora/text_adapter.cpp
   src/core/sampling.cpp
   src/core/sampling_logit_row.cpp
   src/core/hip/hipblaslt_plan_database.cpp
@@ -449,6 +451,9 @@ endif()
 
 if (ENGINE_ENABLE_HIP)
   target_sources(gufo_core PRIVATE
+    src/core/lora/device_lora.cpp
+    src/core/lora/low_rank.hip
+    src/core/lora/steering.hip
     src/core/hip/weight_upload.cpp
     src/core/speculative/speculative_verifier.cpp
   )

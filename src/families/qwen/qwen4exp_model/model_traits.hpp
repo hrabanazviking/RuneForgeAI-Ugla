@@ -18,34 +18,20 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_model/config.hpp"
+#include "src/families/qwen/text/chat_template.hpp"
 
 namespace gufo::tokenization {
 class QwenTokenizer;
 }
 
-namespace gufo::tokenization {
-/// The chat protocol a Qwen model was trained on. (Q4-010 pull-forward of
-/// the Q4-011 B2 delta; see the note in namespace gufo::models::qwen4exp.)
-enum class QwenChatDialect : std::uint8_t {
-  /// Qwen3.8 (27B, Flash-Next): one leading system turn, tool results as
-  /// `<tool_response>` blocks in a user turn, `<think>\n...\n</think>\n\n`.
-  kQwen38,
-  /// Qwen4 (`encoding_qwen4.py`): a reasoning-effort system turn, system and
-  /// tool turns in place, tight `<think>...</think>` blocks, and each data
-  /// segment tokenized on its own.
-  kQwen4,
-};
-}  // namespace gufo::tokenization
 
 namespace gufo::models::qwen4exp {
 
 // Q4-010 fork adaptations (recorded in Q4-010_RECORD.md):
 //  * weights.hpp lands with Q4-014; AcceptsWeights below needs only the
 //    names, forward-declared here instead of the include.
-//  * QwenChatDialect is upstream's chat_template.hpp type (the Q4-011 B2
-//    delta). The fork's chat_template.hpp does not carry it yet, so the
-//    enum is defined here with upstream's values; Q4-011's delta-port
-//    moves it into chat_template.hpp and this block comes out.
+//  * QwenChatDialect is upstream's chat_template.hpp type; Q4-011's B2
+//    delta-port moved it there and this header includes that header.
 struct ModelWeights;
 struct MtpWeights;
 

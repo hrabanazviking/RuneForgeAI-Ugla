@@ -15,6 +15,7 @@
 #   config           CPU-only GGUF configuration extraction
 #   qwen4exp_model   CPU-only qwen4exp Config/Geometry + YaRN + ModelTraits (Q4-009/Q4-010)
 #   qwen4exp_kernels header-only qwen4exp HIP kernels + launch table (Q4-012, HIP only)
+#   qwen4exp_mmq     vendored llama.cpp quantized GEMM/GEMV tier (Q4-017, HIP only)
 #   text             tokenizer + chat template
 #   kernels          shared HIP operators (ENGINE_ENABLE_HIP only)
 #   vision           vision encoder, image prompt, image cache
@@ -28,6 +29,7 @@ add_subdirectory(config)
 add_subdirectory(qwen4exp_model)
 if (ENGINE_ENABLE_HIP)
   add_subdirectory(qwen4exp_kernels)
+  add_subdirectory(qwen4exp_mmq)
 endif()
 add_subdirectory(text)
 if (ENGINE_ENABLE_HIP)

@@ -59,6 +59,25 @@ inline constexpr std::size_t kDraftVocabWindow = 32;
 /// vocabulary (code and comments in the user's language) gets the small
 /// head. Everything is a function of the request's own token history, so
 /// batched, isolated and restored sessions draft the same way.
+///
+/// A model may also give the table on-demand extensions: up to
+/// kDraftExtensionGroups disjoint token groups, each of which the table takes
+/// in whole once the request commits one of that group's trigger tokens.
+/// `Extension::Group(id)` is the bit of the group holding `id` (0 for none);
+/// `Extension::Widens(id)` is the bits of the groups `id` triggers. From its
+/// trigger on a group counts as common and its bit is set in extended();
+/// requests that never commit a trigger keep the table they had without it.
+inline constexpr std::uint32_t kDraftExtensionGroups = 16;
+
+struct NoDraftExtension {
+  [[nodiscard]] constexpr std::uint32_t Group(std::int32_t) const noexcept {
+    return 0;
+  }
+  [[nodiscard]] constexpr std::uint32_t Widens(std::int32_t) const noexcept {
+    return 0;
+  }
+};
+
 class DraftVocab {
 public:
   /// `rare_rows`: table rows left after the special tokens.

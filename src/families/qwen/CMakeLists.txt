@@ -13,7 +13,7 @@
 #   hip_common       header-only execution/attention policy, RoPE layout,
 #                    recurrent state, GEMM routing, quant helpers, hooks
 #   config           CPU-only GGUF configuration extraction
-#   qwen4exp_model   CPU-only qwen4exp Config/Geometry + YaRN (Q4-009)
+#   qwen4exp_model   CPU-only qwen4exp Config/Geometry + YaRN + ModelTraits (Q4-009/Q4-010)
 #   text             tokenizer + chat template
 #   kernels          shared HIP operators (ENGINE_ENABLE_HIP only)
 #   vision           vision encoder, image prompt, image cache

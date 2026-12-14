@@ -28,7 +28,21 @@ add_test(NAME qwen4exp_admission_test COMMAND qwen4exp_admission_test)
 set_tests_properties(qwen4exp_admission_test PROPERTIES
   LABELS "cpu;families;qwen;qwen4exp;admission;correctness")
 
+add_executable(qwen4exp_bind_test qwen4exp_bind_test.cpp)
+target_include_directories(qwen4exp_bind_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_bind_test PRIVATE gufo_qwen_qwen4exp_model)
+add_test(NAME qwen4exp_bind_test COMMAND qwen4exp_bind_test)
+set_tests_properties(qwen4exp_bind_test PROPERTIES
+  LABELS "cpu;families;qwen;qwen4exp;weights;correctness")
+
 # The qwen4exp family test estate (HIP ops tests; Q4-012 first slice).
 if (ENGINE_ENABLE_HIP)
   add_subdirectory(qwen4exp)
 endif()
+
+add_executable(qwen4exp_load_test qwen4exp_load_test.cpp)
+target_include_directories(qwen4exp_load_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_load_test PRIVATE gufo_qwen_qwen4exp_model gufo_qwen4_35b_a3b)
+add_test(NAME qwen4exp_load_test COMMAND qwen4exp_load_test)
+set_tests_properties(qwen4exp_load_test PROPERTIES
+  LABELS "cpu;families;qwen;qwen4exp;load;correctness")

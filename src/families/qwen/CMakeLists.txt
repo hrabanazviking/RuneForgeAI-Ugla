@@ -14,6 +14,7 @@
 #                    recurrent state, GEMM routing, quant helpers, hooks
 #   config           CPU-only GGUF configuration extraction
 #   qwen4exp_model   CPU-only qwen4exp Config/Geometry + YaRN + ModelTraits (Q4-009/Q4-010)
+#   qwen4exp_kernels header-only qwen4exp HIP kernels + launch table (Q4-012, HIP only)
 #   text             tokenizer + chat template
 #   kernels          shared HIP operators (ENGINE_ENABLE_HIP only)
 #   vision           vision encoder, image prompt, image cache
@@ -25,6 +26,9 @@ add_subdirectory(draft_vocab)
 add_subdirectory(hip_common)
 add_subdirectory(config)
 add_subdirectory(qwen4exp_model)
+if (ENGINE_ENABLE_HIP)
+  add_subdirectory(qwen4exp_kernels)
+endif()
 add_subdirectory(text)
 if (ENGINE_ENABLE_HIP)
   add_subdirectory(kernels)

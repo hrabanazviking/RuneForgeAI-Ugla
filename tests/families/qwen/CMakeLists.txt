@@ -20,3 +20,8 @@ target_link_libraries(qwen4exp_geometry_test PRIVATE gufo_qwen_qwen4exp_model)
 add_test(NAME qwen4exp_geometry_test COMMAND qwen4exp_geometry_test)
 set_tests_properties(qwen4exp_geometry_test PROPERTIES
   LABELS "cpu;families;qwen;qwen4exp;geometry;correctness")
+
+# The qwen4exp family test estate (HIP ops tests; Q4-012 first slice).
+if (ENGINE_ENABLE_HIP)
+  add_subdirectory(qwen4exp)
+endif()

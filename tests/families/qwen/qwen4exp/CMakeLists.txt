@@ -94,3 +94,16 @@ target_link_libraries(qwen4exp_gdn_ops_test PRIVATE
 add_test(NAME qwen4exp.gdn_ops COMMAND qwen4exp_gdn_ops_test)
 set_tests_properties(qwen4exp.gdn_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# Q4-025 gate: hyper-connection routing of the ported qwen4exp_engine,
+# exercised through the engine's own device_model path (in-engine, not
+# the standalone kernels library) vs the test's in-test oracles
+# (upstream hc_route_ops_test.cpp @ 3a21d3c3, verbatim; see the
+# record). Link set follows the Q4-024 registration.
+add_executable(qwen4exp_hc_route_ops_test hc_route_ops_test.cpp)
+target_include_directories(qwen4exp_hc_route_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_hc_route_ops_test PRIVATE
+  gufo_qwen_qwen4exp_engine qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.hc_route_ops COMMAND qwen4exp_hc_route_ops_test)
+set_tests_properties(qwen4exp.hc_route_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

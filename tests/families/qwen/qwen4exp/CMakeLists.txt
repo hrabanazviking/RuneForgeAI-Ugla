@@ -18,6 +18,16 @@ if (TARGET gufo_qwen4_35b_a3b)
     gufo_qwen_qwen4exp_reference gufo::qwen_family)
 endif()
 
+# Q4-033: keep the upstream reader test verbatim across the platform move.
+configure_file(${PROJECT_SOURCE_DIR}/src/core/platform/fs.hpp
+  ${CMAKE_CURRENT_BINARY_DIR}/src/platform/os/fs.hpp COPYONLY)
+add_executable(qwen4exp_ngram_test ngram_test.cpp)
+target_include_directories(qwen4exp_ngram_test PRIVATE
+  ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(qwen4exp_ngram_test PRIVATE gufo_qwen_qwen4exp_model)
+add_test(NAME qwen4exp.ngram COMMAND qwen4exp_ngram_test)
+set_tests_properties(qwen4exp.ngram PROPERTIES LABELS "qwen4exp;families;qwen;cpu")
+
 if (NOT ENGINE_ENABLE_HIP)
   return()
 endif()

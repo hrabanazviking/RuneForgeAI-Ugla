@@ -137,3 +137,20 @@ target_include_directories(qwen4exp_rope_scaling_oracle_test PRIVATE ${PROJECT_S
 target_link_libraries(qwen4exp_rope_scaling_oracle_test PRIVATE gufo_qwen_qwen4exp_reference)
 add_test(NAME qwen4exp.rope_scaling_oracle COMMAND qwen4exp_rope_scaling_oracle_test)
 set_tests_properties(qwen4exp.rope_scaling_oracle PROPERTIES LABELS "qwen4exp;families;qwen;cpu")
+
+# Q4-028: MoE epilogue and routed expert IDs, upstream tests at 3a21d3c3.
+add_executable(qwen4exp_moe_epilogue_ops_test moe_epilogue_ops_test.cpp)
+target_include_directories(qwen4exp_moe_epilogue_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_moe_epilogue_ops_test PRIVATE
+  gufo_qwen_qwen4exp_engine qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.moe_epilogue_ops COMMAND qwen4exp_moe_epilogue_ops_test)
+set_tests_properties(qwen4exp.moe_epilogue_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+add_executable(qwen4exp_moe_ids_ops_test moe_ids_ops_test.cpp)
+target_include_directories(qwen4exp_moe_ids_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_moe_ids_ops_test PRIVATE
+  gufo_qwen_qwen4exp_engine qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.moe_ids_ops COMMAND qwen4exp_moe_ids_ops_test)
+set_tests_properties(qwen4exp.moe_ids_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

@@ -107,3 +107,12 @@ target_link_libraries(qwen4exp_hc_route_ops_test PRIVATE
 add_test(NAME qwen4exp.hc_route_ops COMMAND qwen4exp_hc_route_ops_test)
 set_tests_properties(qwen4exp.hc_route_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# Q4-026 gate: sparse-attention indexer, upstream test at 3a21d3c3.
+add_executable(qwen4exp_select_ops_test select_ops_test.cpp)
+target_include_directories(qwen4exp_select_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_select_ops_test PRIVATE
+  gufo_qwen_qwen4exp_engine qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.select_ops COMMAND qwen4exp_select_ops_test)
+set_tests_properties(qwen4exp.select_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

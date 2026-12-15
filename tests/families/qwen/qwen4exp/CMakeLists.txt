@@ -81,3 +81,16 @@ target_link_libraries(qwen4exp_engine_session_test PRIVATE
 add_test(NAME qwen4exp.engine_session COMMAND qwen4exp_engine_session_test)
 set_tests_properties(qwen4exp.engine_session PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
+# (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
+# gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links
+# its qwen4exp_test_hip interface (engine + test_ops + logging); the fork
+# spells the same set out, following the engine_session registration.
+add_executable(qwen4exp_gdn_ops_test gdn_ops_test.cpp)
+target_include_directories(qwen4exp_gdn_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_gdn_ops_test PRIVATE
+  gufo_qwen_qwen4exp_engine qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.gdn_ops COMMAND qwen4exp_gdn_ops_test)
+set_tests_properties(qwen4exp.gdn_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

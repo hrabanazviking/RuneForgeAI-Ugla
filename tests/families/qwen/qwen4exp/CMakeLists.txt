@@ -3,6 +3,21 @@
 # CPU family tests live with their slices. Modelled on upstream's
 # tests/families/qwen/qwen4exp/CMakeLists.txt @ 3a21d3c3.
 
+# Q4-029: explicit FP32 oracle. f32_reference.py write consumes its --dump.
+set_source_files_properties(reference_probe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+
+if (TARGET gufo_qwen4_35b_a3b)
+  # Upstream moved the GGUF reader. Expose the fork's forwarding header
+  # at the pinned include path only for this probe.
+  configure_file(${PROJECT_SOURCE_DIR}/include/gufo/ext/gguf_reader.hpp
+    ${CMAKE_CURRENT_BINARY_DIR}/src/formats/gguf/cpp/gguf_reader.hpp COPYONLY)
+  add_executable(qwen4_35b_a3b_reference_probe EXCLUDE_FROM_ALL reference_probe.cpp)
+  target_include_directories(qwen4_35b_a3b_reference_probe PRIVATE
+    ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
+  target_link_libraries(qwen4_35b_a3b_reference_probe PRIVATE
+    gufo_qwen_qwen4exp_reference gufo::qwen_family)
+endif()
+
 if (NOT ENGINE_ENABLE_HIP)
   return()
 endif()

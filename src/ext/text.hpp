@@ -62,9 +62,26 @@ struct TextPromptContext {
   /// prompt text: no token positions, input rows or prepared handles. The
   /// host may then rewrite a replayed answer to the tokens a live frontier
   /// sampled for that text (#1154), as for a request without a context. A
-  /// context with cache inputs is never rewritten. The default keeps the
-  /// rendered tokens.
+  /// context with cache inputs is rewritten only through `Realigned`. The
+  /// default keeps the rendered tokens.
   [[nodiscard]] virtual bool TokenizationIndependent() const { return false; }
+
+  /// The context for `tokens`, another tokenization of this prompt's text that
+  /// keeps its first `common` tokens and continues with its tokens from `seam`
+  /// on at `aligned_seam` (#1539). Inputs before `common` stay, inputs at or
+  /// after `seam` move by `aligned_seam - seam`, and inputs inside
+  /// `[common, seam)` move, in order, to where `tokens` repeats their
+  /// placeholders before `aligned_seam`; their cache identities follow the
+  /// moved positions. The host keeps the rewrite only when the identity up to
+  /// the frontier's end is the frontier's own. Returns null when an input
+  /// straddles `common` or `seam`, when its placeholders are not found, or
+  /// when the context cannot move its inputs, as the default does: the host
+  /// then keeps the rendered tokens.
+  [[nodiscard]] virtual std::shared_ptr<const TextPromptContext> Realigned(
+      std::span<const TextRunnerToken> /*tokens*/, std::size_t /*common*/,
+      std::size_t /*seam*/, std::size_t /*aligned_seam*/) const {
+    return nullptr;
+  }
   /// Moves a candidate prefill stop, a token count, to a position where
   /// prefill may end: the nearest legal one at or before `position`, or at or
   /// after it when `up`. A model whose input rows must be evaluated in one
@@ -84,11 +101,33 @@ struct TextPromptContext {
   }
 };
 
+/// For `TextPromptContext::Realigned`: the first run of exactly `count`
+/// `placeholder` tokens in `tokens` at or after `from`.
+[[nodiscard]] inline std::optional<std::size_t> FindPlaceholderRun(
+    std::span<const TextRunnerToken> tokens, std::size_t from,
+    TextRunnerToken placeholder, std::size_t count) {
+  for (std::size_t i = from; i + count <= tokens.size(); ++i) {
+    if (tokens[i] != placeholder || (i != 0 && tokens[i - 1] == placeholder))
+      continue;
+    std::size_t end = i;
+    while (end < tokens.size() && tokens[end] == placeholder)
+      ++end;
+    if (end - i == count)
+      return i;
+    i = end;
+  }
+  return std::nullopt;
+}
+
 struct TextPreparedPrompt {
   std::vector<TextRunnerToken> tokens;
   std::shared_ptr<const TextPromptContext> context;
   /// Snapshot before mutable assistant framing. Zero uses the complete prompt.
   std::size_t cache_prefix_tokens{0};
+  /// End of the prefix new conversations are expected to repeat verbatim,
+  /// such as leading system turns, or zero for none. The prompt cache may
+  /// keep a checkpoint there for them.
+  std::size_t shared_prefix_tokens{0};
 };
 
 /// Optional hidden-state encoding, which lets another model use a text
@@ -188,6 +227,12 @@ struct TextRunnerCapabilities {
   std::size_t prefill_alignment{1};
   /// Boundaries one PrefillThrough call may capture in place.
   std::size_t max_in_pass_checkpoints{1};
+  /// Without multi_token_decode, the host still decodes a request through
+  /// DecodeStep when its sampler has a constraint and draws no random
+  /// numbers (greedy), unless other requests decode beside it: the runner
+  /// may then return several tokens per step, for example grammar-forced
+  /// tokens verified in one pass. Its other requests keep one-token steps.
+  bool constrained_multi_token_decode{false};
 };
 
 struct TextRunnerDescriptor {
@@ -496,7 +541,7 @@ struct ChatTool {
 // Q4-012 compile-demanded delta-port (Q4-011 §1D1 named deferral):
 // the ext LoRA type surface the vendored src/core/lora headers
 // require, verbatim from upstream @ 3a21d3c3. The scattered
-// TextLora()/lora{} members land with the engine LoRA slice.
+// TextLora()/lora{} members landed with Q4-023 (the engine slice).
 struct TextLoraScale {
   bool operator==(const TextLoraScale&) const = default;
   std::size_t id;
@@ -604,10 +649,12 @@ struct ChatRequest {
   bool add_vision_id{false};
   bool cache_prompt{true};
   bool cache_persist{true};
+  bool cache_capture{true};
   bool return_progress{false};
   std::vector<std::string> stop_sequences;
   std::shared_ptr<const sampling::JsonConstraint> response_format;
   std::string response_format_description;
+  std::vector<TextLoraScale> lora{};
 };
 
 class TextModelRunner {
@@ -850,6 +897,8 @@ public:
   }
   [[nodiscard]] virtual bool DeviceUsable() const { return true; }
 
+  virtual TextLoraCapability* TextLora() { return nullptr; }
+
 private:
   mutable std::mutex constraint_mutex_;
   mutable std::shared_ptr<const sampling::ConstraintVocabulary>
@@ -927,6 +976,11 @@ struct TextSpeculativeConfig {
   /// The provider's draft policy (see `TextSpeculativeDefaults`); empty when
   /// the backend has no policy.
   std::string draft_policy{};
+  /// `--speculative off` was given (`backend` is then `kDisabled`). A model
+  /// that drafts without being asked, such as a Loom package with its own
+  /// drafter, decodes without drafting; without the option it keeps its
+  /// default.
+  bool off{false};
 };
 
 struct TextDiskCacheConfig {
@@ -954,6 +1008,7 @@ struct TextRunnerOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 };
 
 struct TextBenchOptions {
@@ -986,10 +1041,13 @@ struct TextBenchOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 };
 
 struct TextPromptOptions {
   std::string model_path;
+  /// Context tokens per session; 0 keeps the model's native context.
+  std::uint32_t max_context{0};
   std::string vision_model_path;
   std::vector<std::string> image_paths;
   bool add_vision_id{false};
@@ -1017,6 +1075,7 @@ struct TextPromptOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 
   /// Thinking mode these options select; a reasoning effort implies enabled.
   [[nodiscard]] std::optional<bool> thinking_mode() const {

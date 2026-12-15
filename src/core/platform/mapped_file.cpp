@@ -509,4 +509,22 @@ PlatformFile ReopenRandomReadFile(PlatformFile file, bool& direct) noexcept {
 #endif
 }
 
+PlatformFile ReopenCachedRandomReadFile(PlatformFile file) noexcept {
+  if (!FileValid(file))
+    return kInvalidFile;
+#if defined(_WIN32)
+  HANDLE reopened =
+      ReOpenFile(static_cast<HANDLE>(file), GENERIC_READ,
+                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                 FILE_FLAG_RANDOM_ACCESS | FILE_FLAG_OVERLAPPED);
+  return reopened == INVALID_HANDLE_VALUE ? kInvalidFile : reopened;
+#else
+  const auto path = "/proc/self/fd/" + std::to_string(file);
+  const int reopened = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (reopened >= 0)
+    (void)posix_fadvise(reopened, 0, 0, POSIX_FADV_RANDOM);
+  return reopened;
+#endif
+}
+
 }  // namespace gufo::platform

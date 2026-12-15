@@ -279,7 +279,7 @@ add_subdirectory(src/mem)
 if (ENGINE_ENABLE_HIP)
   add_library(gufo_mem_hip STATIC src/core/hip/state_page_pool.cpp
     src/core/hip/state_lendable_range.cpp src/core/hip/state_region.cpp
-    src/core/hip/state_shared_page.cpp src/core/hip/scratch_arena.cpp
+    src/core/hip/state_shared_page.cpp src/core/hip/address_space.cpp src/core/hip/scratch_arena.cpp
     src/core/hip/session_state.cpp src/core/hip/remap_barrier_device.cpp)
   target_link_libraries(gufo_mem_hip PUBLIC gufo_mem hip::host Threads::Threads)
   # SessionState places fixed buffers like other session state
@@ -411,6 +411,7 @@ add_library(gufo_core STATIC
   src/core/gguf_reader.cpp
   src/core/gguf_identity.cpp
   src/core/json_constraint.cpp
+  src/core/json_constraint_forced.cpp
   src/core/json_schema_lexeme.cpp
   src/core/json_schema_regex.cpp
   src/core/lora/adapter.cpp

@@ -147,10 +147,13 @@ inline constexpr std::size_t kMaxRenderedBytesPerToken = 128;
 /// Suffix opened for a new assistant turn, outside the stable conversation.
 [[nodiscard]] std::string_view GenerationPrompt(bool enable_thinking);
 
-/// Resolve CLI/API controls against the official Qwen3.8 template defaults.
-/// Provider-neutral minimal/high/max map to native low/xhigh/xhigh.
+/// Resolve CLI/API controls against the official template defaults.
+/// Qwen3.8: provider-neutral minimal/high/max map to native low/xhigh/xhigh.
+/// Qwen4: minimal/low map to low, medium/high to high (its default) and
+/// xhigh/max to xhigh; thinking off is effort `off`.
 [[nodiscard]] ChatTemplateOptions ResolveQwenChatOptions(
-    const ReasoningOptions& reasoning, bool add_vision_id = false);
+    const ReasoningOptions& reasoning, bool add_vision_id = false,
+    QwenChatDialect dialect = QwenChatDialect::kQwen38);
 
 /// Deterministic, bounded Qwen ChatML formatter.
 class QwenChatTemplate {
@@ -179,6 +182,11 @@ public:
   /// unrecognized template revision no longer refuses the load.
   [[nodiscard]] static bool ValidateGgufTemplate(
       const core::GgufReader& reader, std::string* error_msg = nullptr);
+
+  /// The dialect of a GGUF artifact's recognized template; Qwen3.8 for any
+  /// other template.
+  [[nodiscard]] static QwenChatDialect DialectOf(
+      const core::GgufReader& reader) noexcept;
 
   /// Creates a default Qwen ChatML template formatter.
   [[nodiscard]] static std::unique_ptr<QwenChatTemplate> CreateDefault(
@@ -255,11 +263,14 @@ public:
   /// control token a client spelled stays the characters it wrote. `begin` must
   /// fall on a token boundary. A slice that spells no vocabulary token gets the
   /// plain framing reading, which is what ordinary prompts get.
+  /// Qwen4 reads every content span on its own, as its reference encoder
+  /// tokenizes each data segment separately.
   [[nodiscard]] static std::vector<TokenId> EncodeRendered(
       const QwenTokenizer& tokenizer, std::string_view rendered,
       std::size_t begin, std::size_t end,
       std::span<const ContentSpan> content_spans,
-      const TokenizerOptions& options);
+      const TokenizerOptions& options,
+      QwenChatDialect dialect = QwenChatDialect::kQwen38);
 
 private:
   QwenChatTemplate(std::string template_str, std::string template_sha256,

@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "src/core/json.hpp"
@@ -177,6 +178,25 @@ public:
       std::shared_ptr<const JsonConstraint> answer, std::vector<Tool> tools,
       bool required, bool parallel, const ToolSyntax& syntax);
 
+  struct WhitespaceStyle {
+    std::string after_open;
+    std::string after_colon;
+    std::string after_comma;
+    std::string before_close;
+    bool has_open{false};
+    bool has_colon{false};
+    bool has_comma{false};
+    bool has_close{false};
+  };
+
+  /// Deterministic literal bytes required next from `state`, stopping before
+  /// any grammar choice, completion, or reasoning span. When `style` is set,
+  /// optional JSON whitespace (`SPACE_RULE`) before a single forced byte is
+  /// bridged using the observed formatting style.
+  [[nodiscard]] std::string ForcedPrefix(const State& state,
+                                         std::size_t max_bytes = 128,
+                                         const WhitespaceStyle* style = nullptr,
+                                         char previous_byte = '\0') const;
   [[nodiscard]] State Start() const;
   [[nodiscard]] State Advance(const State& state, unsigned char byte) const;
   [[nodiscard]] bool Complete(const State& state) const;
@@ -234,6 +254,16 @@ public:
                             const JsonConstraint::State& state,
                             std::uint32_t token) const;
   [[nodiscard]] std::size_t size() const { return pieces_.size(); }
+  /// Greedily tokenizes `bytes` through the vocabulary trie (longest allowed
+  /// match per step), returning up to `max_tokens` valid continuations from
+  /// `state`.
+  [[nodiscard]] std::vector<std::uint32_t> TokenizeForcedPrefix(
+      const JsonConstraint& grammar, const JsonConstraint::State& state,
+      std::string_view bytes, std::size_t max_tokens) const;
+  [[nodiscard]] std::string_view PieceText(std::uint32_t token) const noexcept {
+    return token < pieces_.size() ? std::string_view(pieces_[token].text)
+                                   : std::string_view{};
+  }
 
 private:
   friend struct TokenConstraint;

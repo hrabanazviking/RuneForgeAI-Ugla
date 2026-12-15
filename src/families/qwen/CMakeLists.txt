@@ -16,6 +16,7 @@
 #   qwen4exp_model   CPU-only qwen4exp Config/Geometry + YaRN + ModelTraits (Q4-009/Q4-010)
 #   qwen4exp_kernels header-only qwen4exp HIP kernels + launch table (Q4-012, HIP only)
 #   qwen4exp_mmq     vendored llama.cpp quantized GEMM/GEMV tier (Q4-017, HIP only)
+#   qwen4exp_engine  the shared qwen4exp engine (Q4-023; host part CPU, HIP part gated inside)
 #   text             tokenizer + chat template
 #   kernels          shared HIP operators (ENGINE_ENABLE_HIP only)
 #   vision           vision encoder, image prompt, image cache
@@ -36,6 +37,7 @@ if (ENGINE_ENABLE_HIP)
   add_subdirectory(kernels)
 endif()
 add_subdirectory(vision)
+add_subdirectory(qwen4exp_engine)
 
 # The experimental Qwen family extension library. Like gufo_ext_core it adds no
 # repository include path: the forwarding headers under

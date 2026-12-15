@@ -30,12 +30,31 @@ std::size_t RenderedPromptBoundBytes(std::uint32_t context_tokens) noexcept {
 }
 
 ChatTemplateOptions ResolveQwenChatOptions(const ReasoningOptions& reasoning,
-                                           bool add_vision_id) {
+                                           bool add_vision_id,
+                                           QwenChatDialect dialect) {
   ChatTemplateOptions options;
+  options.dialect = dialect;
   options.add_vision_id = add_vision_id;
   options.enable_thinking = reasoning.enabled.value_or(options.enable_thinking);
   options.preserve_thinking =
       reasoning.preserve_thinking.value_or(options.preserve_thinking);
+  if (dialect == QwenChatDialect::kQwen4) {
+    switch (reasoning.effort.value_or(ReasoningEffort::kHigh)) {
+      case ReasoningEffort::kMinimal:
+      case ReasoningEffort::kLow:
+        options.reasoning_effort = QwenReasoningEffort::kLow;
+        break;
+      case ReasoningEffort::kMedium:
+      case ReasoningEffort::kHigh:
+        options.reasoning_effort = QwenReasoningEffort::kHigh;
+        break;
+      case ReasoningEffort::kXHigh:
+      case ReasoningEffort::kMax:
+        options.reasoning_effort = QwenReasoningEffort::kXHigh;
+        break;
+    }
+    return options;
+  }
   switch (reasoning.effort.value_or(ReasoningEffort::kXHigh)) {
     case ReasoningEffort::kMinimal:
     case ReasoningEffort::kLow:
@@ -78,6 +97,13 @@ bool IsQwen38ReasoningTemplate(std::string_view value) {
   const std::string hash = TemplateSha256(value);
   return hash == QwenChatTemplate::OfficialTemplateSha256() ||
          hash == QwenChatTemplate::UnslothArtifactTemplateSha256();
+}
+
+bool IsQwen4EncodingTemplate(std::string_view value) {
+  const std::string hash = TemplateSha256(value);
+  return hash == QwenChatTemplate::OfficialQwen4TemplateSha256() ||
+         hash == QwenChatTemplate::UnslothQwen4TemplateSha256() ||
+         hash == QwenChatTemplate::GgmlOrgQwen4TemplateSha256();
 }
 
 bool IsQwen38Artifact(const core::GgufReader& reader) {
@@ -578,6 +604,14 @@ bool QwenChatTemplate::ValidateGgufTemplate(const core::GgufReader& reader,
   return CreateFromGguf(reader, error_msg) != nullptr;
 }
 
+QwenChatDialect QwenChatTemplate::DialectOf(
+    const core::GgufReader& reader) noexcept {
+  const auto value = reader.GetMetadataString("tokenizer.chat_template");
+  return value.has_value() && IsQwen4EncodingTemplate(*value)
+             ? QwenChatDialect::kQwen4
+             : QwenChatDialect::kQwen38;
+}
+
 std::unique_ptr<QwenChatTemplate> QwenChatTemplate::CreateDefault(
     std::string_view raw_template) {
   if (raw_template.empty()) {
@@ -867,9 +901,10 @@ std::optional<std::vector<TokenId>> QwenChatTemplate::RenderAndTokenize(
 std::vector<TokenId> QwenChatTemplate::EncodeRendered(
     const QwenTokenizer& tokenizer, std::string_view rendered,
     std::size_t begin, std::size_t end,
-    std::span<const ContentSpan> content_spans,
-    const TokenizerOptions& options) {
+    std::span<const ContentSpan> content_spans, const TokenizerOptions& options,
+    QwenChatDialect dialect) {
   const auto slice = rendered.substr(begin, end - begin);
+  const bool every_span = dialect == QwenChatDialect::kQwen4;
   // Only split spans containing literal vocabulary-token spellings. Splitting
   // every content span when a later message contains one changes earlier BPE
   // merges at content/framing boundaries and invalidates unchanged history.
@@ -892,7 +927,8 @@ std::vector<TokenId> QwenChatTemplate::EncodeRendered(
     const auto from = std::max(span.offset, begin);
     const auto to = std::min(span_end, end);
     const auto content_text = rendered.substr(from, to - from);
-    if (std::none_of(tokenizer.SpecialTokens().begin(),
+    if (!every_span &&
+        std::none_of(tokenizer.SpecialTokens().begin(),
                      tokenizer.SpecialTokens().end(), [&](const auto& token) {
                        return content_text.find(token.first) !=
                               std::string_view::npos;

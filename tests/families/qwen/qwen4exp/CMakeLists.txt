@@ -71,3 +71,13 @@ target_link_libraries(qwen4exp_mmq_q6k_head_ops_test PRIVATE
 add_test(NAME qwen4exp.mmq_q6k_head_ops COMMAND qwen4exp_mmq_q6k_head_ops_test)
 set_tests_properties(qwen4exp.mmq_q6k_head_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# Q4-023 gate: the ported qwen4exp_engine constructs a session on the
+# bound real Heretic model (fork-authored; see the test's header).
+add_executable(qwen4exp_engine_session_test engine_session_test.cpp)
+target_include_directories(qwen4exp_engine_session_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_engine_session_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.engine_session COMMAND qwen4exp_engine_session_test)
+set_tests_properties(qwen4exp.engine_session PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

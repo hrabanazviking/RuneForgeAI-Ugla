@@ -6,11 +6,15 @@
 # sources land with their own slices (ngram Q4-033, reference + cpu_ops
 # Q4-029). Q4-011 vendored hadamard_metadata.hpp here (header only; its
 # includers weights.cpp/engine_lora.cpp land with their own slices).
+# Q4-023 compile-demanded ride-along: ngram.cpp/hpp + ngram_remainder.hpp
+# ported verbatim here because the qwen4exp_engine executor includes
+# ngram.hpp throughout (the Q4-033 PLE reader slice builds on this table).
 add_library(gufo_qwen_qwen4exp_model STATIC
   config.cpp
   model_traits.cpp
   rope_scaling.cpp
   script_extension.cpp
+  ngram.cpp
   weights.cpp)
 target_include_directories(gufo_qwen_qwen4exp_model PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(gufo_qwen_qwen4exp_model PUBLIC

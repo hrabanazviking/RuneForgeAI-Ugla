@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <string_view>
 
@@ -101,6 +102,70 @@ void HashU32(crypto::Sha256Hasher& hash, std::uint32_t value) {
       static_cast<std::uint8_t>(value >> 16),
       static_cast<std::uint8_t>(value >> 24)};
   hash.Update(bytes);
+}
+void HashImage(crypto::Sha256Hasher& identity, const ImageGrid& grid,
+               const core::Image& pixels) {
+  HashU32(identity, grid.offset);
+  HashU32(identity, grid.height);
+  HashU32(identity, grid.width);
+  identity.Update(pixels.pixels);
+}
+
+crypto::Sha256Hasher StartIdentity(std::string_view encoder_identity) {
+  crypto::Sha256Hasher identity;
+  constexpr auto version = kImagePreprocessingVersion;
+  identity.Update(
+      {reinterpret_cast<const std::uint8_t*>(version.data()), version.size()});
+  identity.Update(
+      {reinterpret_cast<const std::uint8_t*>(encoder_identity.data()),
+       encoder_identity.size()});
+  return identity;
+}
+
+// The first run of exactly `count` image pads in `tokens` at or after `from`.
+std::optional<std::size_t> FindPadRun(
+    std::span<const tokenization::TokenId> tokens, std::size_t from,
+    std::size_t count) {
+  for (std::size_t i = from; i + count <= tokens.size(); ++i) {
+    if (tokens[i] != kImageToken || (i != 0 && tokens[i - 1] == kImageToken))
+      continue;
+    std::size_t end = i;
+    while (end < tokens.size() && tokens[end] == kImageToken)
+      ++end;
+    if (end - i == count)
+      return i;
+    i = end;
+  }
+  return std::nullopt;
+}
+
+// End of the leading "<|im_start|>system\n...<|im_end|>\n" turns, which new
+// conversations repeat: Qwen4 opens with its own reasoning-effort turn
+// before the client's system message, and tools render into a system turn.
+// Client text never encodes to the framing tokens.
+std::size_t LeadingSystemTokens(const tokenization::QwenTokenizer& tokenizer,
+                                std::span<const tokenization::TokenId> tokens,
+                                const tokenization::TokenizerOptions& options) {
+  const auto start = tokenizer.FindSpecialToken(tokenization::kImStart);
+  const auto end = tokenizer.FindSpecialToken(tokenization::kImEnd);
+  const auto role = tokenizer.Encode("system", options);
+  const auto newline = tokenizer.Encode("\n", options);
+  if (!start || !end || role.empty())
+    return 0;
+  std::size_t done = 0, at = 0;
+  while (tokens.size() > at + role.size() + 1 && tokens[at] == *start &&
+         std::ranges::equal(tokens.subspan(at + 1, role.size()), role)) {
+    const auto it = std::ranges::find(tokens.subspan(at), *end);
+    if (it == tokens.end())
+      break;
+    done = static_cast<std::size_t>(it - tokens.begin()) + 1;
+    at = done;
+    if (tokens.size() >= at + newline.size() &&
+        std::ranges::equal(tokens.subspan(at, newline.size()), newline))
+      at += newline.size();
+    done = at;
+  }
+  return done;
 }
 }  // namespace
 
@@ -365,6 +430,9 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
       !std::ranges::equal(suffix, std::span(prompt.tokens).last(suffix.size())))
     throw std::logic_error("Qwen stable prefix is not a token boundary");
   prompt.stable_prefix_tokens = prompt.tokens.size() - suffix.size();
+  prompt.shared_prefix_tokens =
+      LeadingSystemTokens(tokenizer, prompt.tokens, tok_options);
+  prompt.encoder_identity = encoder_identity;
   prompt.rope.Validate(max_context);
   if (!prompt.images.empty()) {
     const auto digest = identity.Finish();
@@ -372,4 +440,45 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
   }
   return prompt;
 }
+std::optional<Prompt> Realign(const Prompt& prompt,
+                              std::span<const tokenization::TokenId> tokens,
+                              std::size_t common, std::size_t seam,
+                              std::size_t aligned_seam) {
+  const auto move = [&](std::size_t position) {
+    return position >= seam ? position - seam + aligned_seam : position;
+  };
+  Prompt out;
+  out.tokens.assign(tokens.begin(), tokens.end());
+  out.stable_prefix_tokens = move(prompt.stable_prefix_tokens);
+  out.shared_prefix_tokens =
+      prompt.shared_prefix_tokens < seam ? prompt.shared_prefix_tokens : 0;
+  out.encoder_identity = prompt.encoder_identity;
+  auto identity = StartIdentity(prompt.encoder_identity);
+  // Where the next replaced image's pads may begin.
+  std::size_t from = common;
+  for (const auto& image : prompt.images) {
+    auto grid = image.grid;
+    const auto count = std::size_t{grid.height} * grid.width;
+    if (grid.offset + count > common && grid.offset < seam) {
+      if (grid.offset < common || grid.offset + count > seam)
+        return std::nullopt;
+      const auto at = FindPadRun(tokens.first(aligned_seam), from, count);
+      if (!at)
+        return std::nullopt;
+      grid.offset = static_cast<std::uint32_t>(*at);
+      from = *at + count;
+    } else {
+      grid.offset = static_cast<std::uint32_t>(move(grid.offset));
+    }
+    HashImage(identity, grid, *image.pixels);
+    out.rope.images.push_back(grid);
+    out.images.push_back({image.pixels, grid, identity.Digest()});
+  }
+  if (!out.images.empty()) {
+    const auto digest = identity.Finish();
+    out.cache_identity.assign(digest.begin(), digest.end());
+  }
+  return out;
+}
+
 }  // namespace gufo::models::qwen::vision

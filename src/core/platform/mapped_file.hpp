@@ -128,6 +128,10 @@ PlatformFile ReopenUnbuffered(PlatformFile file) noexcept;
 /// overlapped I/O; Linux attempts direct I/O. Sets `direct` when the returned
 /// handle requires aligned reads. Returns kInvalidFile on failure.
 PlatformFile ReopenRandomReadFile(PlatformFile file, bool& direct) noexcept;
+/// Reopens a retained file for concurrent random reads through the OS cache
+/// (an independent description without read-ahead). Returns kInvalidFile on
+/// failure.
+PlatformFile ReopenCachedRandomReadFile(PlatformFile file) noexcept;
 
 }  // namespace gufo::platform
 

@@ -116,3 +116,24 @@ target_link_libraries(qwen4exp_select_ops_test PRIVATE
 add_test(NAME qwen4exp.select_ops COMMAND qwen4exp_select_ops_test)
 set_tests_properties(qwen4exp.select_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# Q4-027: full attention and YaRN gates from upstream 3a21d3c3.
+add_executable(qwen4exp_attention_ops_test attention_ops_test.cpp)
+target_include_directories(qwen4exp_attention_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_attention_ops_test PRIVATE
+  gufo_qwen_qwen4exp_engine qwen4exp_test_ops hip::host gufo_qwen_qwen4exp_reference)
+add_test(NAME qwen4exp.attention_ops COMMAND qwen4exp_attention_ops_test)
+set_tests_properties(qwen4exp.attention_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+add_executable(qwen4exp_rope_scaling_test rope_scaling_test.cpp)
+target_include_directories(qwen4exp_rope_scaling_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_rope_scaling_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.rope_scaling COMMAND qwen4exp_rope_scaling_test)
+set_tests_properties(qwen4exp.rope_scaling PROPERTIES LABELS "qwen4exp;families;qwen;cpu")
+
+add_executable(qwen4exp_rope_scaling_oracle_test rope_scaling_oracle_test.cpp)
+target_include_directories(qwen4exp_rope_scaling_oracle_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_rope_scaling_oracle_test PRIVATE gufo_qwen_qwen4exp_reference)
+add_test(NAME qwen4exp.rope_scaling_oracle COMMAND qwen4exp_rope_scaling_oracle_test)
+set_tests_properties(qwen4exp.rope_scaling_oracle PROPERTIES LABELS "qwen4exp;families;qwen;cpu")

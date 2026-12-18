@@ -14,6 +14,12 @@ add_test(NAME qwen_draft_vocab_test COMMAND qwen_draft_vocab_test)
 set_tests_properties(qwen_draft_vocab_test PROPERTIES
   LABELS "cpu;families;qwen;speculative;correctness")
 
+add_executable(qwen4exp_batch_logits_test qwen4exp_batch_logits_test.cpp)
+target_include_directories(qwen4exp_batch_logits_test PRIVATE ${PROJECT_SOURCE_DIR})
+add_test(NAME qwen4exp_batch_logits_test COMMAND qwen4exp_batch_logits_test)
+set_tests_properties(qwen4exp_batch_logits_test PROPERTIES
+  LABELS "cpu;families;qwen;qwen4exp;batch;correctness")
+
 add_executable(qwen4exp_geometry_test qwen4exp_geometry_test.cpp)
 target_include_directories(qwen4exp_geometry_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_geometry_test PRIVATE gufo_qwen_qwen4exp_model)

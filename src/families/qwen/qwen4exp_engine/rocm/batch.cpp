@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/qwen4exp_engine/batch_logits_size.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
@@ -141,13 +142,17 @@ void Executor::UseScratch(const Scratch& scratch) const {
 }
 
 bool Executor::AllocateBatch(std::string* error) const {
-  // Batched passes verify at most max_speculative rows per session; an
-  // autoregressive session's grammar rows (max_verify) run alone.
+  // One size for every consumer (BatchLogitsVocabRows): MtpHeads addresses
+  // max_logit_rows rows per session and a wide copy verification writes up
+  // to max_copy_rows() rows, both beyond the max_speculative rows an
+  // ordinary batched pass verifies per session.
   return batch_logits_ != nullptr ||
          Check(hip::AllocateDevice(
                    &batch_logits_,
-                   static_cast<std::size_t>(kBatchSessions) *
-                       std::min(kDecodeRows, options_.max_speculative) *
+                   BatchLogitsVocabRows(kBatchSessions, kDecodeRows,
+                                        options_.max_speculative,
+                                        options_.max_logit_rows,
+                                        max_copy_rows()) *
                        config().vocab_size * sizeof(float)),
                error);
 }
@@ -638,12 +643,15 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
   // Rows are kSmall apart; each scores its own table's width.
   const std::size_t kSmall = prefix + widest_table;
   // The prefix projection lands in the buffer's tail, then moves to its rows.
-  // The buffer (AllocateBatch) holds max_logit_rows vocabulary rows per
-  // session, at least two with MTP: room for tables that hold every draft
-  // extension group, so a request keeps its head whatever shares the batch.
-  const std::size_t capacity = std::size_t{kBatchSessions} *
-                               std::min(kDecodeRows, options_.max_logit_rows) *
-                               vocab;
+  // The buffer (AllocateBatch) holds BatchLogitsVocabRows vocabulary rows
+  // in total, at least two per session with MTP: room for tables that hold
+  // every draft extension group, so a request keeps its head whatever
+  // shares the batch.
+  const std::size_t capacity =
+      BatchLogitsVocabRows(kBatchSessions, kDecodeRows,
+                           options_.max_speculative, options_.max_logit_rows,
+                           max_copy_rows()) *
+      vocab;
   if (subset_rows != 0 &&
       subset_rows * (kSmall + prefix) + (n - subset_rows) * vocab > capacity)
     subset_rows = 0;

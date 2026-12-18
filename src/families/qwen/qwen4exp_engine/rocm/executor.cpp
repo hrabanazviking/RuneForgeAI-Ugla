@@ -1,5 +1,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 
+#include <cassert>
+
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/core/platform/module.hpp"
 
@@ -1120,6 +1122,11 @@ bool Executor::CarveRowScratch(
   s.inject = f32(T * c.hc_count * HcInjectParts(hidden));
   s.block_out = f32(T * hidden);
   s.hc_defer_w = f32(T * c.hc_count);
+  // The hc_dim term is load-bearing beyond the SSM projection: when a
+  // PLE layer exists, ple_gated aliases qkvz below and Ple() treats it as
+  // a contiguous [T][hc_dim] block, so the qkvz allocation must be at
+  // least hc_dim floats per row even if the SSM projection is narrower.
+  // Do not drop the term without re-homing ple_gated.
   const std::size_t linear_projection = std::max<std::size_t>(
       c.SsmConvChannels() + c.SsmValueDim(), c.ple_layer >= 0 ? hc_dim : 0);
   const std::size_t linear_floats =
@@ -1178,6 +1185,11 @@ bool Executor::CarveRowScratch(
     s.ple_key = s.hc_gate;
     s.ple_value = s.block_out;
     s.ple_query = s.xn;
+    // ple_gated reuses the qkvz allocation as a contiguous [T][hc_dim]
+    // block, which fits ONLY because linear_projection above is maxed
+    // with hc_dim whenever a PLE layer exists (see the comment there).
+    // qkvz's own SSM row stride is narrower-or-equal by that same max.
+    assert(linear_projection >= hc_dim);
     s.ple_gated = s.qkvz;
     s.ple_norm = s.hc_gate;
     s.ple_conv = s.xn;

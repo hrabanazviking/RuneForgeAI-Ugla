@@ -157,6 +157,13 @@ target_link_libraries(qwen4exp_rope_scaling_test PRIVATE gufo_qwen_qwen4exp_engi
 add_test(NAME qwen4exp.rope_scaling COMMAND qwen4exp_rope_scaling_test)
 set_tests_properties(qwen4exp.rope_scaling PROPERTIES LABELS "qwen4exp;families;qwen;cpu")
 
+# Q4-043: DFlash2 width policy, upstream test at 3a21d3c3 (verbatim).
+add_executable(qwen4exp_dflash2_policy_test dflash2_policy_test.cpp)
+target_include_directories(qwen4exp_dflash2_policy_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_dflash2_policy_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.dflash2_policy COMMAND qwen4exp_dflash2_policy_test)
+set_tests_properties(qwen4exp.dflash2_policy PROPERTIES LABELS "qwen4exp;families;qwen;cpu")
+
 add_executable(qwen4exp_rope_scaling_oracle_test rope_scaling_oracle_test.cpp)
 target_include_directories(qwen4exp_rope_scaling_oracle_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_rope_scaling_oracle_test PRIVATE gufo_qwen_qwen4exp_reference)
@@ -179,3 +186,19 @@ target_link_libraries(qwen4exp_moe_ids_ops_test PRIVATE
 add_test(NAME qwen4exp.moe_ids_ops COMMAND qwen4exp_moe_ids_ops_test)
 set_tests_properties(qwen4exp.moe_ids_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# Q4-043: DFlash2 kernel ops, upstream test at 3a21d3c3 (verbatim).
+# Upstream links its qwen4exp_test_hip interface; the fork spells the
+# same set out, following the Q4-024 registration.
+add_executable(qwen4exp_dflash2_ops_test dflash2_ops_test.cpp)
+target_include_directories(qwen4exp_dflash2_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_dflash2_ops_test PRIVATE
+  gufo_qwen_qwen4exp_engine qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.dflash2_ops COMMAND qwen4exp_dflash2_ops_test)
+set_tests_properties(qwen4exp.dflash2_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+add_executable(qwen4exp_dflash2_gemv_bench EXCLUDE_FROM_ALL dflash2_gemv_bench.cpp)
+target_include_directories(qwen4exp_dflash2_gemv_bench PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_dflash2_gemv_bench PRIVATE
+  gufo_qwen_qwen4exp_engine qwen4exp_test_ops hip::host)

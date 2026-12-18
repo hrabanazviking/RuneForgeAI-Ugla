@@ -169,6 +169,19 @@ add_test(NAME qwen4exp.decode_profile COMMAND qwen4exp_decode_profile_test)
 set_tests_properties(qwen4exp.decode_profile PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-052 gate: Q8 serving bench vs the bar -- single-stream decode
+# (256 tokens) vs the upstream Q8 bar (MTP 59.0 / DFlash2 77.0 t/s),
+# cohort-8 aggregate decode, and one end-to-end 1024+128 request;
+# every bench leg byte-identical to the Q4-032 baseline on its first
+# 64 tokens (fork-authored; see the test's header).
+add_executable(qwen4exp_serving_bench_test serving_bench_test.cpp)
+target_include_directories(qwen4exp_serving_bench_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_serving_bench_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.serving_bench COMMAND qwen4exp_serving_bench_test)
+set_tests_properties(qwen4exp.serving_bench PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

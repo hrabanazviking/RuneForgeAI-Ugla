@@ -242,6 +242,12 @@ int GenerateQwen4expResponse(const ext::TextPromptOptions& opt,
               << '\n';
     return 1;
   }
+  // A new request reusing cached context starts its own acceptance history
+  // (engine.hpp, ResetDraftPolicy). SyncImpl resets the lookup/copy/sampled
+  // state but not the adaptive draft length, so mirror the serving path
+  // (runner.cpp PreparePrefixReuse) and reset the whole draft policy before
+  // this request decodes.
+  session.ResetDraftPolicy();
   sampling::SamplerState sampler(opt.sampling, prompt);
   std::vector<tokenization::TokenId> generated;
   const auto stats_before = session.Statistics();

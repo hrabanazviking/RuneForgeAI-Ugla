@@ -182,6 +182,19 @@ add_test(NAME qwen4exp.serving_bench COMMAND qwen4exp_serving_bench_test)
 set_tests_properties(qwen4exp.serving_bench PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-053 gate: Q4_K_M artifact derivation fidelity -- load/admission
+# of the externally derived Q4_K_M file (llama.cpp llama-quantize,
+# requantized from the Q8_0 master), 64 greedy tokens on the Q4-032
+# fixed prompt, and fidelity measured (not byte-gated) against the
+# Q8_0 parent Q4-032 baseline (fork-authored; see the test header).
+add_executable(qwen4exp_q4_artifact_test q4_artifact_test.cpp)
+target_include_directories(qwen4exp_q4_artifact_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_q4_artifact_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.q4_artifact COMMAND qwen4exp_q4_artifact_test)
+set_tests_properties(qwen4exp.q4_artifact PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

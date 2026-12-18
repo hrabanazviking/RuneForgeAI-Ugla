@@ -824,9 +824,12 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
       (&w == &model_->output() && !model_->output_q6k().empty()))
     return Dense(w, x, out, rows, error);
   if (w.type != core::GgmlType::kQ8_0) {
+    // SmallGemm returns void; surface a failed launch instead of reporting
+    // success unconditionally (the Check(hipGetLastError(), ...) idiom of
+    // executor_passes.cpp).
     SmallGemm(w.data, EmbeddingType(w.type), x, out, rows, w.rows, w.cols,
               stream_);
-    return true;
+    return Check(hipGetLastError(), error);
   }
   // More rows than the scratch quantizes at once: project them in chunks
   // that fit. Rows are independent, so the result is unchanged.

@@ -373,20 +373,48 @@ PrefillCheckpoint::~PrefillCheckpoint() {
   state->snapshots_.reset();
 }
 
+namespace executor_detail {
+// The float count of one prefill checkpoint slot, shared by
+// Executor::CheckpointSlotBytes (the slot a checkpoint actually takes) and
+// the slot-0 reservation in Executor::DeferredScratchBytes (the headroom
+// admission reserves for it): one computation, so the reservation cannot
+// drift below the slot again -- it previously omitted the DFlash2 window
+// term below. `linear_states` counts the linear layers whose state the
+// slot carries; DeferredScratchBytes passes every linear layer, so its
+// reservation bounds any session's slot. Defined here, beside its callers,
+// and exercised directly by the qwen4exp checkpoint-bytes unit test.
+std::size_t CheckpointSlotFloats(bool mtp, std::uint32_t max_speculative,
+                                 std::size_t hc_dim,
+                                 std::size_t linear_states,
+                                 std::size_t conv_floats,
+                                 std::size_t state_floats,
+                                 std::size_t ple_floats, bool dflash2,
+                                 std::uint32_t dflash_rows,
+                                 std::size_t hidden_size) {
+  std::size_t floats = mtp ? std::size_t{max_speculative} * hc_dim : 0;
+  floats += linear_states * (conv_floats + state_floats);
+  floats += ple_floats;
+  if (dflash2)  // the drafter's window (PrefillCheckpoint::dflash_window)
+    floats += std::size_t{dflash_rows} * hidden_size / 2;
+  return floats;
+}
+}  // namespace executor_detail
+
 std::size_t Executor::CheckpointSlotBytes(const Session& session) const {
   const auto& c = config();
   const MixerHeads& heads = model_->trunk_heads();
-  std::size_t floats =
-      has_mtp() ? std::size_t{options_.max_speculative} * c.HcDim() : 0;
+  std::size_t linear_states = 0;
   for (const auto& linear : session.linear_)
     if (linear.state)
-      floats += std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels() +
-                std::size_t{heads.ssm_v} * heads.ssm_dim * heads.ssm_dim;
-  if (c.ple_layer >= 0)
-    floats += std::size_t{c.PleConvHistory()} * c.HcDim();
-  if (dflash2())  // the drafter's window (PrefillCheckpoint::dflash_window)
-    floats += std::size_t{kDflashPrefillRows} * c.hidden_size / 2;
-  return floats * sizeof(float);
+      ++linear_states;
+  return executor_detail::CheckpointSlotFloats(
+             has_mtp(), options_.max_speculative, c.HcDim(), linear_states,
+             std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels(),
+             std::size_t{heads.ssm_v} * heads.ssm_dim * heads.ssm_dim,
+             c.ple_layer >= 0 ? std::size_t{c.PleConvHistory()} * c.HcDim()
+                              : 0,
+             dflash2(), kDflashPrefillRows, c.hidden_size) *
+         sizeof(float);
 }
 
 bool Executor::ReservePrefillCheckpoint(const Session& session) const {
@@ -1920,12 +1948,16 @@ std::size_t Executor::DeferredScratchBytes() const {
       c.ple_layer >= 0 ? std::size_t{c.PleConvHistory()} * c.HcDim() : 0;
   const auto mutable_bytes = (linear * (conv + state) + ple) * sizeof(float);
   // Slot 0 holds a pass's first in-pass checkpoint. A pass with more takes
-  // the others only while it runs (ReleasePassCheckpointStorage).
+  // the others only while it runs (ReleasePassCheckpointStorage). The
+  // reservation is CheckpointSlotBytes' own computation
+  // (executor_detail::CheckpointSlotFloats) at the full linear-layer
+  // count, so it bounds any session's slot, DFlash2 window included.
   if (!checkpoint_storage_[0]) {
-    bytes +=
-        mutable_bytes + (has_mtp() ? std::size_t{options_.max_speculative} *
-                                         c.HcDim() * sizeof(float)
-                                   : 0);
+    bytes += executor_detail::CheckpointSlotFloats(
+                 has_mtp(), options_.max_speculative, c.HcDim(), linear,
+                 conv, state, ple, dflash2(), kDflashPrefillRows,
+                 c.hidden_size) *
+             sizeof(float);
   }
   // Rollback rows of a wide copy verification's later segments.
   const std::size_t wide_segments = max_copy_rows() / 8;

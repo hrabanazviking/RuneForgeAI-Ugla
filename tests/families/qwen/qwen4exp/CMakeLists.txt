@@ -107,6 +107,17 @@ add_test(NAME qwen4exp.engine_session COMMAND qwen4exp_engine_session_test)
 set_tests_properties(qwen4exp.engine_session PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# C9-W32 gate for W9 finding #4: DeferredScratchBytes' slot-0 reservation
+# and CheckpointSlotBytes share executor_detail::CheckpointSlotFloats;
+# host-only arithmetic, no device work (see the test's header).
+add_executable(qwen4exp_checkpoint_bytes_test checkpoint_bytes_test.cpp)
+target_include_directories(qwen4exp_checkpoint_bytes_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_checkpoint_bytes_test PRIVATE
+  gufo_qwen_qwen4exp_engine hip::host)
+add_test(NAME qwen4exp.checkpoint_bytes COMMAND qwen4exp_checkpoint_bytes_test)
+set_tests_properties(qwen4exp.checkpoint_bytes PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

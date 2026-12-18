@@ -21,6 +21,12 @@ add_test(NAME qwen4exp_geometry_test COMMAND qwen4exp_geometry_test)
 set_tests_properties(qwen4exp_geometry_test PROPERTIES
   LABELS "cpu;families;qwen;qwen4exp;geometry;correctness")
 
+add_executable(qwen4exp_image_attach_test qwen4exp_image_attach_test.cpp)
+target_include_directories(qwen4exp_image_attach_test PRIVATE ${PROJECT_SOURCE_DIR})
+add_test(NAME qwen4exp_image_attach_test COMMAND qwen4exp_image_attach_test)
+set_tests_properties(qwen4exp_image_attach_test PROPERTIES
+  LABELS "cpu;families;qwen;qwen4exp;drivers;correctness")
+
 add_executable(qwen4exp_admission_test qwen4exp_admission_test.cpp)
 target_include_directories(qwen4exp_admission_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_admission_test PRIVATE gufo_qwen_qwen4exp_model gufo_qwen4_35b_a3b)

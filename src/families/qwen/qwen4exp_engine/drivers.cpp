@@ -26,6 +26,7 @@
 #include "gufo/ext/text.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/bench_yarn.hpp"
+#include "src/families/qwen/qwen4exp_engine/chat_turn.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
@@ -640,6 +641,12 @@ int RunQwen4expPromptImpl(
   }
   try {
     if (!opt.image_paths.empty()) {
+      if (!ImagesHaveAttachTarget(opt.image_paths.size(), messages.size())) {
+        std::cerr << traits.display_name()
+                  << " images require the chat template: there is no chat "
+                     "message to attach them to\n";
+        return 1;
+      }
       AttachImages(opt, messages.back());
       auto vision = PrepareVision(opt, model->tokenizer(), messages,
                                   model->VisionEncoder(), dialect);

@@ -349,10 +349,10 @@ public:
     std::string error{};
   };
   struct DecodeRequest {
-    Session* session;
-    std::size_t max_tokens;
-    sampling::SamplerState* sampler;
-    DecodeResult* result;
+    Session* session{nullptr};
+    std::size_t max_tokens{0};
+    sampling::SamplerState* sampler{nullptr};
+    DecodeResult* result{nullptr};
     bool stop_at_eos{true};
     BatchOutcome* outcome{nullptr};
   };
@@ -361,8 +361,8 @@ public:
   [[nodiscard]] static bool DecodeBatch(std::span<const DecodeRequest> requests,
                                         std::string* error_msg = nullptr);
   struct AdvanceRequest {
-    Session* session;
-    std::int32_t token;
+    Session* session{nullptr};
+    std::int32_t token{0};
     BatchOutcome* outcome{nullptr};
   };
   [[nodiscard]] static bool EvaluateBatch(

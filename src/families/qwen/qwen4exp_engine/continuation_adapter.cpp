@@ -261,8 +261,8 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
   if ((mode != core::SessionMode::kAutoregressive &&
        mode != core::SessionMode::kSpeculative) ||
       identity_.empty() || context > model_->MaxContext() ||
-      (mode == core::SessionMode::kSpeculative && !model_->HasMtp() &&
-       !model_->HasDflash2()))
+      (mode == core::SessionMode::kSpeculative &&
+       !model_->executor_->speculative()))
     throw std::invalid_argument("invalid qwen4exp adapter configuration");
   const auto put = [&](std::uint32_t value) {
     for (unsigned i = 0; i < 4; ++i)
@@ -273,7 +273,10 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
   put(context);
   // (a DFlash2 session's components are the autoregressive ones and its
   // drafter window)
-  put(mode != core::SessionMode::kSpeculative ? 0 : model_->HasMtp() ? 1 : 2);
+  put(mode != core::SessionMode::kSpeculative    ? 0
+      : model_->HasMtp()                        ? 1
+      : model_->HasDflash2()                    ? 2
+                                                : 3);  // prompt lookup
   put(model_->executor_->max_speculative());
   put(model_->PrefillCapacity());
   put(model_->DecodeConcurrency());

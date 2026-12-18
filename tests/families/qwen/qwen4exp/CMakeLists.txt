@@ -107,6 +107,18 @@ add_test(NAME qwen4exp.engine_session COMMAND qwen4exp_engine_session_test)
 set_tests_properties(qwen4exp.engine_session PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-047 gate: the serving runner (TextModelRunner) end-to-end on the
+# real Heretic model: single session, prompt-lookup default (Q4-044),
+# chat path via the Q4-005 template, greedy output byte-identical to
+# the Q4-032 engine baseline (fork-authored; see the test's header).
+add_executable(qwen4exp_serving_runner_test serving_runner_test.cpp)
+target_include_directories(qwen4exp_serving_runner_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_serving_runner_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.serving_runner COMMAND qwen4exp_serving_runner_test)
+set_tests_properties(qwen4exp.serving_runner PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

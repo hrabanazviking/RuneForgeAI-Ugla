@@ -679,6 +679,11 @@ void Session::ResetImpl(bool reuse_scratch) {
   session_->Reset(reuse_scratch);
   tokens_.clear();
   ForgetDraftVocab();
+  // A reset session has no attached image prompt: a stale image_prompt_
+  // would mis-size snapshots (SnapshotBytes) and poison restore compares
+  // (RestoreSnapshot). continuation_adapter.cpp resets it the same way on
+  // a context-replacing restore.
+  image_prompt_.reset();
   lookup_.Clear();
   ResetThinkCloseCache();
   hidden_base_ = 0;

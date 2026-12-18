@@ -248,7 +248,9 @@ public:
   /// head's format. Draft proposals only steer speculation: the target still
   /// verifies every token, so greedy text is unchanged. Sampled text can
   /// differ: a smaller head changes acceptance, and so the later random
-  /// draws.
+  /// draws. On failure the model is left exactly as before the call
+  /// (draft state and resident-byte accounting untouched), so the
+  /// caller may retry or keep using the model.
   [[nodiscard]] bool SetDraftVocab(
       std::uint32_t prefix_rows, std::vector<std::int32_t> specials,
       std::vector<std::vector<std::int32_t>> extension, std::string* error_msg);

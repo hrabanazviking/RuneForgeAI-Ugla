@@ -936,6 +936,21 @@ bool DeviceModel::SetDraftVocab(
       *error_msg = message;
     return false;
   };
+  // Everything this call builds is staged in locals and committed only
+  // after the last failable step succeeds: on failure the model keeps
+  // exactly the draft state (and the bytes_/allocations_ accounting) it
+  // had before the call, so a caller may retry or keep using it.
+  DraftExtensionRows staged_extension = draft_extension_;
+  DeviceTensor staged_output;
+  DraftSketch staged_sketch;
+  bool has_sketch = false;
+  std::vector<void*> staged_allocations;
+  std::size_t staged_bytes = 0;
+  const auto fail_staged = [&](const std::string& message) {
+    for (void* allocation : staged_allocations)
+      (void)hipFree(allocation);
+    return fail(message);
+  };
   const DeviceTensor& head = draft_source();
   if (head.empty() || head.rows == 0 || head.format_state != nullptr ||
       (draft_source_.empty() && output_bytes_ % head.rows != 0))
@@ -974,15 +989,15 @@ bool DeviceModel::SetDraftVocab(
     void* rows = nullptr;
     void* ids = nullptr;
     if (hipMalloc(&rows, rows_bytes) != hipSuccess)
-      return fail("device allocation failed for the draft extension");
-    allocations_.push_back(rows);
+      return fail_staged("device allocation failed for the draft extension");
+    staged_allocations.push_back(rows);
     if (hipMalloc(&ids, ids_bytes) != hipSuccess)
-      return fail("device allocation failed for the draft extension");
-    allocations_.push_back(ids);
-    bytes_ += rows_bytes + ids_bytes;
+      return fail_staged("device allocation failed for the draft extension");
+    staged_allocations.push_back(ids);
+    staged_bytes += rows_bytes + ids_bytes;
     void* gathered = rows;
     if (q4k && hipMalloc(&gathered, count * row_bytes) != hipSuccess)
-      return fail("device allocation failed for the draft extension");
+      return fail_staged("device allocation failed for the draft extension");
     // One copy per run of consecutive IDs.
     for (std::size_t i = 0; i < count;) {
       std::size_t run = 1;
@@ -996,7 +1011,7 @@ bool DeviceModel::SetDraftVocab(
                          nullptr) != hipSuccess) {
         if (gathered != rows)
           (void)hipFree(gathered);
-        return fail("draft extension row copy failed");
+        return fail_staged("draft extension row copy failed");
       }
       i += run;
     }
@@ -1012,17 +1027,17 @@ bool DeviceModel::SetDraftVocab(
     if (gathered != rows)
       (void)hipFree(gathered);
     if (!uploaded)
-      return fail("draft extension upload failed");
-    draft_extension_.rows = static_cast<std::uint8_t*>(rows);
-    draft_extension_.ids = static_cast<const std::int32_t*>(ids);
-    draft_extension_.count = static_cast<std::uint32_t>(count);
-    draft_extension_.type = q4k ? core::GgmlType::kQ4_K : head.type;
-    draft_extension_.row_bytes = stored_row_bytes;
+      return fail_staged("draft extension upload failed");
+    staged_extension.rows = static_cast<std::uint8_t*>(rows);
+    staged_extension.ids = static_cast<const std::int32_t*>(ids);
+    staged_extension.count = static_cast<std::uint32_t>(count);
+    staged_extension.type = q4k ? core::GgmlType::kQ4_K : head.type;
+    staged_extension.row_bytes = stored_row_bytes;
   }
-  draft_extension_.offsets = std::move(offsets);
+  staged_extension.offsets = std::move(offsets);
 
-  draft_output_ = head;
-  draft_output_.rows = prefix_rows;
+  staged_output = head;
+  staged_output.rows = prefix_rows;
   if (head.type == core::GgmlType::kQ8_0 && head.cols % 256 == 0) {
     // Drafts read a Q4_K copy of the Q8_0 prefix: the head is the larger
     // part of each draft step's weight traffic, and its proposals are
@@ -1032,16 +1047,16 @@ bool DeviceModel::SetDraftVocab(
         std::size_t{prefix_rows} * (head.cols / 256) * 144;
     void* q4k = nullptr;
     if (hipMalloc(&q4k, bytes + kTailMargin) != hipSuccess)
-      return fail("device allocation failed for the Q4_K draft head");
-    allocations_.push_back(q4k);
-    bytes_ += bytes + kTailMargin;
+      return fail_staged("device allocation failed for the Q4_K draft head");
+    staged_allocations.push_back(q4k);
+    staged_bytes += bytes + kTailMargin;
     QuantizeQ8_0ToQ4K(head.data, q4k, prefix_rows, head.cols, nullptr);
     if (hipMemsetAsync(static_cast<std::uint8_t*>(q4k) + bytes, 0, kTailMargin,
                        nullptr) != hipSuccess ||
         hipStreamSynchronize(nullptr) != hipSuccess)
-      return fail("Q4_K draft head quantization failed");
-    draft_output_.data = q4k;
-    draft_output_.type = core::GgmlType::kQ4_K;
+      return fail_staged("Q4_K draft head quantization failed");
+    staged_output.data = q4k;
+    staged_output.type = core::GgmlType::kQ4_K;
     // Greedy drafts find their argmax candidates in a two-bit sketch of
     // these rows and rescore only those (Executor::DraftLogits).
     if (head.cols <= 3072) {
@@ -1051,9 +1066,10 @@ bool DeviceModel::SetDraftVocab(
           groups * (sizeof(DraftSketchGroup) + 1) +
           std::size_t{prefix_rows} * sizeof(float) + 2 * sizeof(std::uint32_t);
       if (hipMalloc(&sketch, sketch_bytes) != hipSuccess)
-        return fail("device allocation failed for the draft head sketch");
-      allocations_.push_back(sketch);
-      bytes_ += sketch_bytes;
+        return fail_staged(
+            "device allocation failed for the draft head sketch");
+      staged_allocations.push_back(sketch);
+      staged_bytes += sketch_bytes;
       auto* codes = static_cast<std::uint8_t*>(sketch);
       auto* row_scales =
           reinterpret_cast<float*>(codes + groups * sizeof(DraftSketchGroup));
@@ -1065,10 +1081,19 @@ bool DeviceModel::SetDraftVocab(
       if (hipMemsetAsync(counters, 0, 2 * sizeof(std::uint32_t), nullptr) !=
               hipSuccess ||
           hipStreamSynchronize(nullptr) != hipSuccess)
-        return fail("draft head sketch failed");
-      draft_sketch_ = {codes, scales, row_scales, counters};
+        return fail_staged("draft head sketch failed");
+      staged_sketch = {codes, scales, row_scales, counters};
+      has_sketch = true;
     }
   }
+  // Commit: every failable step has succeeded.
+  allocations_.insert(allocations_.end(), staged_allocations.begin(),
+                      staged_allocations.end());
+  bytes_ += staged_bytes;
+  draft_extension_ = std::move(staged_extension);
+  draft_output_ = staged_output;
+  if (has_sketch)
+    draft_sketch_ = staged_sketch;
   draft_specials_ = std::move(specials);
   return true;
 }

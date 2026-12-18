@@ -46,7 +46,10 @@ bool ProbeQwen4Gguf(const core::GgufReader& reader) {
         (name.starts_with('0') && end != name.data() + 1)) {
       continue;
     }
-    name.remove_prefix(end - name.data());
+    // A successful from_chars leaves end in [name.data(), name.data() +
+    // name.size()], so the offset is a valid non-negative prefix length.
+    name.remove_prefix(
+        static_cast<std::string_view::size_type>(end - name.data()));
     if (name != ".ffn_gate_exps.weight" && name != ".ffn_up_exps.weight" &&
         name != ".ffn_down_exps.weight") {
       continue;

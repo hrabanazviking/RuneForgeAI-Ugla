@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <string_view>
 #include <utility>
@@ -188,7 +189,16 @@ std::optional<Config> Config::FromGguf(const core::GgufReader& gguf,
   c.shared_expert_ff = r.U32(key("expert_shared_feed_forward_length"));
 
   {
-    const auto layers = r.U64Array(key("ple.layers"), false);
+    // Q4-035 A/B audit switch: GUFO_QWEN4_PLE_OFF=1 parses the artifact as
+    // if it carried no PLE (ple_layer stays -1, the native no-PLE state),
+    // so a PLE-off run takes exactly the code paths a no-PLE artifact
+    // takes. Unset (the default) leaves parsing bit-identical to before.
+    const bool ple_off = [] {
+      const char* v = std::getenv("GUFO_QWEN4_PLE_OFF");
+      return v != nullptr && v[0] == '1' && v[1] == '\0';
+    }();
+    const auto layers = ple_off ? std::vector<std::uint64_t>{}
+                                : r.U64Array(key("ple.layers"), false);
     if (layers.size() > 1) {
       r.Fail("ple.layers: only one PLE layer is supported (got " +
              std::to_string(layers.size()) + " entries)");

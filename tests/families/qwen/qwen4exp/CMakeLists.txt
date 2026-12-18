@@ -151,6 +151,12 @@ add_test(NAME qwen4exp.attention_ops COMMAND qwen4exp_attention_ops_test)
 set_tests_properties(qwen4exp.attention_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+add_executable(qwen4exp_continuation_layout_test continuation_layout_test.cpp)
+target_include_directories(qwen4exp_continuation_layout_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_continuation_layout_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.continuation_layout COMMAND qwen4exp_continuation_layout_test)
+set_tests_properties(qwen4exp.continuation_layout PROPERTIES LABELS "qwen4exp;families;qwen;cpu")
+
 add_executable(qwen4exp_rope_scaling_test rope_scaling_test.cpp)
 target_include_directories(qwen4exp_rope_scaling_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_rope_scaling_test PRIVATE gufo_qwen_qwen4exp_engine_host)

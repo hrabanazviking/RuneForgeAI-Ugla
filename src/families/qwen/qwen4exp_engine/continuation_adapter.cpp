@@ -404,18 +404,23 @@ ContinuationAdapter::PrefillCheckpointPositions(const cache::Slot& slot,
       !state.session->PrefillCheckpointBytes(
           static_cast<std::uint32_t>(boundary)))
     throw std::invalid_argument("unsupported qwen4exp in-pass boundary");
-  const auto& native = *state.session->session_;
   const auto& config = model_->config();
   const auto draft =
       mode_ == core::SessionMode::kSpeculative && model_->HasMtp()
           ? boundary - 1
           : 0;
+  // The pooled frontier at a future boundary is a function of the
+  // boundary alone, never of the live session: a pass ending past
+  // indexer_top_k has pooled boundary/compress_ratio complete blocks,
+  // and at or below top_k no pooling has run for those rows -- the raw
+  // ring (capacity >= top_k) still holds every one of them, so the
+  // frontier is 0. The live session's blocks_ belongs to its own
+  // position; after a restore it can exceed boundary/compress_ratio,
+  // which Positions would refuse, spuriously rejecting the checkpoint.
   return layout_.Positions(
       boundary, draft,
-      boundary > config.indexer_top_k ? boundary / config.compress_ratio
-                                      : native.blocks_,
-      draft > config.indexer_top_k ? draft / config.compress_ratio
-                                   : native.mtp_.blocks);
+      boundary > config.indexer_top_k ? boundary / config.compress_ratio : 0,
+      draft > config.indexer_top_k ? draft / config.compress_ratio : 0);
 }
 const ContinuationComponent& ContinuationAdapter::Component(
     cache::ComponentId id) const {

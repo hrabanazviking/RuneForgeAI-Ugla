@@ -57,7 +57,9 @@ using ContinuationBackingClass = cache::BackingClass;
 class ContinuationLayout {
 public:
   /// `draft_window_bytes`: a DFlash2 session's cached drafter window
-  /// (Dflash2::WindowBytes()), zero for none.
+  /// (Dflash2::WindowBytes()), zero for none. A nonzero value must cover
+  /// the window header (sizeof(Dflash2::WindowHeader)); the ctor rejects
+  /// anything smaller.
   ContinuationLayout(const Config&, bool mtp, std::uint32_t context,
                      std::uint32_t kept_rows,
                      std::size_t draft_window_bytes = 0);

@@ -1,5 +1,7 @@
 #include "src/families/qwen/qwen4exp_engine/continuation_layout.hpp"
 
+#include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
+
 #include <algorithm>
 #include <map>
 #include <stdexcept>
@@ -30,6 +32,13 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
       !c.ssm_head_dim || !c.ssm_num_v_heads || !c.HcDim() || !c.vocab_size ||
       (mtp && !kept_rows))
     throw std::invalid_argument("invalid qwen4exp continuation geometry");
+  // The load path stores the window header inside this component and the
+  // rows after it (bytes - header); a nonzero window smaller than the
+  // header would underflow that subtraction to ~2^64 bytes.
+  if (draft_window_bytes &&
+      draft_window_bytes < sizeof(Dflash2::WindowHeader))
+    throw std::invalid_argument(
+        "qwen4exp draft window smaller than its header");
   raw_capacity_ = std::min(context, std::max(c.indexer_top_k, ratio_ - 1));
   const auto add = [&](ContinuationPart part, std::size_t row,
                        std::size_t state, std::uint32_t layer = 0) {

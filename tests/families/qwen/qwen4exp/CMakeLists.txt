@@ -110,10 +110,11 @@ set_tests_properties(qwen4exp.engine_session PROPERTIES
 # C9-W32 gate for W9 finding #4: DeferredScratchBytes' slot-0 reservation
 # and CheckpointSlotBytes share executor_detail::CheckpointSlotFloats;
 # host-only arithmetic, no device work (see the test's header).
-add_executable(qwen4exp_checkpoint_bytes_test checkpoint_bytes_test.cpp)
+add_executable(qwen4exp_checkpoint_bytes_test checkpoint_bytes_test.cpp
+  ${PROJECT_SOURCE_DIR}/src/ext/host_budget.cpp)
 target_include_directories(qwen4exp_checkpoint_bytes_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_checkpoint_bytes_test PRIVATE
-  gufo_qwen_qwen4exp_engine hip::host)
+  gufo_qwen_qwen4exp_engine gufo_logging hip::host)
 add_test(NAME qwen4exp.checkpoint_bytes COMMAND qwen4exp_checkpoint_bytes_test)
 set_tests_properties(qwen4exp.checkpoint_bytes PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")

@@ -68,10 +68,10 @@ inline constexpr std::uint32_t kGdnChainRows = 16;
 // A pass of up to eight rows writes after a chain of kGdnChainRows.
 static_assert(kGdnChainSlots >= kGdnChainRows + 8);
 struct GdnChainWords {
-  std::uint32_t conv;   ///< kept rows of a chained verification's history
-  std::uint32_t start;  ///< first ring slot of the chain
-  std::uint32_t rows;   ///< update rows in the chain
-  std::uint32_t flush;  ///< nonzero: store the rebuilt state first
+  std::uint32_t conv{0};   ///< kept rows of a chained verification's history
+  std::uint32_t start{0};  ///< first ring slot of the chain
+  std::uint32_t rows{0};   ///< update rows in the chain
+  std::uint32_t flush{0};  ///< nonzero: store the rebuilt state first
 };
 /// The chains of every linear-attention layer (ApplyGdnChains).
 struct GdnChainLayers {

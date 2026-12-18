@@ -198,13 +198,13 @@ private:
   /// Per-launch values the kernels read from device memory, so a captured
   /// graph replays at any position.
   struct Control {
-    std::uint32_t position;      ///< first position of the trunk batch
-    std::uint32_t blocks;        ///< indexer blocks pooled so far
-    std::uint32_t mtp_position;  ///< first position of the draft batch
-    std::int32_t hidden_row;     ///< kept trunk row the draft reads, or -1
-    std::uint32_t mtp_blocks;    ///< complete predictor indexer blocks
-    std::uint32_t gdn_keep;      ///< kept rows of a pending rollback, or 0
-    GdnChainWords gdn_chain;     ///< the fused route's chained state
+    std::uint32_t position{0};      ///< first position of the trunk batch
+    std::uint32_t blocks{0};        ///< indexer blocks pooled so far
+    std::uint32_t mtp_position{0};  ///< first position of the draft batch
+    std::int32_t hidden_row{0};     ///< kept trunk row the draft reads, or -1
+    std::uint32_t mtp_blocks{0};    ///< complete predictor indexer blocks
+    std::uint32_t gdn_keep{0};      ///< kept rows of a pending rollback, or 0
+    GdnChainWords gdn_chain{};      ///< the fused route's chained state
   };
   struct MtpState {
     __half* k_cache{nullptr};

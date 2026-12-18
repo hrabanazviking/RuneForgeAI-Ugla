@@ -5,6 +5,8 @@
 // bookkeeping can be unit-tested without a GPU or a model.
 
 #include <cstddef>
+#include <string>
+#include <string_view>
 
 namespace gufo::models::qwen4exp {
 
@@ -16,6 +18,29 @@ namespace gufo::models::qwen4exp {
 [[nodiscard]] inline bool ImagesHaveAttachTarget(
     std::size_t image_count, std::size_t message_count) noexcept {
   return image_count == 0 || message_count > 0;
+}
+
+/// One assistant turn split at the thinking boundary, for the chat
+/// driver's history. A reply that closes its think block splits into
+/// thought (before </think>) and content (after it). A reply with no
+/// </think> never closed a think block: the whole reply is the visible
+/// answer, so it is all content and the thought is empty -- the same
+/// rule eval's VisibleText applies. (Before this split existed inline,
+/// substr(0, npos) copied the entire reply into thought and left the
+/// history entry's content empty.)
+struct ThinkReplySplit {
+  std::string thought;
+  std::string content;
+};
+
+[[nodiscard]] inline ThinkReplySplit SplitThinkReply(
+    std::string_view reply) {
+  constexpr std::string_view end = "</think>";
+  const auto boundary = reply.find(end);
+  if (boundary == std::string_view::npos)
+    return {"", std::string(reply)};
+  return {std::string(reply.substr(0, boundary)),
+          std::string(reply.substr(boundary + end.size()))};
 }
 
 }  // namespace gufo::models::qwen4exp

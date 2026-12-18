@@ -766,12 +766,12 @@ int RunQwen4expChat(const ModelTraits& traits, const rocm::Qwen4expOps& ops,
     if (tokenization::ResolveQwenChatOptions(reasoning, opt.add_vision_id,
                                              dialect)
             .enable_thinking) {
-      constexpr std::string_view end = "</think>";
-      const auto boundary = assistant_reply.find(end);
-      reply.thought = assistant_reply.substr(0, boundary);
-      if (boundary != std::string::npos) {
-        reply.content = assistant_reply.substr(boundary + end.size());
-      }
+      // No </think>: the whole reply is content, thought empty
+      // (SplitThinkReply; substr(0, npos) used to file the entire
+      // reply as thought and leave this history entry's content empty).
+      const auto split = SplitThinkReply(assistant_reply);
+      reply.thought = split.thought;
+      reply.content = split.content;
     } else {
       reply.content = std::move(assistant_reply);
     }

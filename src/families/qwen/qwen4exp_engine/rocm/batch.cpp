@@ -149,10 +149,9 @@ bool Executor::AllocateBatch(std::string* error) const {
   return batch_logits_ != nullptr ||
          Check(hip::AllocateDevice(
                    &batch_logits_,
-                   BatchLogitsVocabRows(kBatchSessions, kDecodeRows,
-                                        options_.max_speculative,
-                                        options_.max_logit_rows,
-                                        max_copy_rows()) *
+                   BatchLogitsVocabRows(
+                       kBatchSessions, kDecodeRows, options_.max_speculative,
+                       options_.max_logit_rows, max_copy_rows()) *
                        config().vocab_size * sizeof(float)),
                error);
 }

@@ -1,8 +1,8 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
-#include "src/families/qwen/qwen4exp_engine/batch_logits_size.hpp"
 
-#include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/core/platform/module.hpp"
+#include "src/families/qwen/qwen4exp_engine/batch_logits_size.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -1908,12 +1908,12 @@ std::size_t Executor::SessionBytes(core::SessionMode mode,
 std::size_t Executor::DeferredScratchBytes() const {
   const auto& c = config();
   const auto& heads = model_->trunk_heads();
-  std::size_t bytes = batch_logits_ == nullptr
-                          ? BatchLogitsVocabRows(8, 8, options_.max_speculative,
-                                                 options_.max_logit_rows,
-                                                 max_copy_rows()) *
-                                c.vocab_size * sizeof(float)
-                          : 0;
+  std::size_t bytes =
+      batch_logits_ == nullptr
+          ? BatchLogitsVocabRows(8, 8, options_.max_speculative,
+                                 options_.max_logit_rows, max_copy_rows()) *
+                c.vocab_size * sizeof(float)
+          : 0;
   const auto linear = c.num_layers - c.num_layers / c.full_attention_interval;
   const auto conv =
       std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels();

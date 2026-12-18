@@ -24,9 +24,9 @@ std::size_t OldAllocatorRows(std::uint32_t max_speculative) {
 void CheckRows(std::uint32_t spec, std::uint32_t logit_rows,
                std::uint32_t copy_rows, std::size_t expected,
                const char* message) {
-  Require(q4::BatchLogitsVocabRows(8, 8, spec, logit_rows, copy_rows) ==
-              expected,
-          message);
+  Require(
+      q4::BatchLogitsVocabRows(8, 8, spec, logit_rows, copy_rows) == expected,
+      message);
 }
 
 }  // namespace

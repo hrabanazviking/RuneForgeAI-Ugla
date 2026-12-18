@@ -289,7 +289,7 @@ public:
   }
   Qwen4expTextRunner(
       std::shared_ptr<Qwen4expModel> model, std::uint32_t max_context,
-      bool use_mtp, std::uint32_t max_draft_tokens,
+      bool use_mtp, bool use_lookup, std::uint32_t max_draft_tokens,
       std::string artifact_fingerprint = {}, std::string mtp_fingerprint = {},
       std::string_view artifact_scheme = ext::kGgufIdentityScheme,
       std::string_view draft_scheme = ext::kGgufIdentityScheme)
@@ -297,7 +297,7 @@ public:
         max_context_(max_context),
         dialect_(model_->traits().chat_dialect()),
         use_mtp_(use_mtp),
-        speculative_(use_mtp || model_->HasDflash2()),
+        speculative_(use_mtp || use_lookup || model_->HasDflash2()),
         max_draft_tokens_(max_draft_tokens) {
     // The typed in-process API owns an immutable loaded model but need not
     // supply file fingerprints when disk caching is disabled. Its model
@@ -937,8 +937,10 @@ std::shared_ptr<ext::TextModelRunner> CreateQwen4expTextRunner(
     std::string_view artifact_scheme, std::string_view draft_scheme) {
   const bool use_mtp =
       speculative_config.backend == ext::TextSpeculativeBackend::kMtp;
+  const bool use_lookup =
+      speculative_config.backend == ext::TextSpeculativeBackend::kLookup;
   return std::make_shared<Qwen4expTextRunner>(
-      std::move(model), max_context, use_mtp,
+      std::move(model), max_context, use_mtp, use_lookup,
       speculative_config.max_draft_tokens, std::move(artifact_fingerprint),
       std::move(draft_artifact_fingerprint), artifact_scheme, draft_scheme);
 }
@@ -978,11 +980,14 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
       options.speculative.backend == ext::TextSpeculativeBackend::kMtp;
   const bool use_dflash =
       options.speculative.backend == ext::TextSpeculativeBackend::kDFlash;
+  const bool use_lookup =
+      options.speculative.backend == ext::TextSpeculativeBackend::kLookup;
   if (options.speculative.backend != ext::TextSpeculativeBackend::kDisabled &&
-      !use_mtp && !use_dflash) {
+      !use_mtp && !use_dflash && !use_lookup) {
     if (error)
-      *error =
-          name + " HTTP models support MTP and DFlash2 speculative decoding";
+      *error = name +
+               " HTTP models support MTP, DFlash2 and prompt-lookup "
+               "speculative decoding";
     return nullptr;
   }
   if (use_dflash && options.speculative.draft_model_path.empty()) {
@@ -1005,6 +1010,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           .mtp_model_path = use_mtp ? mtp_path : std::string{},
           .dflash_model_path =
               use_dflash ? options.speculative.draft_model_path : std::string{},
+          .prompt_lookup = use_lookup,
           .vision_model_path = options.vision_model_path,
           .decode_concurrency =
               DecodeConcurrencyForSessions(options.session_count),
@@ -1062,7 +1068,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     ids.draft_scheme = ext::kGgufIdentityScheme;
   }
   auto runner = std::make_shared<Qwen4expTextRunner>(
-      std::move(model), max_context, use_mtp,
+      std::move(model), max_context, use_mtp, use_lookup,
       options.speculative.max_draft_tokens, ids.model, ids.draft,
       ids.model_scheme, ids.draft_scheme);
   runner->FitCopyRows(options.session_count);

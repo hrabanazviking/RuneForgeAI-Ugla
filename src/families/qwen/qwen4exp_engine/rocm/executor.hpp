@@ -384,6 +384,11 @@ public:
     /// attention consumes, rather than the four-stream mean of the residual
     /// entering it (Dflash2::Feature).
     bool dflash2_mixed{false};
+    /// Prompt-lookup speculation is armed (Q4-039): speculative sessions
+    /// verify proposals copied from the session's own committed tokens,
+    /// so the verification scratch and speculative row counts are sized
+    /// as for a drafter, though no draft head exists.
+    bool prompt_lookup{false};
     /// Wide prefill passes keep the residual as BF16 between their combines
     /// (ModelTraits::bf16_prefill_residual).
     bool bf16_prefill_residual{false};
@@ -415,9 +420,10 @@ public:
   [[nodiscard]] bool dflash2() const noexcept {
     return options_.dflash2_layers[0] != 0;
   }
-  /// Whether speculative sessions are possible (MTP or DFlash2).
+  /// Whether speculative sessions are possible (MTP, DFlash2, or prompt
+  /// lookup).
   [[nodiscard]] bool speculative() const noexcept {
-    return has_mtp() || dflash2();
+    return has_mtp() || dflash2() || options_.prompt_lookup;
   }
   /// The last prompt pass's (`prompt`; empty after ClearDflashFeatures
   /// until one captures them) or other pass's features. Other passes replay

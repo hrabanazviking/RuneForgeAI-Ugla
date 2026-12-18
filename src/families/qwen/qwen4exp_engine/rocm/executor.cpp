@@ -1479,14 +1479,21 @@ bool Executor::ClearDraftRows(Session& session, std::uint32_t first,
     AssignError(error_msg, "invalid draft table clear");
     return false;
   }
-  // Stale rows stay; an ID of -1 masks the slot.
-  session.mtp_.draft_table_rows = model_->draft_table_rows();
-  session.mtp_.draft_extension = 0;
-  return Check(hipMemsetAsync(session.mtp_.draft_ids + first, 0xFF,
-                              (model_->draft_table_capacity() - first) *
-                                  sizeof(std::int32_t),
-                              stream_),
-               "draft table clear", error_msg);
+  // Stale rows stay; an ID of -1 masks the slot. Publish the reset in the
+  // session metadata only once the clear is queued: if the launch fails,
+  // the device rows still hold the extended IDs and the session must keep
+  // saying so.
+  const bool cleared =
+      Check(hipMemsetAsync(session.mtp_.draft_ids + first, 0xFF,
+                           (model_->draft_table_capacity() - first) *
+                               sizeof(std::int32_t),
+                           stream_),
+            "draft table clear", error_msg);
+  if (cleared) {
+    session.mtp_.draft_table_rows = model_->draft_table_rows();
+    session.mtp_.draft_extension = 0;
+  }
+  return cleared;
 }
 
 namespace {

@@ -583,6 +583,10 @@ void Session::Reset(bool reuse_scratch) {
   chain_rows_ = 0;
   gdn_conv_pending_ = 0;
   chain_spec_ = false;
+  // A reset session starts un-cancelled, exactly as SetCancellationCheck
+  // leaves it: a latched cancellation must not fail every pass of a
+  // session reused without a fresh check being installed.
+  cancelled_ = false;
   if (!reuse_scratch)
     TrimRollback(0);
   snapshot_lineage_.reset();

@@ -1354,3 +1354,142 @@ against fork/main.
   (REG-005 narrowed, REG-007, REG-012, REG-013, REG-017,
   REG-020, REG-027, REG-029, REG-030), of which the
   Gemma4-model entries are REG-007, REG-027, REG-030.
+
+## 5. C5 verification addendum (2026-12-18, later same day — completes §4)
+
+Banked by the original crew C5 (Ugla swarm) on 2026-12-18, on top of
+the C5-R sync (§4). §4 was written while three C5 runs were still
+flock-queued; all three have since completed, and the remaining open
+entries were verified from disk. This section supersedes §4 where
+they differ. Base: fork main 4ce0e42c (slices verified at 34c8b153;
+the 34c8b153..4ce0e42c delta is docs-only).
+
+### The 25 closures (§3, CLS-009..CLS-033)
+
+Independently reconciled entry by entry against bench evidence and
+git ancestry (bench c5-registry-reconciliation.md, sha256
+ce2c4a96…): 25/25 PROVEN, 0 unproven. Caveats that travel with the
+closures: REG-002 closed under Volmarr's restated gate only (teacher-
+forced top-1 571/574 + the 3 named exceptions; the original
+574/574-CLEAN bar is not met — prose diverges at token 16).
+REG-003 closed under the intrinsic clause only (raw battery
+degenerates, chat CLEAN; the CLEAN leg ran 123 words EOS-short,
+accepted by the F16-141 precedent). REG-001 closed by substitute
+proof + main-agent ruling 2026-12-12 (client-artefact proof: the
+baseline hash includes the client-written "OK: " prefix; VISION_
+VERDICT PASS on re-run) — its literal filed trigger (a bisect of
+fe71fccb..ac806793 naming the moving commit) was never executed
+(0 steps; the good endpoint does not reproduce), and the bench
+trees vision172/ and gufo-f16-bisect172 are ABSENT on disk as of
+2026-12-18. REG-011 verified-standing. REG-016 closed by time only
+(rollback window expired 2026-12-13). REG-022 leaves the k%16!=0
+remainder filed. REG-025 rests on a rebuilt harness. REG-032's
+closure is a proven untestability-by-design citation (its trigger
+never met). REG-034(a) is a reconstruction; the original pilot is
+lost. F16-188 (REG-003's slice) has no git presence — no remote
+branch, no commits; its closure rests on heal188/ bench evidence +
+the CLS-011 record, not a banked slice. F16-187 (REG-002) is fully
+proven in git (e3ff20ac → merge b53fd8d7, ancestor of main).
+
+### The 9 still-open entries — verified 2026-12-18
+
+- REG-005 — STAYS OPEN, narrowed to a dormant remainder. The lost
+  bench trees are confirmed lost (baseline/, raw/, census-f16-009/,
+  rig/, spec101/, parity/ absent everywhere incl. the retained
+  btrfs snapshot; no archives). NEW LOSSES since the F16-178 audit:
+  final174/ and verify177/ (recorded surviving 2026-12-11) and
+  gem04/ (banked 2026-12-13) are also absent today. The 9-vs-9
+  greedy hash divergence (F16-012 §7 vs final174 §9) is confirmed
+  9/9 DIFFER with full values in both published tables, and GEM-04
+  proved the difference class is a format artefact (timing lines
+  embedded in the hashed files): generation text byte-identical
+  9/9 final174 → cac865df. A file-level verdict against F16-012 is
+  permanently unexecutable (its archive is gone); no open item
+  needs any of the 40 TRACED-WITH-NOTE claims (trigger NOT MET for
+  any). Do not close, do not re-measure now. The "166 TRACED"
+  figure should be re-audited before reliance, given the
+  final174//verify177 loss.
+- REG-007 — VERIFIED STANDING (completes §4's NEVER_RAN). Live
+  ctest at 34c8b153 (worktree gufo-c5-reg007, campaign build-gpu
+  configure): gemma4.artifact FAILED with the exact documented
+  line "FAIL: 31B dimensions", ctest exit 8 (bench
+  c5-reg007/ctest8_run1.log) — same shape as the F16-159 allowed
+  set; no pass, no shape change, no re-open trigger. Trap noted:
+  the gpu-test preset build excludes the gemma4 extension and
+  reports "No tests were found" with exit 0 — a false pass; the
+  campaign configure is the only valid road for this check.
+- REG-012 — Trigger NOT MET, verified at 34c8b153: every Gemma4
+  decode-path kernel still takes position by value (kernels.hpp,
+  qkv_post.hip.cpp, kernels.hip.cpp, attention_wmma.hip.cpp; the
+  host executor fills first_position before every launch). No
+  device-side position load exists in extensions/gemma4/hip/.
+  (Qwen-family kernels do dereference start_pos in-kernel — a
+  different family's engine, out of this entry's scope.)
+- REG-013 — Filed state still accurate, verified in code: the sole
+  production read of GUFO_GRAPH_DECODE is GraphDecodeRequested()
+  (graph_telemetry.hpp:66-68, exactly "1"), sole caller
+  executor.cpp:505 (MoE excluded); graph_enabled_ defaults false;
+  LESSONS.md C6 (−5.2%/−6.3%, opt-in, default OFF) matches the
+  code. The F16-054 re-measurement rig is reconstructed and ready
+  (bench c5-reg013/run_reg013_remeasure.sh + PROTOCOL.md) but is
+  NOT owed while REG-012's trigger is unmet. F16-054_RECORD.md is
+  absent from the current tree (cited by this registry and
+  LESSONS; survives only in the VM campaign folder).
+- REG-017 — Trigger NOT MET; divergence stands, re-measured today.
+  UPSTREAM_SYNC_2026-12-03.md does not exist anywhere in repo
+  history (record-repair item). Upstream from disk: gufo-org/gufo,
+  v0.39.0 = ca42c176, upstream/main = c543aa52, merge-base
+  00fd89c5. Trial merges (scratch, aborted, clean): v0.39.0 —
+  595 renames, 58 unmerged paths, 59 conflict lines, 10/105
+  F16-modified files conflict at original paths + 4/27 at moved
+  paths; upstream/main is worse (692 renames, 150 unmerged,
+  163 conflict lines, 31/105 + 7/27). Neither upstream ref keeps
+  the C/C++ engine paths. Logs: bench c5-merge-*.log,
+  c5-conflicts-*.txt.
+- REG-020 — Trigger NOT MET, stays open unchanged. S1 shape
+  (llama 8h/4kv/head_dim 8, stories260K F16) dispatches on current
+  main to the scalar fallback AttentionKernel<0>: the GQA road
+  declines (head_dim != 128), the F16-091 batched road declines
+  (64/96 only), the templated set is {64,96,128,256}. The
+  telemetry surface exists and would name "llama_generic",
+  fallback=true. A live run remains impossible — the fixture is
+  load-blocked (see REG-030). Citations PREFILL_SHAPES_FINAL.md
+  and F16-100_RECORD.md do not exist as files; content is
+  consolidated in docs/internal/PREFILL_SHAPES.md.
+- REG-027 — STAYS OPEN: THE FLIP REPRODUCED (completes §4's
+  queued run). Protocol executed at 34c8b153 (bench c5-reg027/,
+  REG027_RECORD.md): AR leg 3/3 one hash (d3749c7d…); MTP leg
+  274 draft-trace cycles, bit-match 0/8; divergence at generated
+  token index 10, AR top-2 margin 0.0295 nats (" points" vs
+  " pieces") — the filed WS3-C1 signature (same index, 0.0292
+  nats). A reproduced near-tie flip keeps this entry open.
+- REG-029 — Trigger NOT MET. No record written after F16-144
+  quotes any path outside o_proj/lm_head at production N; the
+  five re-filed bands (2.9e-05/6.1e-05/4.6e-05/2.0e-04/5.8e-05)
+  appear post-144 only in NUMERICS.md, OPROJ_LMHEAD_ACCUM.md and
+  this registry. The Q4 campaign's oracle-gate tables are a
+  different family's filing system, not a quoting. Stands as a
+  scope guard; nothing is owed by any existing record.
+- REG-030 — PARTIALLY CHANGED (completes §4's owed E4B leg).
+  stories260K: refusal re-proven at 34c8b153 verbatim —
+  "Error: unsupported model architecture for prompt", exit 1
+  (bench c5-reg030/stories260k-load.log; sha 57a81ed1… matches
+  pin). synth512: refusal re-proven verbatim — "llama tokenizer:
+  unsupported tokenizer.ggml.model 'llama' (gpt2 only)",
+  tokenizer.cpp:343, exit 1 (synth512-load.log; sha 3d699c2a…).
+  E4B ultra Q8_0: THE LOAD BLOCK IS LIFTED — at 34c8b153 the
+  fixture (sha 9901800b…, matches pin) now LOADS, rc=0, model
+  load 0.75 s (bench c5-reg030/e4b-ultra-load.log, driver4 log
+  2026-12-18 08:05 EST); the F16-003 refusal ("shared_kv_layers
+  =18 disagrees with the attn_k tensors at layer 24") no longer
+  reproduces. The 8-token output was degenerate — load success
+  is not a coherence grade; the fixture graduates from the
+  load-block list only, and a coherence/battery pass is the
+  next step before any S-series use. Entry stays open on the
+  two remaining blocked fixtures.
+
+### Founder-gated items
+
+F16-182 (resident execution) and F16-183 (default rung) are not
+registry entries and were not touched by this crew, per the
+founder gate.

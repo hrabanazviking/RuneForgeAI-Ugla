@@ -62,6 +62,36 @@ __attribute__((target("avx512f"))) void DecodeBf16Avx512(
 
 #endif
 
+#if defined(__GNUC__) && defined(__x86_64__)
+// Q8_0 row decode, AVX2 (Q4-037). Mirrors the Gemma PLE gather's whole-row
+// single-call dequant shape (F16-020 ple_gather.hpp / ple_gather.hip.cpp):
+// every element is the identical IEEE fp32 product d * (float)qs[i] the
+// scalar gufo::quant::DequantizeQ8_0 computes -- int8 -> int32 -> float is
+// exact, the scale is broadcast, and _mm256_mul_ps is a plain multiply
+// (no FMA, no adds), so the output is byte-identical to the scalar path.
+__attribute__((target("avx2"))) void DecodeQ8_0Avx2(
+    const std::uint8_t* src, float* dst, std::uint32_t dim) noexcept {
+  for (std::uint32_t base = 0; base < dim; base += 32) {
+    const std::uint8_t* block = src + (base / 32) * 34;
+    std::uint16_t dbits = 0;
+    std::memcpy(&dbits, block, 2);
+    const __m256 d = _mm256_set1_ps(gufo::quant::Fp16ToFloat(dbits));
+    const __m128i q = _mm_loadu_si128(
+        reinterpret_cast<const __m128i*>(block + 2));
+    const __m128i q2 = _mm_loadu_si128(
+        reinterpret_cast<const __m128i*>(block + 2 + 16));
+    const __m256i e0 = _mm256_cvtepi8_epi32(q);
+    const __m256i e1 = _mm256_cvtepi8_epi32(_mm_srli_si128(q, 8));
+    const __m256i e2 = _mm256_cvtepi8_epi32(q2);
+    const __m256i e3 = _mm256_cvtepi8_epi32(_mm_srli_si128(q2, 8));
+    _mm256_storeu_ps(dst + base, _mm256_mul_ps(_mm256_cvtepi32_ps(e0), d));
+    _mm256_storeu_ps(dst + base + 8, _mm256_mul_ps(_mm256_cvtepi32_ps(e1), d));
+    _mm256_storeu_ps(dst + base + 16, _mm256_mul_ps(_mm256_cvtepi32_ps(e2), d));
+    _mm256_storeu_ps(dst + base + 24, _mm256_mul_ps(_mm256_cvtepi32_ps(e3), d));
+  }
+}
+#endif
+
 }  // namespace
 
 void HashNgramRows(const Config& c, NgramHistory& history,
@@ -223,6 +253,13 @@ void NgramTable::DecodeRow(const std::uint8_t* src, float* dst,
   if (type_ == core::GgmlType::kIQ4_NL) {
     gufo::quant::DequantizeIQ4_NL(src, dst, row_dim_);
   } else if (type_ == core::GgmlType::kQ8_0) {
+#if defined(__GNUC__) && defined(__x86_64__)
+    static const bool has_avx2 = __builtin_cpu_supports("avx2");
+    if (has_avx2) {
+      DecodeQ8_0Avx2(src, dst, row_dim_);
+      return;
+    }
+#endif
     gufo::quant::DequantizeQ8_0(src, dst, row_dim_);
   } else {
 #if defined(__GNUC__) && defined(__x86_64__)
@@ -452,9 +489,34 @@ bool NgramTable::StartRead(std::span<const std::uint32_t> rows,
   if (jobs_.size() >= kBatchJobs) {
     std::sort(jobs_.begin(), jobs_.end(),
               [](const Job& a, const Job& b) { return a.row < b.row; });
-  } else {
-    // Small cached gathers avoid waking the I/O pool for every decode
-    // token. Large prefills still parallelize their row conversions.
+  }
+  // Cached rows are served inline in one pass for every gather size
+  // (Q4-037, the Gemma F16-024 batching lesson): previously a gather at or
+  // above kBatchJobs woke the reader pool even for rows already resident
+  // in the row cache. Misses still go to the pool exactly as before, and
+  // small gathers keep avoiding the pool wake for fully cached decodes.
+  // A large gather whose rows are (almost) all uncached would pay the
+  // probe pass for nothing, so the pass first samples the resident share
+  // and runs only when at least a quarter of the sample is resident; the
+  // sample is a performance heuristic only -- the pass itself re-checks
+  // every row through ReadCached, so a raced sample cannot change results.
+  bool serve_inline = jobs_.size() < kBatchJobs;
+  if (!serve_inline && !jobs_.empty()) {
+    const std::size_t sample = std::min<std::size_t>(64, jobs_.size());
+    std::size_t resident = 0;
+    for (std::size_t i = 0; i < sample; ++i) {
+      const std::uint32_t row = jobs_[i].row;
+      if (cache_count_ != 0) {
+        const std::size_t slot = (row * 2654435761U) & (cache_count_ - 1);
+        const CacheEntry& entry = cache_entries_[slot];
+        if (!entry.busy.test(std::memory_order_acquire) && entry.valid &&
+            entry.row == row)
+          ++resident;
+      }
+    }
+    serve_inline = resident * 4 >= sample;
+  }
+  if (serve_inline) {
     std::erase_if(jobs_, [this](const Job& job) {
       if (!ReadCached(job.row, job.dst))
         return false;

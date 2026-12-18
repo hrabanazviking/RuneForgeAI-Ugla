@@ -13,6 +13,8 @@
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/platform/prefault.hpp>
 #include <initializer_list>
+#include <new>
+#include <system_error>
 #include <iomanip>
 #include <sstream>
 #include <string_view>
@@ -1160,7 +1162,7 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
                       error_msg, /*q8_token_embd=*/false);
 }
 
-std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
+std::unique_ptr<DeviceModel> DeviceModel::UploadShardsImpl(
     const ModelWeights& w, const MtpWeights* mtp,
     std::vector<core::GgufMappedRegion> shards, std::uint32_t shard_count,
     qx::WeightSource* source, std::string* error_msg, bool q8_token_embd) {
@@ -1262,6 +1264,33 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
       platform::ReleaseMappedPages(shards[i].data, shards[i].size);
   }
   return m;
+}
+
+std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
+    const ModelWeights& w, const MtpWeights* mtp,
+    std::vector<core::GgufMappedRegion> shards, std::uint32_t shard_count,
+    qx::WeightSource* source, std::string* error_msg, bool q8_token_embd) {
+  // The upload path stages whole tensors in host vectors (a 35B token
+  // embedding is ~675 MB in one vector) and spawns host threads; both
+  // throw (std::bad_alloc, std::system_error) where every device
+  // allocation instead reports through error_msg. Convert at this
+  // boundary so Upload honours the same Fail contract: callers get a
+  // null model and a message, never an escaping exception. The staged
+  // model's destructor frees any device allocations already made.
+  try {
+    return UploadShardsImpl(w, mtp, std::move(shards), shard_count, source,
+                            error_msg, q8_token_embd);
+  } catch (const std::bad_alloc&) {
+    if (error_msg != nullptr)
+      *error_msg = "host allocation failed during weight upload";
+    return nullptr;
+  } catch (const std::system_error& error) {
+    if (error_msg != nullptr)
+      *error_msg = std::string("host thread creation failed during weight "
+                               "upload: ") +
+                   error.what();
+    return nullptr;
+  }
 }
 
 }  // namespace gufo::models::qwen4exp::rocm

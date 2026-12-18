@@ -286,6 +286,13 @@ private:
       std::vector<core::GgufMappedRegion> shards, std::uint32_t trunk_shards,
       ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg,
       bool q8_token_embd);
+  /// UploadShards' body; the wrapper above converts host exceptions
+  /// (std::bad_alloc, std::system_error) to the error_msg contract.
+  static std::unique_ptr<DeviceModel> UploadShardsImpl(
+      const ModelWeights& weights, const MtpWeights* mtp,
+      std::vector<core::GgufMappedRegion> shards, std::uint32_t trunk_shards,
+      ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg,
+      bool q8_token_embd);
 
   Config config_;
   DeviceTensor token_embd_;

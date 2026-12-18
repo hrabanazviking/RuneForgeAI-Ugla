@@ -291,9 +291,6 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
         item.session->mtp_.position + n > item.session->max_context_) {
       return Fail(error, "invalid MTP body request");
     }
-    if (!EnsureKv(*item.session, item.session->position_,
-                  item.session->mtp_.position + n, error))
-      return false;
     for (std::size_t j = 0; j < i; ++j) {
       if (items[j].session == item.session)
         return Fail(error, "MTP body requests must be independent");
@@ -308,6 +305,15 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
   }
   if (rows > scratch_rows_)
     return Fail(error, "MTP body batch exceeds executor capacity");
+  // All pure validation is complete; only now mutate session state, so a
+  // rejected batch leaves no session half-materialized.
+  for (const auto& item : items) {
+    if (!EnsureKv(*item.session, item.session->position_,
+                  item.session->mtp_.position +
+                      static_cast<std::uint32_t>(item.tokens.size()),
+                  error))
+      return false;
+  }
   if (!AnyActive(items))
     return true;
   if (items.size() == 1) {
@@ -1028,16 +1034,6 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     if (item.session != nullptr &&
         !hip::DeviceLoraPlan::Compatible(plan, item.session->lora_.get()))
       return Fail(error, "decode batch mixes adapter selections");
-  for (const auto& item : items) {
-    if (item.session == nullptr)
-      continue;
-    if (!MaterializeGdn(*item.session, error,
-                        !chain_gdn || item.session->gdn_pending_ != 0))
-      return false;
-    if (chain_gdn && item.session->ring_allocation_ == nullptr &&
-        !AllocateGdnRing(*item.session, error))
-      return false;
-  }
   std::array<std::uint32_t, kBatchSessions> offsets{};
   std::array<bool, kBatchSessions> sparse{};
   std::array<std::uint32_t, kBatchSessions> complete{};
@@ -1054,15 +1050,6 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
             item.session->max_context_) {
       return Fail(error, "invalid session or chain in decode batch");
     }
-    if (!EnsureKv(*item.session,
-                  item.session->position_ +
-                      static_cast<std::uint32_t>(item.tokens.size()),
-                  item.session->mtp_enabled_
-                      ? item.session->mtp_.position +
-                            static_cast<std::uint32_t>(item.tokens.size())
-                      : 0,
-                  error))
-      return false;
     for (std::size_t j = 0; j < i; ++j) {
       if (items[j].session == item.session) {
         return Fail(error, "decode batch contains a duplicate session");
@@ -1083,6 +1070,27 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   }
   if (rows > scratch_rows_) {
     return Fail(error, "decode batch exceeds executor capacity");
+  }
+  // All pure validation is complete; only now mutate session state, so a
+  // rejected batch leaves no session half-materialized.
+  for (const auto& item : items) {
+    if (!MaterializeGdn(*item.session, error,
+                        !chain_gdn || item.session->gdn_pending_ != 0))
+      return false;
+    if (chain_gdn && item.session->ring_allocation_ == nullptr &&
+        !AllocateGdnRing(*item.session, error))
+      return false;
+  }
+  for (const auto& item : items) {
+    if (!EnsureKv(*item.session,
+                  item.session->position_ +
+                      static_cast<std::uint32_t>(item.tokens.size()),
+                  item.session->mtp_enabled_
+                      ? item.session->mtp_.position +
+                            static_cast<std::uint32_t>(item.tokens.size())
+                      : 0,
+                  error))
+      return false;
   }
   if (!AnyActive(items))
     return true;

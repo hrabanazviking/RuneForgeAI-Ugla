@@ -182,6 +182,20 @@ add_test(NAME qwen4exp.serving_bench COMMAND qwen4exp_serving_bench_test)
 set_tests_properties(qwen4exp.serving_bench PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-054 gate: speed phase gate -- decode step localisation around
+# depth 2048 (fine grid, lookup on/off, max_context 4096 vs 8192),
+# the 4224 narrow/wide prefill seam (pass-width trace + Sync prefill
+# throughput + split-vs-whole identity at 4224/4225), the Q4-032
+# fixed-set identity under every profiled configuration, and an
+# optional Q4_K_M depth-1024 reading (GUFO_QWEN4_Q4_GGUF).
+add_executable(qwen4exp_speed_phase_profile_test speed_phase_profile_test.cpp)
+target_include_directories(qwen4exp_speed_phase_profile_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_speed_phase_profile_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.speed_phase_profile COMMAND qwen4exp_speed_phase_profile_test)
+set_tests_properties(qwen4exp.speed_phase_profile PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

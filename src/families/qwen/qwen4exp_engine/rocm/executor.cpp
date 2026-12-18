@@ -1604,16 +1604,26 @@ bool Executor::EnsureRollback(Session& session, std::uint32_t depth,
       c.num_layers - c.num_layers / c.full_attention_interval;
   const std::size_t ple =
       c.ple_layer >= 0 ? std::size_t{c.PleConvHistory()} * c.HcDim() : 0;
+  const std::uint32_t prior_depth = session.rollback_depth_;
   session.rollback_allocations_.reserve(depth);
   session.ngram_snapshots_.resize(depth);
-  for (auto row = session.rollback_depth_; row < depth; ++row) {
+  for (auto row = prior_depth; row < depth; ++row) {
     const auto state =
         GdnRollbackRowFloats(row, heads.ssm_k, heads.ssm_v, heads.ssm_dim);
     const auto bytes = (linear * (conv + state) + ple) * sizeof(float);
     float* allocation = nullptr;
     if (!Check(hip::AllocateDevice(&allocation, bytes), "rollback allocation",
-               error_msg))
+               error_msg)) {
+      // Failure-atomic: give the partial rows back through the one teardown
+      // path (frees them, nulls their snapshot rows, restores depth/bytes
+      // and drops deeper verifier graphs). Advancing rollback_depth_ alone
+      // left the device rollback_table_ holding the previous upload, so a
+      // later EnsureRollback(depth' <= row) early-returned true and never
+      // uploaded the new rows: captured graphs read stale RollbackRows.
+      session.ngram_snapshots_.resize(prior_depth);
+      session.TrimRollback(prior_depth);
       return false;
+    }
     session.rollback_allocations_.push_back(allocation);
     session.rollback_bytes_ += bytes;
     auto* next = allocation;

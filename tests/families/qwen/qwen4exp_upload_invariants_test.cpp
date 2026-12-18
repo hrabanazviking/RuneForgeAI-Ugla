@@ -116,6 +116,17 @@ int main() {
       mtp.block.nextn_enorm = {};
       Require(FailsNaming(Complete(), &mtp, "nextn_enorm"),
               "MTP missing nextn_enorm fails named"); }
+    // D9: a dimension at 2^32 would wrap in DeviceTensor formation.
+    { auto w = Complete(); w.layers[0].ssm_out.cols = std::uint64_t{1} << 32;
+      Require(FailsNaming(w, nullptr, "ssm_out"), "oversized cols fails named");
+      std::string e2; Require(!ValidateUploadCompleteness(w, nullptr, &e2) &&
+              e2.find("uint32") != std::string::npos, "oversized dim names uint32 range"); }
+    { auto w = Complete(); w.layers[1].attn_q.rows = std::uint64_t{1} << 32;
+      Require(FailsNaming(w, nullptr, "attn_q"), "oversized rows fails named"); }
+    // D9: RowBytes()==0 (Q8_0 width not a whole number of 32-blocks).
+    { auto w = Complete(); w.layers[0].ssm_out.type = gufo::core::GgmlType::kQ8_0;
+      w.layers[0].ssm_out.cols = 33;
+      Require(FailsNaming(w, nullptr, "ssm_out"), "zero row bytes fails named"); }
     std::cout << "qwen4exp_upload_invariants_test: " << g_checks
               << " checks passed\n";
     return 0;

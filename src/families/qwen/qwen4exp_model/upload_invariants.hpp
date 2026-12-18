@@ -67,6 +67,24 @@ enum class MtpProjectionForm { kNone, kCombined, kSeparateHalves, kHalfOnly };
   return has_combined ? MtpProjectionForm::kCombined : MtpProjectionForm::kNone;
 }
 
+/// One tensor's shape invariants for DeviceTensor formation (D9):
+/// DeviceTensor stores cols/rows/experts as uint32 while TensorRef
+/// carries uint64, so a dimension at or above 2^32 would wrap silently
+/// in Copy/CopyAsQ8_0/UploadWidened while the allocation used the full
+/// SizeBytes(). A non-empty plain tensor (no format_state) whose
+/// RowBytes() is 0 -- a type/block mismatch, e.g. cols not a multiple
+/// of the block -- would be read with a zero row stride by
+/// EncodeRowsAsQ8 and sized 0 by Copy. Both fail the load, named.
+[[nodiscard]] bool CheckTensorShape(const TensorRef& tensor,
+                                    std::string* error);
+
+/// CheckTensorShape over every tensor of the model (required and
+/// optional alike) and of the MTP block when present. Run as part of
+/// ValidateUploadCompleteness, before any DeviceTensor is formed.
+[[nodiscard]] bool ValidateUploadShapes(const ModelWeights& weights,
+                                        const MtpWeights* mtp,
+                                        std::string* error);
+
 /// Types UploadWidened can widen: F16 and BF16 narrow/widen exactly and
 /// Q5_K dequantizes. Anything else must fail, never be reinterpreted
 /// as BF16 bytes.

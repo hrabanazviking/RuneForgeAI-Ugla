@@ -1,5 +1,7 @@
 #include "src/families/qwen/qwen4exp_model/upload_invariants.hpp"
 
+#include <utility>
+
 namespace gufo::models::qwen4exp {
 namespace {
 void AddMixer(std::vector<RequiredTensor>& out, const HcMixer& m,
@@ -86,6 +88,65 @@ bool CheckRequiredPresent(const std::vector<RequiredTensor>& required,
   return true;
 }
 
+namespace {
+void AddAllMixer(std::vector<const TensorRef*>& out, const HcMixer& m) {
+  out.push_back(&m.norm); out.push_back(&m.down);
+  out.push_back(&m.up); out.push_back(&m.inject);
+}
+void AddAllLayer(std::vector<const TensorRef*>& out, const LayerWeights& l) {
+  AddAllMixer(out, l.hc_attn); AddAllMixer(out, l.hc_ffn);
+  for (const TensorRef* t : {&l.ssm_qkv, &l.ssm_gate, &l.ssm_conv1d,
+      &l.ssm_alpha, &l.ssm_beta, &l.ssm_dt, &l.ssm_a, &l.ssm_norm,
+      &l.ssm_out, &l.attn_q, &l.attn_k, &l.attn_v, &l.attn_out,
+      &l.attn_q_norm, &l.attn_k_norm, &l.indexer_q, &l.indexer_k,
+      &l.indexer_q_norm, &l.indexer_k_norm, &l.ple_key, &l.ple_value,
+      &l.ple_norm_key, &l.ple_norm_query, &l.ple_norm_conv, &l.ple_conv1d,
+      &l.router, &l.ffn_gate_exps, &l.ffn_up_exps, &l.ffn_down_exps,
+      &l.shexp_gate_inp, &l.shexp_gate, &l.shexp_up, &l.shexp_down,
+      &l.nextn_enorm, &l.nextn_hnorm, &l.nextn_eh_proj,
+      &l.nextn_fc_embedding, &l.nextn_fc_hidden})
+    out.push_back(t);
+  AddAllMixer(out, l.nextn_head);
+}
+}  // namespace
+
+bool CheckTensorShape(const TensorRef& t, std::string* error) {
+  if (t.empty()) return true;
+  constexpr std::uint64_t kUint32Max = 0xFFFFFFFFULL;
+  const std::string name = t.name.empty() ? "tensor" : std::string(t.name);
+  for (const auto [label, value] :
+       {std::pair{"cols", t.cols}, std::pair{"rows", t.rows},
+        std::pair{"experts", t.experts}}) {
+    if (value > kUint32Max) {
+      if (error != nullptr)
+        *error = "tensor " + name + ": " + label + " " +
+                 std::to_string(value) + " exceeds the uint32 device range";
+      return false;
+    }
+  }
+  if (t.format_state == nullptr && t.RowBytes() == 0) {
+    if (error != nullptr)
+      *error = "tensor " + name +
+               ": row bytes are 0 for its type and width (type/block "
+               "mismatch)";
+    return false;
+  }
+  return true;
+}
+
+bool ValidateUploadShapes(const ModelWeights& w, const MtpWeights* mtp,
+                          std::string* error) {
+  std::vector<const TensorRef*> all;
+  all.push_back(&w.token_embd); all.push_back(&w.output);
+  all.push_back(&w.ple_table);
+  AddAllMixer(all, w.hc_head);
+  for (const auto& l : w.layers) AddAllLayer(all, l);
+  if (mtp != nullptr) AddAllLayer(all, mtp->block);
+  for (const TensorRef* t : all)
+    if (!CheckTensorShape(*t, error)) return false;
+  return true;
+}
+
 bool ValidateUploadCompleteness(const ModelWeights& w, const MtpWeights* mtp,
                                 std::string* error) {
   if (!CheckRequiredPresent(RequiredModelTensors(w), error)) return false;
@@ -100,7 +161,7 @@ bool ValidateUploadCompleteness(const ModelWeights& w, const MtpWeights* mtp,
       !CheckRequiredPresent(RequiredLayerTensors(mtp->block, false, true),
                             error))
     return false;
-  return true;
+  return ValidateUploadShapes(w, mtp, error);
 }
 
 }  // namespace gufo::models::qwen4exp

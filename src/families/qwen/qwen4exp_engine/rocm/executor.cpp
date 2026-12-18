@@ -1498,17 +1498,39 @@ bool Executor::ExtendDraftTable(Session& session, std::uint32_t groups,
   }
   if (groups == session.mtp_.draft_extension)
     return true;
+  // Post-failure contract: a failed call leaves the session in the defined
+  // no-extension state -- the ClearDraftRows state. The mask and the copies
+  // below mutate device draft_ids in place while the metadata moves only
+  // on success, so a mid-copy failure otherwise left masked slots and a
+  // prefix of the new IDs under metadata claiming the old extension, and a
+  // re-run was not idempotent for the masked slots (their IDs are lost).
+  // Restoring masks the whole extension area and drops the extension from
+  // the metadata: covered slots stay masked (-1 never drafts a wrong
+  // token), and a retry starts from a state it fully rewrites.
+  const auto restore_defined = [&] {
+    session.mtp_.draft_table_rows = model_->draft_table_rows();
+    session.mtp_.draft_extension = 0;
+    const auto base = model_->draft_table_rows();
+    if (model_->draft_table_capacity() > base)
+      (void)hipMemsetAsync(session.mtp_.draft_ids + base, 0xFF,
+                           (model_->draft_table_capacity() - base) *
+                               sizeof(std::int32_t),
+                           stream_);
+  };
   for (const auto slot : covered) {
     if (slot >= model_->draft_table_rows()) {
       AssignError(error_msg, "invalid draft table slot");
+      restore_defined();
       return false;
     }
     // An ID of -1 masks the slot (MaskDraftLogits).
     if (!Check(hipMemsetD32Async(reinterpret_cast<hipDeviceptr_t>(
                                      session.mtp_.draft_ids + slot),
                                  -1, 1, stream_),
-               "draft table slot", error_msg))
+               "draft table slot", error_msg)) {
+      restore_defined();
       return false;
+    }
   }
   // The rows stay shared (DraftTableLogits); the IDs remap the argmax.
   std::uint32_t rows = model_->draft_table_rows();
@@ -1523,8 +1545,10 @@ bool Executor::ExtendDraftTable(Session& session, std::uint32_t groups,
               return false;
             rows += count;
             return true;
-          }))
+          })) {
+    restore_defined();
     return false;
+  }
   session.mtp_.draft_table_rows = rows;
   session.mtp_.draft_extension = groups;
   return true;

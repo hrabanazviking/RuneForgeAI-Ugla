@@ -39,6 +39,14 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
       draft_window_bytes < sizeof(Dflash2::WindowHeader))
     throw std::invalid_argument(
         "qwen4exp draft window smaller than its header");
+  // Config::Validate rejects these on GGUF paths, but a hand-built
+  // Config reaches PleConvHistory() here first: ple_conv_kernel == 0
+  // underflows (kernel - 1) * ngram in uint32_t, and a PLE layer outside
+  // the trunk or a zero-width n-gram geometry sizes a bogus component.
+  if (c.ple_layer >= 0 &&
+      (static_cast<std::uint32_t>(c.ple_layer) >= c.num_layers ||
+       !c.ple_conv_kernel || c.ple_ngram_size < 2 || !c.ple_head_dim))
+    throw std::invalid_argument("invalid qwen4exp continuation geometry");
   raw_capacity_ = std::min(context, std::max(c.indexer_top_k, ratio_ - 1));
   const auto add = [&](ContinuationPart part, std::size_t row,
                        std::size_t state, std::uint32_t layer = 0) {

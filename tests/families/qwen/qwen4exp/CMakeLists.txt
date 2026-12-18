@@ -119,6 +119,17 @@ add_test(NAME qwen4exp.serving_runner COMMAND qwen4exp_serving_runner_test)
 set_tests_properties(qwen4exp.serving_runner PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-048 gate: continuation / checkpointing -- a materialized session
+# snapshot restored into a fresh session resumes bit-identically to
+# the uninterrupted run on the fixed set (fork-authored; see header).
+add_executable(qwen4exp_continuation_test continuation_test.cpp)
+target_include_directories(qwen4exp_continuation_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_continuation_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.continuation COMMAND qwen4exp_continuation_test)
+set_tests_properties(qwen4exp.continuation PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

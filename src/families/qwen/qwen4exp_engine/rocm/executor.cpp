@@ -2072,30 +2072,83 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
   }
   // A prefill checkpoint over these rows is consumed before the next
   // forward, which this precedes.
+  //
+  // Rotate out of place and commit only on success. The in-place form was
+  // not failure-atomic: RerotateKeys launches unchecked, so a failure was
+  // learned only at the sync below, after some or all caches were already
+  // rotated -- while yarn_factor_/yarn_rope_ still named the old rotation.
+  // A retry then re-read `from` from the unchanged yarn_rope_ and rotated
+  // those keys a second time: silently wrong KV. Staging costs one extra
+  // K-cache-sized allocation for the duration of the call; on any failure
+  // before the commit the caches, the factor and the rope are untouched,
+  // so a retry rotates each key exactly once. (The BeforeRewrite hooks
+  // above have still fired on a failed attempt: they are a pre-rewrite
+  // notification, and no rewrite follows.) The commit is plain D2D copies
+  // of already-validated buffers; a failure there is a device-level error,
+  // reported the same way, after which no session state is trusted.
+  struct YarnStage {
+    __half* cache;
+    __half* staged{nullptr};
+    std::uint32_t rows;
+    std::uint32_t heads;
+    std::uint32_t dim;
+    std::uint32_t stride;
+    const qwen::vision::DeviceRope* rope;
+    std::size_t Bytes() const {
+      return std::size_t{rows} * heads * dim * sizeof(__half);
+    }
+  };
+  std::vector<YarnStage> stages;
   for (auto& a : s.attention_) {
     if (a.k_cache != nullptr && s.position_ != 0)
-      RerotateKeys(a.k_cache, a.k_cache, 0, s.position_,
-                   model_->trunk_heads().attn_kv, c.head_dim, c.rotary_dim, 1,
-                   c.rope_theta, a.rope, from, to, stream_);
+      stages.push_back({a.k_cache, nullptr, s.position_,
+                        model_->trunk_heads().attn_kv, c.head_dim, 1, a.rope});
     if (a.block_k != nullptr && s.blocks_ != 0 && c.compress_ratio != 0)
-      RerotateKeys(a.block_k, a.block_k, 0, s.blocks_, 1, c.indexer_head_dim,
-                   c.rotary_dim, c.compress_ratio, c.rope_theta, a.rope, from,
-                   to, stream_);
+      stages.push_back({a.block_k, nullptr, s.blocks_, 1,
+                        c.indexer_head_dim, c.compress_ratio, a.rope});
   }
   const auto* mtp_rope = s.vision_input_.rope();
   if (s.mtp_.k_cache != nullptr && s.mtp_.position != 0)
-    RerotateKeys(s.mtp_.k_cache, s.mtp_.k_cache, 0, s.mtp_.position,
-                 model_->draft_heads().attn_kv, c.head_dim, c.rotary_dim, 1,
-                 c.rope_theta, mtp_rope, from, to, stream_);
-  if (s.mtp_.block_k != nullptr && s.mtp_.blocks != 0 && c.compress_ratio != 0)
-    RerotateKeys(s.mtp_.block_k, s.mtp_.block_k, 0, s.mtp_.blocks, 1,
-                 c.indexer_head_dim, c.rotary_dim, c.compress_ratio,
-                 c.rope_theta, mtp_rope, from, to, stream_);
+    stages.push_back({s.mtp_.k_cache, nullptr, s.mtp_.position,
+                      model_->draft_heads().attn_kv, c.head_dim, 1, mtp_rope});
+  if (s.mtp_.block_k != nullptr && s.mtp_.blocks != 0 &&
+      c.compress_ratio != 0)
+    stages.push_back({s.mtp_.block_k, nullptr, s.mtp_.blocks, 1,
+                      c.indexer_head_dim, c.compress_ratio, mtp_rope});
+  const auto free_stages = [&] {
+    for (auto& stage : stages)
+      (void)hipFree(stage.staged);
+  };
+  for (auto& stage : stages) {
+    if (!Check(hip::AllocateDevice(&stage.staged, stage.Bytes()),
+               "dynamic YaRN re-rotation", error_msg)) {
+      free_stages();
+      return false;
+    }
+  }
+  for (const auto& stage : stages)
+    RerotateKeys(stage.cache, stage.staged, 0, stage.rows, stage.heads,
+                 stage.dim, c.rotary_dim, stage.stride, c.rope_theta,
+                 stage.rope, from, to, stream_);
   if (hipStreamSynchronize(stream_) != hipSuccess ||
       hipGetLastError() != hipSuccess) {
     AssignError(error_msg, "dynamic YaRN re-rotation failed");
+    free_stages();
     return false;
   }
+  bool committed = true;
+  for (const auto& stage : stages)
+    committed = hipMemcpyAsync(stage.cache, stage.staged, stage.Bytes(),
+                               hipMemcpyDeviceToDevice, stream_) ==
+                    hipSuccess &&
+                committed;
+  if (!committed || hipStreamSynchronize(stream_) != hipSuccess ||
+      hipGetLastError() != hipSuccess) {
+    AssignError(error_msg, "dynamic YaRN re-rotation commit failed");
+    free_stages();
+    return false;
+  }
+  free_stages();
   // Captured decode graphs carry the old constants by value.
   for (auto& [key, exec] : s.graphs_)
     (void)hipGraphExecDestroy(exec);

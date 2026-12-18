@@ -143,6 +143,19 @@ add_test(NAME qwen4exp.multi_session COMMAND qwen4exp_multi_session_test)
 set_tests_properties(qwen4exp.multi_session PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-050 gate: prefill optimisation, profile-first -- Sync prefill
+# throughput at 256/1024/2048/4096 tokens, whole-vs-split prefill
+# byte-identity at every length, the Q4-032 fixed-set leg, and the
+# serving-runner Prefill comparison at 4096 (fork-authored; see the
+# test's header).
+add_executable(qwen4exp_prefill_profile_test prefill_profile_test.cpp)
+target_include_directories(qwen4exp_prefill_profile_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_prefill_profile_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.prefill_profile COMMAND qwen4exp_prefill_profile_test)
+set_tests_properties(qwen4exp.prefill_profile PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

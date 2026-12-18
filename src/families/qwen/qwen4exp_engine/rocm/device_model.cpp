@@ -540,6 +540,16 @@ struct Uploader {
 
   DeviceTensor UploadWidened(const TensorRef& t) {
     DeviceTensor d;
+    if (t.empty() || !ok || RejectFormat(t)) {
+      return d;
+    }
+    // Explicit dispatch (D8): only the types below widen; anything else
+    // fails instead of having its bytes reinterpreted as BF16.
+    if (!WidenedTypeSupported(t.type)) {
+      Fail(std::string(t.name) + ": widening does not handle type " +
+           std::string(core::ToString(t.type)));
+      return d;
+    }
     const std::size_t count = t.cols * t.rows * t.experts;
     void* f32 = nullptr;
     if (Allocate(&f32, count * sizeof(float) + kTailMargin) != hipSuccess) {
@@ -563,7 +573,7 @@ struct Uploader {
         quant::DequantizeQ5_K(src + r * t.RowBytes(), host.data() + r * t.cols,
                               t.cols);
       }
-    } else {
+    } else if (t.type == core::GgmlType::kBF16) {
       WidenBF16(static_cast<const std::uint16_t*>(t.data), host.data(), count);
     }
     ReleaseTensorPages(t);

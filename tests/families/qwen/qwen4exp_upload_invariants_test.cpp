@@ -127,6 +127,16 @@ int main() {
     { auto w = Complete(); w.layers[0].ssm_out.type = gufo::core::GgmlType::kQ8_0;
       w.layers[0].ssm_out.cols = 33;
       Require(FailsNaming(w, nullptr, "ssm_out"), "zero row bytes fails named"); }
+    // D8: UploadWidened handles exactly F16/BF16/Q5_K; Q8_0 and F32
+    // must fail there, never be reinterpreted as BF16.
+    Require(WidenedTypeSupported(gufo::core::GgmlType::kF16) &&
+            WidenedTypeSupported(gufo::core::GgmlType::kBF16) &&
+            WidenedTypeSupported(gufo::core::GgmlType::kQ5_K),
+            "widened types: F16/BF16/Q5_K supported");
+    Require(!WidenedTypeSupported(gufo::core::GgmlType::kQ8_0) &&
+            !WidenedTypeSupported(gufo::core::GgmlType::kF32) &&
+            !WidenedTypeSupported(gufo::core::GgmlType::kQ6_K),
+            "widened types: Q8_0/F32/Q6_K rejected");
     std::cout << "qwen4exp_upload_invariants_test: " << g_checks
               << " checks passed\n";
     return 0;

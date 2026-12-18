@@ -73,16 +73,6 @@ BenchStats ComputeStats(const std::vector<double>& values) {
   return {.mean = mean, .stddev = std::sqrt(variance)};
 }
 
-std::vector<tokenization::TokenId> MakeBenchmarkTokens(
-    std::size_t count, std::size_t start_pos = 0) {
-  std::vector<tokenization::TokenId> tokens(count);
-  for (std::size_t i = 0; i < count; ++i) {
-    tokens[i] =
-        static_cast<tokenization::TokenId>(((start_pos + i) % 1000) + 100);
-  }
-  return tokens;
-}
-
 std::string MakeTestName(std::string_view prefix, std::size_t count,
                          std::size_t depth) {
   std::string result = std::string(prefix) + std::to_string(count);

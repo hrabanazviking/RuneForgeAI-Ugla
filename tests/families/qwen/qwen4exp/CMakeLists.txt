@@ -233,6 +233,18 @@ add_test(NAME qwen4exp.yarn_73728 COMMAND qwen4exp_yarn_73728_test)
 set_tests_properties(qwen4exp.yarn_73728 PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-058 gate: depth slope 131,072 / 262,144 -- extends the Q4-057
+# accounting to the native-context edge; ledger marginal/fixed
+# verified against config theory and the Q4-057 decomposition,
+# MemAvailable sampled before/after load and at both depths.
+add_executable(qwen4exp_depth_slope_test depth_slope_test.cpp)
+target_include_directories(qwen4exp_depth_slope_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_depth_slope_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.depth_slope COMMAND qwen4exp_depth_slope_test)
+set_tests_properties(qwen4exp.depth_slope PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

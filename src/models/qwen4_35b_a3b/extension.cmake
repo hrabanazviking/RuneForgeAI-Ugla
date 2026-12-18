@@ -6,9 +6,17 @@
 # links the shared engine (gufo_qwen_qwen4exp_engine_host on the host
 # target; gufo_qwen_qwen4exp_engine + gufo_qwen_qwen4exp_kernels and the
 # kernels/rocm/model_ops.hip.cpp operator table on the HIP target). The
-# engine and kernels are later slices (Q4-012+), so those links and the
-# operator table land with them; provider.cpp's HIP runner wiring is
-# compiled only under ENGINE_ENABLE_HIP and joins at the same time.
+# engine and kernels were later slices (Q4-012+).
+#
+# C9-W27 (finding D1): the engine and kernels have since landed, so the
+# HIP target now carries that wiring: it links gufo_ext_hip (whose
+# INTERFACE carries the ENGINE_ENABLE_HIP=1 definition, cmake/sdk/
+# CMakeLists.txt), the shared engine and kernels targets, and the
+# model's operator-table unit (kernels/rocm/model_ops.hip.cpp:
+# DefaultOps<kQwen4_35B_A3BGeometry>, the pattern documented in
+# qwen4exp_ops.hpp). Without the gufo_ext_hip link provider.cpp compiled
+# with the whole HIP block preprocessed out -- no text provider was ever
+# registered in HIP builds.
 
 gufo_extension_target(
   NAME gufo_qwen4_35b_a3b
@@ -43,10 +51,16 @@ gufo_extension_target(
   NAME gufo_qwen4_35b_a3b_hip
   SOURCES
     provider.cpp
+    kernels/rocm/model_ops.hip.cpp
   LINK_LIBRARIES
     gufo_qwen4_35b_a3b
+    gufo_ext_hip
+    gufo_qwen_qwen4exp_engine
+    gufo_qwen_qwen4exp_kernels
     hip::host
 )
+set_source_files_properties(kernels/rocm/model_ops.hip.cpp
+  PROPERTIES LANGUAGE HIP)
 
 if(TARGET gufo_qwen4_35b_a3b_hip)
   target_include_directories(gufo_qwen4_35b_a3b_hip PUBLIC

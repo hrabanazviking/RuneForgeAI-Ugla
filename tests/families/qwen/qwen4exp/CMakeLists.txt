@@ -156,6 +156,19 @@ add_test(NAME qwen4exp.prefill_profile COMMAND qwen4exp_prefill_profile_test)
 set_tests_properties(qwen4exp.prefill_profile PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-051 gate: decode optimisation, profile-first -- greedy decode
+# throughput at context depths 256..6144, the pass-width trace at
+# prefill lengths 3072/4096/6144 (Q4-050 follow-up), split-prefill
+# decode identity at 4096, and prompt-lookup on/off decode identity
+# at 1024 (fork-authored; see the test's header).
+add_executable(qwen4exp_decode_profile_test decode_profile_test.cpp)
+target_include_directories(qwen4exp_decode_profile_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_decode_profile_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.decode_profile COMMAND qwen4exp_decode_profile_test)
+set_tests_properties(qwen4exp.decode_profile PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

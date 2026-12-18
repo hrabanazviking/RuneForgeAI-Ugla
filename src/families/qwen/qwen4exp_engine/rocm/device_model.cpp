@@ -907,11 +907,29 @@ struct Uploader {
     d.shexp_down = DenseProjection(l.shexp_down, kShared);
     d.nextn_enorm = Copy(l.nextn_enorm);
     d.nextn_hnorm = Copy(l.nextn_hnorm);
-    SplitMtpProjection(l.nextn_eh_proj, d.nextn_fc_embedding,
-                       d.nextn_fc_hidden);
-    if (!l.nextn_fc_embedding.empty()) {
-      d.nextn_fc_embedding = Projection(l.nextn_fc_embedding);
-      d.nextn_fc_hidden = Projection(l.nextn_fc_hidden);
+    // MTP projection form (D7): the separate halves are preferred when
+    // both are present -- they upload directly, and the combined form
+    // is then not uploaded at all, so no split allocation is orphaned
+    // or double-counted in bytes_. The combined nextn_eh_proj is split
+    // only when the halves are absent. Exactly one half fails the load
+    // instead of silently degrading to a null projection.
+    switch (SelectMtpProjectionForm(!l.nextn_eh_proj.empty(),
+                                    !l.nextn_fc_embedding.empty(),
+                                    !l.nextn_fc_hidden.empty())) {
+      case MtpProjectionForm::kSeparateHalves:
+        d.nextn_fc_embedding = Projection(l.nextn_fc_embedding);
+        d.nextn_fc_hidden = Projection(l.nextn_fc_hidden);
+        break;
+      case MtpProjectionForm::kCombined:
+        SplitMtpProjection(l.nextn_eh_proj, d.nextn_fc_embedding,
+                           d.nextn_fc_hidden);
+        break;
+      case MtpProjectionForm::kHalfOnly:
+        Fail("nextn MTP projection needs both the fc_embedding and "
+             "fc_hidden halves, or the combined eh_proj");
+        break;
+      case MtpProjectionForm::kNone:
+        break;
     }
     d.nextn_head = Mixer(l.nextn_head);
     RequireMixer(d.hc_attn, l.hc_attn, true);

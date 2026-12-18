@@ -137,6 +137,21 @@ int main() {
             !WidenedTypeSupported(gufo::core::GgmlType::kF32) &&
             !WidenedTypeSupported(gufo::core::GgmlType::kQ6_K),
             "widened types: Q8_0/F32/Q6_K rejected");
+    // D7: MTP projection form selection.
+    Require(SelectMtpProjectionForm(false, false, false) ==
+                MtpProjectionForm::kNone, "no MTP form: none");
+    Require(SelectMtpProjectionForm(true, false, false) ==
+                MtpProjectionForm::kCombined, "combined only: split it");
+    Require(SelectMtpProjectionForm(false, true, true) ==
+                MtpProjectionForm::kSeparateHalves, "halves only: use them");
+    Require(SelectMtpProjectionForm(true, true, true) ==
+                MtpProjectionForm::kSeparateHalves,
+            "both forms: halves preferred, combined not uploaded");
+    Require(SelectMtpProjectionForm(true, true, false) ==
+                MtpProjectionForm::kHalfOnly &&
+            SelectMtpProjectionForm(false, false, true) ==
+                MtpProjectionForm::kHalfOnly,
+            "exactly one half: error form");
     std::cout << "qwen4exp_upload_invariants_test: " << g_checks
               << " checks passed\n";
     return 0;

@@ -398,6 +398,23 @@ void InputBoundaries() {
   const auto generated = appended.Through(10);
   assert(std::ranges::equal(generated.At(10), appended.At(8)));
   assert(generated.Matches(appended, 4) && generated.Matches(appended, 6));
+  // A supplemental boundary ending exactly at the prompt length (an image
+  // whose tokens run to the prompt's end) keeps its identity at that
+  // boundary, but counts past the prompt keep the complete identity:
+  // Through must not promote the final prefix to the complete identity.
+  const InputIdentity tail(8, {9}, {{3, {}}, {8, image_a}});
+  assert(std::ranges::equal(tail.At(8), image_a));
+  const auto tail_through = tail.Through(8);
+  assert(std::ranges::equal(tail_through.At(8), image_a));
+  assert(std::ranges::equal(tail_through.Complete(), image_a));
+  for (Rows i = 0; i <= 8; ++i)
+    assert(tail_through.Matches(tail, i));
+  const auto tail_generated = tail.Through(10);
+  assert(tail_generated.TokenCount() == 10);
+  assert(std::ranges::equal(tail_generated.Complete(), Identity{9}));
+  assert(std::ranges::equal(tail_generated.At(10), Identity{9}));
+  assert(std::ranges::equal(tail_generated.At(8), image_a));
+  assert(tail_generated.Matches(tail, 3) && tail_generated.Matches(tail, 8));
 }
 // The host backing plan is a neutral cache contract (RFC step 6): a provider
 // asks every adapter for it, so it never downcasts to a model type. An adapter

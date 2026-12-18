@@ -38,8 +38,11 @@ std::span<const std::uint8_t> InputIdentity::At(Rows count) const {
 }
 
 InputIdentity InputIdentity::Through(Rows count) const {
-  const auto complete =
-      PrefixInputIdentity(complete_, prefixes_, std::min(count, token_count_));
+  // No clamping to token_count_: every prefix ends at or before it, so a
+  // count past the prompt falls through to the complete identity. Clamping
+  // would promote a prefix ending exactly at token_count_ to the complete
+  // identity of the extended request.
+  const auto complete = PrefixInputIdentity(complete_, prefixes_, count);
   std::vector<InputPrefix> prefixes;
   for (const auto& prefix : prefixes_) {
     if (prefix.token_count <= count)

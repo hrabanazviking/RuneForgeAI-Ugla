@@ -182,6 +182,18 @@ add_test(NAME qwen4exp.serving_bench COMMAND qwen4exp_serving_bench_test)
 set_tests_properties(qwen4exp.serving_bench PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-055 gate: YaRN verification at 32,768 -- native context is
+# 262,144, so YaRN correctly stays off at this depth; fidelity at
+# depth 32,704 graded byte-identical (fixed set + split-vs-whole
+# prefill identity), decode t/s + footprint at depth recorded.
+add_executable(qwen4exp_yarn_32768_test yarn_32768_test.cpp)
+target_include_directories(qwen4exp_yarn_32768_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_yarn_32768_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.yarn_32768 COMMAND qwen4exp_yarn_32768_test)
+set_tests_properties(qwen4exp.yarn_32768 PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

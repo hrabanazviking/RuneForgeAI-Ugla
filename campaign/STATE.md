@@ -1,5 +1,8 @@
 # Campaign State — RuneForgeAI Gufo Hacks
 
+> **RECORDS CORRECTION (C7 records-integrity audit, 2026-12-18):** the statements in this file naming branch `yrsa/our-gufo` "the running line" and fork main as "upstream v0.34.0 (`800ce328`)" are STALE. As verified from disk at the audit: fork main is `34c8b15316269e2eb88fa78d2863176887f2b9c8`; `yrsa/our-gufo` (`d16d8c06`) is a direct ancestor of fork main, 653 commits behind, 0 unique; local `main` (`cac865df`) is 61 behind. The campaign lines (Qwen4, F16, Divya, GEM) run through fork main. Original text below is preserved unchanged as history.
+
+
 House record for the RuneForgeAI hack line of Gufo. This document
 lives **only** on our line. It is never donated (see "House-only
 files" below). The line's charter is `RUNEFORGEAI_MAD_DATA_SCIENTIST_GUFO.md`

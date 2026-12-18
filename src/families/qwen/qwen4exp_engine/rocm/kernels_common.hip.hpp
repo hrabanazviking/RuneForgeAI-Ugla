@@ -165,6 +165,12 @@ __device__ __forceinline__ float Bf16ToF32(std::uint16_t h) {
 }
 
 /// Reads element i of a Q8_0 / F32 / BF16 / F16 row.
+/// Invariant: `type` is never a K-quant (kQ5_1 / kQ4_K / kQ5_K / kQ6_K).
+/// The only callers are EmbedKernel, whose type comes from EmbeddingType
+/// (batch.cpp) or SmallType (executor_internal.hpp), and SmallGemmRow,
+/// instantiated only by SmallGemm's dispatch (kernels_small_gemm.hip.cpp);
+/// all three reject every other type (logic_error) before a type can
+/// reach this switch, so the 0.0f fallback below is unreachable today.
 __device__ __forceinline__ float RowElement(const void* row, WeightType type,
                                             std::uint32_t i) {
   switch (type) {
@@ -185,6 +191,9 @@ __device__ __forceinline__ float RowElement(const void* row, WeightType type,
   return 0.0f;
 }
 
+/// Row size of RowElement's layouts; the same invariant applies: only
+/// kF32 / kBF16 / kF16 / kQ8_0 can reach this switch (see RowElement), so
+/// the 0 fallback is unreachable today.
 __device__ __forceinline__ std::size_t RowBytes(WeightType type,
                                                 std::uint32_t k) {
   switch (type) {

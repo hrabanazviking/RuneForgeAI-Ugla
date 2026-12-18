@@ -1188,7 +1188,22 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   if (!up.ok || !finished) {
     return nullptr;
   }
-  assert(up.requested == measured);
+  // The placement was decided from the measuring walk: a weight source
+  // whose answers change between the walks (stateful, not a pure function
+  // of the tensors) would place tensors at offsets the heap was not sized
+  // for. This must hold in release builds too, so it is a real check, not
+  // an assert.
+  if (up.requested != measured) {
+    if (error_msg != nullptr) {
+      std::ostringstream message;
+      message << "weight upload changed between the measuring walk and "
+                 "the upload walk: measured "
+              << measured << " bytes, upload requested " << up.requested
+              << " bytes";
+      *error_msg = message.str();
+    }
+    return nullptr;
+  }
   m->token_embd_ = uploaded.token_embd;
   m->q8_token_embd_ = uploaded.q8_token_embd;
   m->output_ = uploaded.output;

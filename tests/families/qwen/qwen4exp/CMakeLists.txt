@@ -209,6 +209,18 @@ add_test(NAME qwen4exp.speed_phase_profile COMMAND qwen4exp_speed_phase_profile_
 set_tests_properties(qwen4exp.speed_phase_profile PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-056 gate: 73,728 waypoint -- native context is 262,144, so
+# YaRN correctly stays off at this depth too; fidelity at depth
+# 73,664 graded byte-identical (fixed set + split-vs-whole prefill
+# identity), decode t/s + footprint at depth recorded.
+add_executable(qwen4exp_yarn_73728_test yarn_73728_test.cpp)
+target_include_directories(qwen4exp_yarn_73728_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_yarn_73728_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.yarn_73728 COMMAND qwen4exp_yarn_73728_test)
+set_tests_properties(qwen4exp.yarn_73728 PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

@@ -1826,18 +1826,41 @@ bool Executor::UnshareKv(Session& session, bool draft, std::uint32_t first,
                          std::uint32_t end, std::uint32_t kept,
                          std::uint32_t first_block, std::uint32_t end_block,
                          std::uint32_t kept_block, std::string* error) const {
-  for (const auto& region :
-       draft ? session.mtp_kv_regions_ : session.kv_regions_)
+  const auto& kv = draft ? session.mtp_kv_regions_ : session.kv_regions_;
+  const auto& pooled =
+      draft ? session.mtp_pooled_regions_ : session.pooled_regions_;
+  // Region's contract (state_region.hpp) is NOT self-settling: a page
+  // PrepareWrite replaced reaches the device, and gets its copy or clear,
+  // only in a SettleRemaps() the caller runs once after PrepareWrite on
+  // every region and before launching the write. One call serves every
+  // region of the device, so settle through whichever list is non-empty.
+  const auto settle = [&] {
+    if (!kv.empty())
+      return kv.front()->SettleRemaps(error);
+    if (!pooled.empty())
+      return pooled.front()->SettleRemaps(error);
+    return true;
+  };
+  const auto fail = [&] {
+    // A PrepareWrite failed partway: earlier regions (and earlier runs of
+    // the failing one) already remapped pages and queued copies that only
+    // a settle runs. Leaving them queued would let the next launch write
+    // through pages the device cannot reach yet, under no error. Settle
+    // what was queued before reporting the failure; the write itself is
+    // still refused, and a settle failure replaces the error with its own
+    // (the rows are not to be used either way).
+    (void)settle();
+    return false;
+  };
+  for (const auto& region : kv)
     if (!region->PrepareWrite(first, end, kept, error))
-      return false;
-  for (const auto& region :
-       draft ? session.mtp_pooled_regions_ : session.pooled_regions_)
+      return fail();
+  for (const auto& region : pooled)
     if (!region->PrepareWrite(first_block, end_block, kept_block, error))
-      return false;
+      return fail();
   // Replaced pages reach the device, and get their copies, only now: one
   // barrier for every buffer. Two atomic reads when nothing was replaced.
-  const auto& regions = draft ? session.mtp_kv_regions_ : session.kv_regions_;
-  return regions.empty() || regions.front()->SettleRemaps(error);
+  return settle();
 }
 
 Executor::SessionStateLayout Executor::DeclareSessionState(

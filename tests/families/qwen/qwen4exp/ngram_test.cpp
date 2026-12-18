@@ -755,9 +755,65 @@ void TestReaderRows() {
 }
 }  // namespace
 
+// The commit discipline PleFetch and the batched fetch now rely on: hash
+// into a scratch history (staging speculative snapshots beside it) and
+// assign to the session only once the table read has started. A dropped
+// scratch must leave the committed history untouched, so a retry of the
+// same tokens after a failed read gathers exactly the rows the first
+// attempt computed — never a double-hashed window.
+void TestScratchCommitDiscipline() {
+  const q::Config c = Qwen4Ple();
+  const std::array<std::int32_t, 3> prefix{151644, 872, 198};
+  const std::array<std::int32_t, 4> chunk{9707, 11, 42, 7};
+
+  q::NgramHistory committed;
+  std::vector<std::uint32_t> sink(prefix.size() * 16);
+  q::HashNgramRows(c, committed, prefix, sink);
+  const q::NgramHistory before = committed;
+
+  // Ground truth: hash the chunk straight into a copy of the window.
+  q::NgramHistory direct = before;
+  std::vector<std::uint32_t> direct_rows(chunk.size() * 16);
+  q::HashNgramRows(c, direct, chunk, direct_rows);
+
+  // Failed attempt: hash into a scratch, stage snapshots, drop both.
+  q::NgramHistory scratch = committed;
+  std::vector<q::NgramHistory> staged;
+  std::vector<std::uint32_t> attempt_rows(chunk.size() * 16);
+  for (std::size_t i = 0; i < chunk.size(); ++i) {
+    q::HashNgramRows(c, scratch,
+                     std::span<const std::int32_t>(&chunk[i], 1),
+                     std::span<std::uint32_t>(attempt_rows.data() + i * 16,
+                                              16));
+    if (i + 1 < chunk.size()) staged.push_back(scratch);
+  }
+  Check(attempt_rows == direct_rows, "scratch hash rows match direct");
+  Check(committed == before, "dropped scratch leaves history untouched");
+
+  // Retry after the failure: same starting window, so the same rows.
+  q::NgramHistory retry = committed;
+  std::vector<std::uint32_t> retry_rows(chunk.size() * 16);
+  q::HashNgramRows(c, retry, chunk, retry_rows);
+  Check(retry_rows == direct_rows, "retry after failure rows match");
+  Check(retry == direct, "retry after failure history matches");
+
+  // Successful attempt: committing the scratch lands the direct history,
+  // and the staged snapshots equal per-token direct hashing.
+  committed = scratch;
+  Check(committed == direct, "committed scratch history matches direct");
+  q::NgramHistory step = before;
+  for (std::size_t i = 0; i + 1 < chunk.size(); ++i) {
+    std::array<std::uint32_t, 16> one{};
+    q::HashNgramRows(c, step, std::span<const std::int32_t>(&chunk[i], 1),
+                     one);
+    Check(staged[i] == step, "staged snapshot matches direct step");
+  }
+}
+
 int main() {
   TestReplacedPath();
   TestHash();
+  TestScratchCommitDiscipline();
   TestRemainders();
   TestBf16Bits();
   TestTable();

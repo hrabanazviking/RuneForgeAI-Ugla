@@ -840,6 +840,12 @@ bool Executor::PleFetch(Session& session, std::span<const std::int32_t> tokens,
   // Rows a previous pass prefetched are ready by the PLE layer; any others
   // are read now, and that layer waits for them.
   ple_cold_ = true;
+  // Hash into a scratch history and commit it to the session only once the
+  // table read has started: a failed StartRead must leave the session's
+  // window exactly where the last successful pass left it, or a retry of
+  // the same tokens would hash them a second time from the advanced
+  // window and gather silently wrong PLE rows.
+  NgramHistory work = session.ngram_;
   if ((prefetch_.pending || prefetch_.ready) && !speculative &&
       session.ngram_ == prefetch_.before) {
     // A cache checkpoint or another step budget can end this chunk before
@@ -851,13 +857,14 @@ bool Executor::PleFetch(Session& session, std::span<const std::int32_t> tokens,
       prefetch_.claimed = shared;
       ple_pending_ = true;
       if (shared == prefetch_.tokens.size()) {
-        session.ngram_ = prefetch_.after;
+        work = prefetch_.after;
       } else {
-        HashNgramRows(
-            c, session.ngram_, tokens,
-            std::span<std::uint32_t>(host_rows_.data(), n * c.ple_heads));
+        HashNgramRows(c, work, tokens,
+                      std::span<std::uint32_t>(host_rows_.data(),
+                                               n * c.ple_heads));
       }
       if (shared == tokens.size()) {
+        session.ngram_ = work;
         ple_cold_ = false;
         return true;
       }
@@ -866,7 +873,7 @@ bool Executor::PleFetch(Session& session, std::span<const std::int32_t> tokens,
       FinishPrefetch();
       const auto rest = tokens.subspan(shared);
       const auto rows = rest.size() * c.ple_heads;
-      HashNgramRows(c, session.ngram_, rest,
+      HashNgramRows(c, work, rest,
                     std::span<std::uint32_t>(host_rows_.data(), rows));
       const NgramGatherOwner owner{rows, &session.ngram_counters_};
       prefetch_.tail = ngram_->StartRead(
@@ -879,23 +886,31 @@ bool Executor::PleFetch(Session& session, std::span<const std::int32_t> tokens,
         prefetch_.ready = false;
         ple_pending_ = false;
         AssignError(error_msg, "n-gram table read could not start");
+        // `work` is dropped uncommitted: the session keeps its old window.
+      } else {
+        session.ngram_ = work;
       }
       return prefetch_.tail;
     }
   }
   FinishPrefetch();
   // Only proper prefixes need snapshots; the full batch keeps its live state.
+  // Speculative snapshots are staged beside the scratch history for the
+  // same reason: a failed read must not clobber the previous pass's
+  // rollback windows either.
+  std::vector<NgramHistory> pending_snapshots;
   if (speculative) {
+    pending_snapshots.reserve(n == 0 ? 0 : n - 1);
     for (std::uint32_t i = 0; i < n; ++i) {
-      HashNgramRows(c, session.ngram_, tokens.subspan(i, 1),
+      HashNgramRows(c, work, tokens.subspan(i, 1),
                     std::span<std::uint32_t>(
                         host_rows_.data() + i * c.ple_heads, c.ple_heads));
       if (i + 1 < n) {
-        session.ngram_snapshots_[i] = session.ngram_;
+        pending_snapshots.push_back(work);
       }
     }
   } else {
-    HashNgramRows(c, session.ngram_, tokens,
+    HashNgramRows(c, work, tokens,
                   std::span<std::uint32_t>(host_rows_.data(), n * c.ple_heads));
   }
   const NgramGatherOwner owner{n * c.ple_heads, &session.ngram_counters_};
@@ -906,8 +921,15 @@ bool Executor::PleFetch(Session& session, std::span<const std::int32_t> tokens,
       std::span(&owner, 1));
   if (!ple_pending_) {
     AssignError(error_msg, "n-gram table read could not start");
+    return false;
   }
-  return ple_pending_;
+  // The read started, so the rows in flight match the advanced window:
+  // commit the history and its staged snapshots together.
+  session.ngram_ = work;
+  for (std::size_t i = 0; i < pending_snapshots.size(); ++i) {
+    session.ngram_snapshots_[i] = pending_snapshots[i];
+  }
+  return true;
 }
 
 bool Executor::WaitPle(std::string* error_msg) const {

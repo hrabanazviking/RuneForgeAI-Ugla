@@ -1187,6 +1187,16 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     return false;
   }
   FinishPrefetch();
+  // Per-item scratch n-gram state, committed only once the batched read
+  // has started (the same discipline as PleFetch): if StartRead fails,
+  // every session keeps the window its last successful pass left, so a
+  // retry hashes each token exactly once. Speculative snapshots are
+  // staged alongside for the same reason.
+  std::vector<NgramHistory> pending_ngram(items.size());
+  std::vector<std::vector<NgramHistory>> pending_snapshots(items.size());
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    pending_ngram[i] = items[i].session->ngram_;
+  }
   batch_rows_ = 0;
   ngram_owners_.clear();
   for (std::size_t i = 0; i < items.size(); ++i) {
@@ -1204,11 +1214,11 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
           {item.tokens.size() * c.ple_heads, &session.ngram_counters_});
       for (std::size_t t = 0; t < item.tokens.size(); ++t) {
         HashNgramRows(
-            c, session.ngram_, item.tokens.subspan(t, 1),
+            c, pending_ngram[i], item.tokens.subspan(t, 1),
             std::span(host_rows_)
                 .subspan((offsets[i] + t) * c.ple_heads, c.ple_heads));
         if (item.speculative && t + 1 < item.tokens.size()) {
-          session.ngram_snapshots_[t] = session.ngram_;
+          pending_snapshots[i].push_back(pending_ngram[i]);
         }
       }
     }
@@ -1222,6 +1232,15 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       return Fail(error, "batched n-gram read could not start");
     }
     ple_pending_ = true;
+    // The read is in flight: commit every item's staged window and
+    // snapshots together.
+    for (std::size_t i = 0; i < items.size(); ++i) {
+      auto& session = *items[i].session;
+      session.ngram_ = pending_ngram[i];
+      for (std::size_t t = 0; t < pending_snapshots[i].size(); ++t) {
+        session.ngram_snapshots_[t] = pending_snapshots[i][t];
+      }
+    }
   }
 
   const Scratch base = s_;

@@ -235,6 +235,10 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       return false;
     }
     if (!PleFetch(session, tokens, speculative, error_msg)) {
+      // PleFetch already commits its scratch history only on success; keep
+      // the saved window here too so this call site states the same
+      // contract as the PreserveSnapshots catch below.
+      session.ngram_ = ngram;
       return false;
     }
   }

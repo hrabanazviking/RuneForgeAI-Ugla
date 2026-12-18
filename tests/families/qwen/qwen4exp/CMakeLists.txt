@@ -221,6 +221,19 @@ add_test(NAME qwen4exp.yarn_32768 COMMAND qwen4exp_yarn_32768_test)
 set_tests_properties(qwen4exp.yarn_32768 PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-057 gate: recurrent-state + KV accounting -- fixed per-session
+# cost vs per-token KV cost, verified in-gate against the engine's
+# own ledger (ResidentBytes / SessionBytes / DemandMappedBytes) and
+# the config-derived theoretical KV bytes/token; MemAvailable
+# sampled before/after load and at depths 32,704 and 73,664.
+add_executable(qwen4exp_kv_accounting_test kv_accounting_test.cpp)
+target_include_directories(qwen4exp_kv_accounting_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_accounting_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.kv_accounting COMMAND qwen4exp_kv_accounting_test)
+set_tests_properties(qwen4exp.kv_accounting PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

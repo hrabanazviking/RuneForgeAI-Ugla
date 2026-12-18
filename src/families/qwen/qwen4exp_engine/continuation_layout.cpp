@@ -3,6 +3,7 @@
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <stdexcept>
 
@@ -14,6 +15,18 @@ bool IsDraft(ContinuationPart part) {
          part == ContinuationPart::kDraftPooledKeys ||
          part == ContinuationPart::kDraftRawKeys ||
          part == ContinuationPart::kDraftResidual;
+}
+// Component sizes are products of hand-built config fields; an unchecked
+// product wraps size_t and sizes a tiny component for an absurd geometry.
+std::size_t CheckedMul(std::size_t a, std::size_t b) {
+  if (a && b > std::numeric_limits<std::size_t>::max() / a)
+    throw std::invalid_argument("qwen4exp continuation size overflow");
+  return a * b;
+}
+std::size_t CheckedAdd(std::size_t a, std::size_t b) {
+  if (b > std::numeric_limits<std::size_t>::max() - a)
+    throw std::invalid_argument("qwen4exp continuation size overflow");
+  return a + b;
 }
 bool IsPool(ContinuationPart part) {
   return part == ContinuationPart::kPooledKeys ||
@@ -62,17 +75,21 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
                            layer});
   };
   add(ContinuationPart::kTokens, sizeof(std::int32_t), 0);
-  add(ContinuationPart::kLogits, 0, std::size_t{c.vocab_size} * sizeof(float));
+  add(ContinuationPart::kLogits, 0,
+      CheckedMul(c.vocab_size, sizeof(float)));
   add(ContinuationPart::kMetadata, 0, kContinuationMetadataBytes);
   for (std::uint32_t layer = 0; layer < c.num_layers; ++layer) {
     if (c.IsLinearLayer(layer)) {
       add(ContinuationPart::kConvolution, 0,
-          std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels() *
-              sizeof(float),
+          CheckedMul(
+              CheckedMul(c.ssm_conv_kernel - 1, c.SsmConvChannels()),
+              sizeof(float)),
           layer);
       add(ContinuationPart::kRecurrent, 0,
-          std::size_t{c.ssm_num_v_heads} * c.ssm_head_dim * c.ssm_head_dim *
-              sizeof(float),
+          CheckedMul(CheckedMul(CheckedMul(c.ssm_num_v_heads,
+                                           c.ssm_head_dim),
+                                c.ssm_head_dim),
+                     sizeof(float)),
           layer);
     } else {
       add(ContinuationPart::kKey, std::size_t{c.AttentionKvDim()} * 2, 0,
@@ -82,24 +99,27 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
       add(ContinuationPart::kPooledKeys, std::size_t{c.indexer_head_dim} * 2, 0,
           layer);
       add(ContinuationPart::kRawKeys, 0,
-          std::size_t{raw_capacity_} * c.indexer_head_dim * sizeof(float),
+          CheckedMul(CheckedMul(raw_capacity_, c.indexer_head_dim),
+                     sizeof(float)),
           layer);
     }
   }
   if (c.ple_layer >= 0)
     add(ContinuationPart::kPleHistory, 0,
-        std::size_t{c.PleConvHistory()} * c.HcDim() * sizeof(float));
+        CheckedMul(CheckedMul(c.PleConvHistory(), c.HcDim()),
+                   sizeof(float)));
   if (mtp) {
     add(ContinuationPart::kDraftKey, std::size_t{c.AttentionKvDim()} * 2, 0);
     add(ContinuationPart::kDraftValue, std::size_t{c.AttentionKvDim()} * 2, 0);
     add(ContinuationPart::kDraftPooledKeys, std::size_t{c.indexer_head_dim} * 2,
         0);
     add(ContinuationPart::kDraftRawKeys, 0,
-        std::size_t{raw_capacity_} * c.indexer_head_dim * sizeof(float));
+        CheckedMul(CheckedMul(raw_capacity_, c.indexer_head_dim),
+                   sizeof(float)));
     add(ContinuationPart::kDraftResidual, 0,
-        std::size_t{c.HcDim()} * sizeof(float));
+        CheckedMul(c.HcDim(), sizeof(float)));
     add(ContinuationPart::kKeptHidden, 0,
-        std::size_t{kept_rows} * c.HcDim() * sizeof(float));
+        CheckedMul(CheckedMul(kept_rows, c.HcDim()), sizeof(float)));
   }
   if (draft_window_bytes)
     add(ContinuationPart::kDraftWindow, 0, draft_window_bytes);
@@ -132,9 +152,16 @@ std::vector<cache::ComponentPosition> ContinuationLayout::Positions(
 }
 
 std::size_t ContinuationLayout::PrivateBytes() const noexcept {
+  // noexcept: saturate instead of throwing. The ctor's checked arithmetic
+  // bounds every component, so saturation is unreachable for layouts that
+  // exist; it only keeps the sum defined for any future component source.
   std::size_t bytes = 0;
-  for (const auto& component : components_)
-    bytes += component.descriptor.state_bytes;
+  for (const auto& component : components_) {
+    const auto state = component.descriptor.state_bytes;
+    bytes = state > std::numeric_limits<std::size_t>::max() - bytes
+                ? std::numeric_limits<std::size_t>::max()
+                : bytes + state;
+  }
   return bytes;
 }
 std::vector<ContinuationBackingClass> ContinuationLayout::BackingPlan(
@@ -161,7 +188,8 @@ std::size_t ContinuationLayout::RowBytes(std::uint32_t target,
   const auto positions = Positions(target, draft, blocks, draft_blocks);
   std::size_t bytes = 0;
   for (std::size_t i = 0; i < components_.size(); ++i)
-    bytes += components_[i].descriptor.row_bytes * positions[i].valid_rows;
+    bytes = CheckedAdd(bytes, CheckedMul(components_[i].descriptor.row_bytes,
+                                         positions[i].valid_rows));
   return bytes;
 }
 }  // namespace gufo::models::qwen4exp

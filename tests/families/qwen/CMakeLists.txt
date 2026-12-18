@@ -46,3 +46,10 @@ target_link_libraries(qwen4exp_load_test PRIVATE gufo_qwen_qwen4exp_model gufo_q
 add_test(NAME qwen4exp_load_test COMMAND qwen4exp_load_test)
 set_tests_properties(qwen4exp_load_test PROPERTIES
   LABELS "cpu;families;qwen;qwen4exp;load;correctness")
+
+add_executable(qwen4exp_upload_invariants_test qwen4exp_upload_invariants_test.cpp)
+target_include_directories(qwen4exp_upload_invariants_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_upload_invariants_test PRIVATE gufo_qwen_qwen4exp_model)
+add_test(NAME qwen4exp_upload_invariants_test COMMAND qwen4exp_upload_invariants_test)
+set_tests_properties(qwen4exp_upload_invariants_test PROPERTIES
+  LABELS "cpu;families;qwen;qwen4exp;upload;correctness")

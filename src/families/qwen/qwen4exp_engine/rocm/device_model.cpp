@@ -22,6 +22,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
+#include "src/families/qwen/qwen4exp_model/upload_invariants.hpp"
 #include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 
 namespace gufo::models::qwen4exp::rocm {
@@ -805,7 +806,26 @@ struct Uploader {
     return Halvable({&t}) ? HalfProjection({&t}) : Projection(t, hint);
   }
 
-  DeviceLayer Layer(const LayerWeights& l, const MixerHeads& heads) {
+  /// Post-upload completeness (D1): a required source tensor whose
+  /// device tensor came back empty would otherwise surface later as a
+  /// kernel fault. Stacked forms satisfy their parts. Skipped on the
+  /// measuring walk, whose device tensors are empty by design; the
+  /// source-side ValidateUploadCompleteness runs on both walks.
+  void RequireDevice(bool present, const TensorRef& src,
+                     const char* label) {
+    if (present || Measuring() || !ok) return;
+    Fail("missing required device tensor " +
+         std::string(src.name.empty() ? label : src.name));
+  }
+  void RequireMixer(const DeviceMixer& d, const HcMixer& m, bool inject) {
+    RequireDevice(!d.norm.empty(), m.norm, "mixer norm");
+    RequireDevice(!d.down.empty(), m.down, "mixer down");
+    RequireDevice(!d.up.empty(), m.up, "mixer up");
+    if (inject) RequireDevice(!d.inject.empty(), m.inject, "mixer inject");
+  }
+
+  DeviceLayer Layer(const LayerWeights& l, const MixerHeads& heads,
+                    bool ple = false, bool nextn = false) {
     DeviceLayer d;
     d.linear = l.linear;
     d.heads = heads;
@@ -884,12 +904,71 @@ struct Uploader {
       d.nextn_fc_hidden = Projection(l.nextn_fc_hidden);
     }
     d.nextn_head = Mixer(l.nextn_head);
+    RequireMixer(d.hc_attn, l.hc_attn, true);
+    RequireMixer(d.hc_ffn, l.hc_ffn, true);
+    if (l.linear) {
+      RequireDevice(!d.ssm_in.empty() ||
+                        (!d.ssm_qkv.empty() && !d.ssm_gate.empty()),
+                    l.ssm_qkv, "ssm_qkv/ssm_gate");
+      RequireDevice(!d.ssm_conv1d.empty(), l.ssm_conv1d, "ssm_conv1d");
+      RequireDevice(!d.ssm_alpha_beta.empty(), l.ssm_alpha, "ssm_alpha_beta");
+      RequireDevice(!d.ssm_dt.empty(), l.ssm_dt, "ssm_dt");
+      RequireDevice(!d.ssm_a.empty(), l.ssm_a, "ssm_a");
+      RequireDevice(!d.ssm_norm.empty(), l.ssm_norm, "ssm_norm");
+      RequireDevice(!d.ssm_out.empty(), l.ssm_out, "ssm_out");
+    } else {
+      RequireDevice(!d.attn_qkv.empty() ||
+                        (!d.attn_q.empty() && !d.attn_k.empty() &&
+                         !d.attn_v.empty()),
+                    l.attn_q, "attn_q/attn_k/attn_v");
+      RequireDevice(!d.attn_out.empty(), l.attn_out, "attn_out");
+      RequireDevice(!d.attn_q_norm.empty(), l.attn_q_norm, "attn_q_norm");
+      RequireDevice(!d.attn_k_norm.empty(), l.attn_k_norm, "attn_k_norm");
+      RequireDevice(!d.indexer_q.empty(), l.indexer_q, "indexer_q");
+      RequireDevice(!d.indexer_k.empty(), l.indexer_k, "indexer_k");
+      RequireDevice(!d.indexer_q_norm.empty(), l.indexer_q_norm,
+                    "indexer_q_norm");
+      RequireDevice(!d.indexer_k_norm.empty(), l.indexer_k_norm,
+                    "indexer_k_norm");
+    }
+    if (ple) {
+      RequireDevice(!d.ple_key.empty(), l.ple_key, "ple_key");
+      RequireDevice(!d.ple_value.empty(), l.ple_value, "ple_value");
+      RequireDevice(!d.ple_norm_key.empty(), l.ple_norm_key, "ple_norm_key");
+      RequireDevice(!d.ple_norm_query.empty(), l.ple_norm_query,
+                    "ple_norm_query");
+      RequireDevice(!d.ple_norm_conv.empty(), l.ple_norm_conv, "ple_norm_conv");
+      RequireDevice(!d.ple_conv1d.empty(), l.ple_conv1d, "ple_conv1d");
+    }
+    RequireDevice(!d.router.empty(), l.router, "router");
+    RequireDevice(!d.ffn_gate_exps.empty(), l.ffn_gate_exps, "ffn_gate_exps");
+    RequireDevice(!d.ffn_up_exps.empty(), l.ffn_up_exps, "ffn_up_exps");
+    RequireDevice(!d.ffn_down_exps.empty(), l.ffn_down_exps, "ffn_down_exps");
+    RequireDevice(!d.shexp_gate.empty(), l.shexp_gate, "shexp_gate");
+    RequireDevice(!d.shexp_up.empty(), l.shexp_up, "shexp_up");
+    RequireDevice(!d.shexp_down.empty(), l.shexp_down, "shexp_down");
+    if (nextn) {
+      RequireDevice(!d.nextn_enorm.empty(), l.nextn_enorm, "nextn_enorm");
+      RequireDevice(!d.nextn_hnorm.empty(), l.nextn_hnorm, "nextn_hnorm");
+      RequireDevice(!d.nextn_fc_embedding.empty(), l.nextn_fc_embedding,
+                    "nextn_fc_embedding");
+      RequireDevice(!d.nextn_fc_hidden.empty(), l.nextn_fc_hidden,
+                    "nextn_fc_hidden");
+      RequireMixer(d.nextn_head, l.nextn_head, false);
+    }
     return d;
   }
 
   Uploaded Model(const ModelWeights& w, const MtpWeights* mtp,
                  std::uint32_t trunk_shards, const MixerHeads& heads) {
     Uploaded u;
+    {
+      std::string completeness_error;
+      if (!ValidateUploadCompleteness(w, mtp, &completeness_error)) {
+        Fail(completeness_error);
+        return u;
+      }
+    }
     // The DFlash2 drafter embeds Q8_0 rows; the trunk keeps its BF16 rows.
     if (q8_token_embd && w.token_embd.type == core::GgmlType::kBF16 &&
         w.token_embd.experts == 1 && w.token_embd.cols % 32 == 0)
@@ -906,16 +985,22 @@ struct Uploader {
     }
     u.hc_head = Mixer(w.hc_head);
     u.layers.reserve(w.layers.size());
-    for (const auto& l : w.layers) {
-      u.layers.push_back(Layer(l, heads));
+    for (std::size_t i = 0; i < w.layers.size(); ++i) {
+      u.layers.push_back(Layer(w.layers[i], heads,
+                               w.config.IsPleLayer(
+                                   static_cast<std::uint32_t>(i)),
+                               false));
       if (!ok) {
         return u;
       }
     }
     if (mtp != nullptr) {
       shard_base = trunk_shards;
-      u.mtp = Layer(mtp->block, MixerHeads::All(w.config));
+      u.mtp = Layer(mtp->block, MixerHeads::All(w.config), false, true);
     }
+    RequireDevice(!u.token_embd.empty(), w.token_embd, "token_embd");
+    RequireDevice(!u.output.empty(), w.output, "output");
+    RequireMixer(u.hc_head, w.hc_head, false);
     return u;
   }
 };

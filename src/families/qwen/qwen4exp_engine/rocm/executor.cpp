@@ -477,7 +477,8 @@ std::unique_ptr<PrefillCheckpoint> Executor::MakePrefillCheckpoint(
   view.mtp_ = source.mtp_;
   if (source.mtp_enabled_) {
     view.mtp_.position = view.position_ - 1;
-    view.mtp_.blocks = view.mtp_.position > c.indexer_top_k
+    view.mtp_.blocks = c.compress_ratio > 0 &&
+                               view.mtp_.position > c.indexer_top_k
                            ? view.mtp_.position / c.compress_ratio
                            : source.mtp_.blocks;
     if (prefix > 1)

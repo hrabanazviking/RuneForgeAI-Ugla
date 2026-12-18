@@ -192,10 +192,11 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
   std::string error;
   if (opt.force_cpu ||
       (!opt.speculative_backend.empty() && opt.speculative_backend != "mtp" &&
-       opt.speculative_backend != "dflash2") ||
+       opt.speculative_backend != "dflash2" &&
+       opt.speculative_backend != "lookup") ||
       (!opt.speculative_backend.empty() && opt.min_draft_tokens != 1)) {
     std::cerr << name
-              << " requires ROCm and supports MTP and DFlash2 with "
+              << " requires ROCm and supports MTP, DFlash2 and prompt lookup with "
                  "--min-draft-tokens 1\n";
     return nullptr;
   }
@@ -213,6 +214,7 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
                              : "",
        .dflash_model_path =
            opt.speculative_backend == "dflash2" ? opt.dflash_model_path : "",
+       .prompt_lookup = opt.speculative_backend == "lookup",
        .max_draft_tokens = opt.draft_tokens,
        .vision_model_path = opt.vision_model_path,
        .traits = &traits,
@@ -313,9 +315,10 @@ int RunQwen4expBenchmarkImpl(
   const std::size_t required_context = Qwen4expBenchContext(options);
   const bool mtp = options.speculative_backend == "mtp";
   const bool dflash = options.speculative_backend == "dflash2";
-  if (!options.speculative_backend.empty() && !mtp && !dflash) {
+  const bool lookup = options.speculative_backend == "lookup";
+  if (!options.speculative_backend.empty() && !mtp && !dflash && !lookup) {
     std::cerr << "Error: " << name
-              << " supports --speculative mtp, dflash2 or off\n";
+              << " supports --speculative mtp, dflash2, lookup or off\n";
     return 1;
   }
   if (dflash && options.dflash_model_path.empty()) {
@@ -367,6 +370,7 @@ int RunQwen4expBenchmarkImpl(
           .max_context = static_cast<std::uint32_t>(required_context),
           .mtp_model_path = mtp_path,
           .dflash_model_path = dflash ? options.dflash_model_path : "",
+          .prompt_lookup = lookup,
           .max_draft_tokens = std::max<std::uint32_t>(1, options.draft_tokens),
           .rope_scaling = rope_scaling,
           .traits = &traits,

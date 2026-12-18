@@ -70,6 +70,12 @@ struct ModelOptions {
   /// Optional DFlash2 draft model (incoai's Q4_K_M GGUF, dflash2.hpp); the
   /// alternative to `mtp_model_path`.
   std::string dflash_model_path;
+  /// Prompt-lookup speculation without a neural drafter (Q4-039): decode
+  /// cycles copy proposals from the session's own committed tokens and
+  /// verify them against the target. Off by default. With an MTP or
+  /// DFlash2 drafter present, lookup only trails the neural drafts, as
+  /// before, and this flag changes nothing.
+  bool prompt_lookup = false;
   /// Maximum proposals per cycle; acceptance history selects the length.
   std::uint32_t max_draft_tokens = kMaxMtpDraftTokens;
   std::string vision_model_path;

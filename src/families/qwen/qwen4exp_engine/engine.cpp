@@ -340,7 +340,7 @@ std::shared_ptr<Model> Model::Load(
                             options.max_context);
   exec.narrow_batch = m->PrefillThroughCapacity();
   exec.max_logit_rows =
-      m->mtp_weights_ || m->dflash_
+      m->mtp_weights_ || m->dflash_ || options.prompt_lookup
           ? static_cast<std::uint32_t>(std::min<std::uint64_t>(
                 exec.max_batch, std::uint64_t{options.max_draft_tokens} + 1))
           : 1;
@@ -357,6 +357,7 @@ std::shared_ptr<Model> Model::Load(
     exec.dflash2_layers = m->dflash_->TargetLayers();
     exec.dflash2_mixed = m->dflash_->feature() == Dflash2::Feature::kMixedRead;
   }
+  exec.prompt_lookup = options.prompt_lookup;
   exec.bf16_prefill_residual = options.traits->bf16_prefill_residual();
   exec.ops = options.ops;
   m->executor_ =
@@ -2006,6 +2007,75 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   }
   if (anchor_logprobs)
     result->logprobs.push_back(std::move(*anchor_logprobs));
+  // Q4-039: a lookup-only cycle. With prompt lookup armed and no neural
+  // drafter, copies from the session's own committed tokens are this
+  // cycle's only proposals: seed the chain with the anchor, let
+  // AppendLookup extend it, and verify exactly as a drafted cycle does
+  // (FinishDecode's audit counts the copies as lookup proposals). No copy
+  // found leaves the ordinary step below untouched. Jointly planned and
+  // head-deferred batch cycles keep the established behaviour.
+  if (model_->options_.prompt_lookup && !MtpEnabled() && !d2 && cap > 1 &&
+      !defer_head && !batch_drafts) {
+    PendingDecode trial;
+    const bool sampled = sampler.config().uses_random_sampling();
+    const bool gpu_greedy = sampler.config().temperature == 0.0F;
+    const bool gpu_verification =
+        gpu_greedy || rocm::Executor::CanCompactMtpVerification(sampler);
+    trial.chain = {anchor};
+    trial.base = static_cast<std::uint32_t>(tokens_.size());
+    trial.speculative = true;
+    trial.sampled = sampled;
+    trial.gpu_greedy = gpu_greedy;
+    trial.gpu_verification = gpu_verification;
+    trial.draft = draft_token_;
+    trial.grammar_cap = cap;
+    trial.policy_concurrency = pending->policy_concurrency;
+    trial.planned_greedy = pending->planned_greedy;
+    trial.alone = !sampled && occupancy <= 1;
+    if (sampled) {
+      trial.draft_rng = sampling::NextRandom(sampler.mutable_rng_state());
+      trial.draft_sampler = sampler.WithoutConstraint();
+      trial.draft_sampler->Accept(static_cast<sampling::TokenId>(anchor));
+    }
+    if (!gpu_verification &&
+        verify_logits_.size() < exec.max_speculative() * model_->VocabSize())
+      verify_logits_.resize(exec.max_speculative() * model_->VocabSize());
+    trial.lookup_cap = lookup_.Step(trial.base) ? cap : 0;
+    if (trial.lookup_cap != 0) {
+      if (sampled) {
+        const std::size_t source_end = SampledLookupSourceEnd();
+        const std::uint32_t request_start = lookup_.Save().request_start;
+        if (request_start != speculative::PromptLookup<>::kNoState &&
+            source_end > request_start) {
+          lookup_.Extend(
+              std::span<const std::int32_t>(tokens_).first(source_end), false);
+        } else {
+          lookup_.Extend(tokens_, true);
+        }
+      } else {
+        lookup_.Extend(tokens_, false);
+      }
+    }
+    // A copy-only cycle may verify wider than max_speculative
+    // (DecodeStep's ForwardWide), as a copy trailing MTP drafts may.
+    trial.wide = trial.lookup_cap != 0 &&
+                 (gpu_greedy || (sampled && sampler.config().seed < 0 &&
+                                 rocm::Executor::CanCompactWideVerification(
+                                     sampler, exec.max_copy_rows())));
+    const std::size_t wide_rows =
+        trial.wide ? std::min<std::size_t>(
+                         {max_tokens, room, exec.max_copy_rows(),
+                          std::max<std::size_t>(copy_rows_,
+                                                exec.max_speculative())})
+                   : 0;
+    if (wide_rows > trial.lookup_cap)
+      trial.lookup_cap = wide_rows;
+    if (trial.lookup_cap != 0 &&
+        AppendLookup(trial, stop_at_eos, 3, sampled)) {
+      *pending = std::move(trial);
+      return true;
+    }
+  }
   if ((!MtpEnabled() && !d2) || width < 2) {
     if (MtpEnabled() && !defer_head &&
         !DraftCatchUp(anchor, false, error_msg)) {

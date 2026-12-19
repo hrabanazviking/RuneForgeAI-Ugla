@@ -271,6 +271,20 @@ add_test(NAME qwen4exp.feasibility_1m COMMAND qwen4exp_feasibility_1m_test)
 set_tests_properties(qwen4exp.feasibility_1m PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-060 gate: long-context soak, Phase 7 closer -- full-depth Sync
+# AT the 1,048,576 window with MemAvailable sampled before load /
+# after create / at depth, sustained decode at past-native depth
+# with a MemAvailable + tok/s time series (leak/creep check),
+# split-vs-whole fidelity at full depth, and the structured
+# capitals probe answered at depth. Verdict in Q4-060_RECORD.md.
+add_executable(qwen4exp_long_context_soak_test long_context_soak_test.cpp)
+target_include_directories(qwen4exp_long_context_soak_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_long_context_soak_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.long_context_soak COMMAND qwen4exp_long_context_soak_test)
+set_tests_properties(qwen4exp.long_context_soak PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

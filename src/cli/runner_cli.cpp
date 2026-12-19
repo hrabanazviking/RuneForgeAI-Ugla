@@ -73,8 +73,11 @@ bool LoadBackend(server::InferenceBackend* backend, const Options& opt,
   // opt.state_budget_bytes into TextRunnerOptions, which is the aggregate
   // load() hands to the provider's runner factory. The {} ram_cache
   // argument is a different budget (RAM checkpoint cache) and stays {}.
+  // MC10-R2: the M4 wiring lineage inserted MemoryBudgetOptions into
+  // load() between the RAM cache options and enable_yarn; the CLI
+  // passes {} (knob unset -- the prompt/bench road stays ungoverned).
   const bool loaded = backend->load(
-      opt.model_path, &error, 0, 1, {}, {}, {}, vision_model, {}, false,
+      opt.model_path, &error, 0, 1, {}, {}, {}, vision_model, {}, {}, false,
       [&](const ext::TextProvider& provider, const core::GgufReader*,
           ext::TextRunnerOptions* options, std::string* message) {
         return PrepareRunnerOptions(opt, provider, options, message);

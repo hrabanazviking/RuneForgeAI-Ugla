@@ -258,6 +258,19 @@ add_test(NAME qwen4exp.depth_slope COMMAND qwen4exp_depth_slope_test)
 set_tests_properties(qwen4exp.depth_slope PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# Q4-059 gate: 1M feasibility verdict -- YaRN engagement past
+# native (factor 4.0 at 1,048,576), engine ledger read directly at
+# 1,048,576, a real Sync at intermediate past-native depth 409,600
+# with MemAvailable sampled, and split-vs-whole fidelity at that
+# depth. Verdict stated in Q4-059_RECORD.md from these numbers.
+add_executable(qwen4exp_feasibility_1m_test feasibility_1m_test.cpp)
+target_include_directories(qwen4exp_feasibility_1m_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_feasibility_1m_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.feasibility_1m COMMAND qwen4exp_feasibility_1m_test)
+set_tests_properties(qwen4exp.feasibility_1m PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-024 gate: GDN / DeltaNet kernels of the ported qwen4exp_engine
 # (kernels_gdn) vs the test's in-test FP64 scalar oracles (upstream
 # gdn_ops_test.cpp @ 3a21d3c3, verbatim; see the record). Upstream links

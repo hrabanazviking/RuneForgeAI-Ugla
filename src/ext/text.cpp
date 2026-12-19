@@ -42,6 +42,8 @@ std::optional<std::size_t> ParseStateBudgetOption(std::string_view text,
     return std::nullopt;
   }
   return bytes;
+}
+
 std::optional<MemoryBudgetOptions> ParseMemoryBudgetOption(
     std::string_view text, std::size_t gtt_total_bytes, std::string* error) {
   const auto fail = [error](const std::string& message) {

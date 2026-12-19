@@ -6,11 +6,28 @@
 // no world-reading, no threshold literals (every number comes from
 // MemoryGovernorConfig), no exceptions -- refusals are VALUES.
 //
-// F11 semantics, in one sentence: when the SHED_2 q4_0 override (or any
-// usage rule) decides a dtype the support probe does not support, the
-// decision still returns that dtype with dtype_supported=false
-// recorded explicitly, and the KV-03 admission path -- never this
-// function -- applies the config's refuse/queue action to it.
+// F11 semantics, REVISED by the M5 second-blocker slice (founder-
+// directed, MC9-R2 verdict 2026-12-19): the original rule -- return the
+// demanded dtype with dtype_supported=false and let KV-03 refuse or
+// queue it -- LIVELOCKED at the 128k sweep leg: the demand is re-
+// evaluated on every scheduler turn, so a persistent unsupported demand
+// refused forever at ~900 log lines/s and the request neither
+// completed nor failed. The policy now capability-gates its own
+// demand inside AdmissionDtype: the admitted dtype is the highest
+// SUPPORTED dtype at or below the ladder's demand, the demand itself
+// is recorded (demanded_dtype), and the gate event is flagged
+// (capability_gated) so KV-03 logs the rung-skip ONCE per admission.
+// The dtype rung is inert, not removed: when the KQ kernel program
+// lands and the probe reports q8_0/q4_0 support, this same code stamps
+// the demanded dtype with no admission-path change. dtype_supported
+// is false only when NO dtype at or below the demand is servable
+// (fp16 unsupported -- a build that cannot serve at all); only then
+// does KV-03 apply the config's refuse/queue action, to that residual
+// case alone. This supersedes W07 section 5.3's no-substitution rule
+// for the unsupported-demand case: the substitution W07 feared was a
+// SILENT one (stamp q4_0, run fp16, charge q4_0 prices); here the
+// stamp, the charge and the log all name the admitted dtype, and the
+// demand is on the record beside them.
 
 #include <cstddef>
 #include <cstdint>
@@ -78,9 +95,18 @@ enum class AdmissionStatus {
 struct AdmissionDecision {
   AdmissionStatus status = AdmissionStatus::kRefusedStaleSnapshot;
   KvDtype dtype = KvDtype::kFp16;  // valid iff status == kAdmitted
-  // F11: explicit record of whether the decided dtype is executable by
-  // this build. False does NOT change the status here; KV-03 applies
-  // the configured refuse/queue action. Never a silent substitution.
+  // The ladder's demand BEFORE the capability gate (the usage rules /
+  // SHED_2 override alone). Equal to dtype unless capability_gated.
+  KvDtype demanded_dtype = KvDtype::kFp16;
+  // True when the demanded dtype is unsupported and dtype is the
+  // highest servable dtype at or below the demand. KV-03 logs the
+  // rung-skip once per admission from this flag -- the skip is on the
+  // record, never silent.
+  bool capability_gated = false;
+  // F11 revised: whether the ADMITTED dtype is executable by this
+  // build. After the capability gate this is false only when no
+  // servable dtype exists at or below the demand; only then does
+  // KV-03 apply the configured refuse/queue action.
   bool dtype_supported = true;
   // Audit: which usage series decided this (Gate 0 frozen formula).
   // Always "memgetinfo_prospective" for governor-fed decisions.
@@ -91,9 +117,15 @@ struct AdmissionDecision {
 /// First-match order (W10 4.1 / W07 2.2): stale/invalid => refuse;
 /// usage >= S => refuse; admission_hold => refuse; rung == kShed2 =>
 /// q4_0 REGARDLESS of usage; usage_fraction_of_T >= dtype_q4_fraction
-/// => q4_0; >= dtype_q8_fraction => q8_0; else fp16. Comparisons are
-/// >= (boundary behaviour is spec). NO hysteresis in this function --
-/// hysteresis is the ladder's; a stamp is taken once and cannot flap.
+/// => q4_0; >= dtype_q8_fraction => q8_0; else fp16. That first-match
+/// result is the ladder's DEMAND. The capability gate then reduces it
+/// to the highest dtype at or below the demand that the support probe
+/// can execute (demanded_dtype / capability_gated record the step);
+/// the policy never demands a dtype the build cannot serve, and the
+/// demand lights up unchanged when the probe reports support.
+/// Comparisons are >= (boundary behaviour is spec). NO hysteresis in
+/// this function -- hysteresis is the ladder's; a stamp is taken once
+/// and cannot flap.
 [[nodiscard]] inline AdmissionDecision AdmissionDtype(
     const HeadroomSnapshot& snap, PressureRung rung, bool admission_hold,
     const MemoryGovernorConfig& cfg, const KvDtypeSupport& support,
@@ -123,6 +155,18 @@ struct AdmissionDecision {
     out.dtype = KvDtype::kQ8_0;
   else
     out.dtype = KvDtype::kFp16;
+  out.demanded_dtype = out.dtype;
+  // Capability gate (M5 second-blocker ruling): walk down from the
+  // demand to the highest servable dtype at or below it. Stops at fp16
+  // even when fp16 itself is unsupported -- that residue (no servable
+  // dtype at all) keeps dtype_supported=false and is the only case the
+  // KV-03 refuse/queue gate still sees.
+  while (!Supports(support, out.dtype)) {
+    if (out.dtype == KvDtype::kFp16) break;
+    out.dtype = out.dtype == KvDtype::kQ4_0 ? KvDtype::kQ8_0
+                                            : KvDtype::kFp16;
+    out.capability_gated = true;
+  }
   out.dtype_supported = Supports(support, out.dtype);
   return out;
 }
@@ -149,15 +193,16 @@ struct AdmissionDecision {
   return "unknown";
 }
 
-/// What the admission path does with a finished decision (KV-03,
-/// W07 section 5.3). A decision the ladder refused (status !=
-/// kAdmitted) stays refused. An admitted decision whose dtype the
-/// support probe cannot execute follows the config's unsupported
-/// action -- kRefuse (retryable refusal now) or kQueue (the request
-/// waits and the decision is RE-TAKEN from the fresh publication at
-/// each re-evaluation, bounded by max_state_wait). Substitution of a
-/// different dtype is forbidden in both directions and has no
-/// enumerator here by construction.
+/// What the admission path does with a finished decision (KV-03).
+/// A decision the ladder refused (status != kAdmitted) stays refused.
+/// Since the M5 second-blocker ruling, AdmissionDtype capability-
+/// gates its own demand, so an admitted decision reaches this gate
+/// with dtype_supported=false ONLY when no servable dtype exists at
+/// or below the demand (fp16 unsupported: the build cannot serve).
+/// That residue follows the config's unsupported action -- kRefuse
+/// (retryable refusal now) or kQueue (the request waits and the
+/// decision is RE-TAKEN from the fresh publication at each
+/// re-evaluation, bounded by max_state_wait).
 enum class UnsupportedGate { kAdmit, kRefuseUnsupported, kQueueUnsupported };
 
 [[nodiscard]] constexpr UnsupportedGate GateUnsupportedDecision(

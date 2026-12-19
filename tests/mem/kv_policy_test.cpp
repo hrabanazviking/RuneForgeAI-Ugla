@@ -136,15 +136,51 @@ int main() {
               AdmissionStatus::kRefusedHeld,
           "dtype admission_hold refuses held");
   }
-  // F11: unsupported decided dtype recorded explicitly, never substituted.
+  // F11 REVISED (M5 second-blocker ruling): the demand is capability-
+  // gated inside AdmissionDtype -- the admitted dtype is the highest
+  // servable dtype at or below the demand, the demand is recorded,
+  // and the gate step is flagged. The rung lights up unchanged when
+  // the probe reports support (the full-support table above).
   {
     const auto d = at(0.50, PressureRung::kShed2, false, fp16_only);
     Check(d.status == AdmissionStatus::kAdmitted &&
-              d.dtype == KvDtype::kQ4_0 && !d.dtype_supported,
-          "F11 SHED_2 q4_0 unsupported recorded, not substituted");
+              d.demanded_dtype == KvDtype::kQ4_0 &&
+              d.dtype == KvDtype::kFp16 && d.dtype_supported &&
+              d.capability_gated,
+          "F11r SHED_2 q4_0 demand gated to fp16 under fp16-only probe");
+    const auto d85 = at(0.85, PressureRung::kShed1, false, fp16_only);
+    Check(d85.demanded_dtype == KvDtype::kQ8_0 &&
+              d85.dtype == KvDtype::kFp16 && d85.dtype_supported &&
+              d85.capability_gated,
+          "F11r q8_0 demand at 0.85T gated to fp16");
     const auto ok = at(0.50, PressureRung::kNormal, false, fp16_only);
-    Check(ok.dtype == KvDtype::kFp16 && ok.dtype_supported,
-          "F11 fp16 supported under fp16-only probe");
+    Check(ok.dtype == KvDtype::kFp16 && ok.dtype_supported &&
+              ok.demanded_dtype == KvDtype::kFp16 && !ok.capability_gated,
+          "F11r fp16 demand under fp16-only probe is not a gate step");
+    // Partial support: q8_0 servable, q4_0 not -- a q4_0 demand lands
+    // on q8_0, the highest servable dtype at or below the demand.
+    const KvDtypeSupport q8_only{true, true, false};
+    const auto part = at(0.90, PressureRung::kShed1, false, q8_only);
+    Check(part.demanded_dtype == KvDtype::kQ4_0 &&
+              part.dtype == KvDtype::kQ8_0 && part.dtype_supported &&
+              part.capability_gated,
+          "F11r q4_0 demand gated to q8_0 under q8-only probe");
+    const auto part2 = at(0.50, PressureRung::kShed2, false, q8_only);
+    Check(part2.demanded_dtype == KvDtype::kQ4_0 &&
+              part2.dtype == KvDtype::kQ8_0 && part2.capability_gated,
+          "F11r SHED_2 q4_0 demand gated to q8_0 under q8-only probe");
+    // Full support: no gate step anywhere (the demand IS the stamp).
+    const auto full = at(0.90, PressureRung::kShed1, false, all);
+    Check(full.demanded_dtype == KvDtype::kQ4_0 &&
+              full.dtype == KvDtype::kQ4_0 && !full.capability_gated,
+          "F11r full support: demanded == admitted, no gate step");
+    // No servable dtype at all: the residue keeps dtype_supported
+    // false for the KV-03 refuse/queue gate -- the only case it sees.
+    const KvDtypeSupport none{false, false, false};
+    const auto dead = at(0.85, PressureRung::kShed1, false, none);
+    Check(dead.status == AdmissionStatus::kAdmitted &&
+              !dead.dtype_supported,
+          "F11r no servable dtype: dtype_supported stays false");
   }
   // Monotonicity sweep under NORMAL (no oscillation bands).
   {

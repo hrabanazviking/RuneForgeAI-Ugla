@@ -33,8 +33,13 @@
 
 namespace gufo::mem {
 
-/// What an admission does when its decided KV dtype has no kernel
-/// support (W07 section 5.3). Never a silent substitution.
+/// What an admission does when NO servable KV dtype exists at or
+/// below the ladder's demand. Since the M5 second-blocker ruling,
+/// AdmissionDtype capability-gates the demand to the highest
+/// supported dtype, so this action is reachable only when even fp16
+/// is unsupported (a build that cannot serve at all). The gated
+/// admission itself is never silent: the stamp, the charge and the
+/// once-per-admission rung-skip log all name the admitted dtype.
 enum class KvUnsupportedAction { kRefuse, kQueue };
 
 struct MemoryGovernorConfig {

@@ -19,6 +19,7 @@
 #include "src/mem/account.hpp"
 #include "src/mem/budget.hpp"
 #include "src/mem/ledger.hpp"
+#include "src/core/hip/state_region.hpp"
 #if defined(ENGINE_ENABLE_HIP)
 #include "src/core/hip/expert_stream/store.hpp"
 #endif
@@ -2236,6 +2237,17 @@ void TextRunnerPool::SetKvGovernorConfig(mem::MemoryGovernorConfig config) {
       std::make_unique<KvShedder>(ShedConfigFrom(config));
 }
 
+std::size_t TextRunnerPool::ReleaseIdlePromiseReservations() {
+  std::size_t released = 0;
+  for (const auto& region : mem::Region::AllRegions()) {
+    if (const auto account = region->account())
+      if (account->charged_bytes() != 0 || account->need_tokens() != 0)
+        continue;  // serving an admitted/active session: never touched
+    released += region->ReleaseReservation();
+  }
+  return released;
+}
+
 std::optional<ShedStepResult> TextRunnerPool::ShedKvOneStep(
     mem::PressureRung rung, std::chrono::steady_clock::time_point now) {
   std::unique_ptr<KvShedder>* shedder;
@@ -2247,6 +2259,22 @@ std::optional<ShedStepResult> TextRunnerPool::ShedKvOneStep(
   // Victim collection + the step run on the scheduler thread (the
   // only caller); kv_mutex guards only the shedder's existence.
   auto victims = impl_->component_cache->CollectShedVictims();
+  if (rung == mem::PressureRung::kShed2 && victims.empty()) {
+    // Tier P (M5 unblock-3): Tier A/B enumerate ADMITTED sessions'
+    // committed frontiers, so a promise-driven SHED_2 with no admitted
+    // session has no victim by construction. Release idle pool
+    // regions' uncommitted reservations instead -- the only bytes that
+    // can lower the prospective series here -- until no idle
+    // reservation remains (ReleaseReservation gives back each region's
+    // uncommitted part in one pass, so one pass is the bounded loop).
+    if (const std::size_t released = ReleaseIdlePromiseReservations())
+      Logger::Info("memory",
+                   "event=kv_shed_promise_release rung=shed_2 step_bytes=" +
+                       std::to_string(released) +
+                       " outstanding_bytes=" +
+                       std::to_string(
+                           mem::StateLedger::Process().OutstandingBytes()));
+  }
   return (*shedder)->ShedOneStep(ShedEvaluation{rung, now},
                                   std::move(victims));
 }

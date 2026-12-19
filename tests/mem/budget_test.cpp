@@ -123,10 +123,50 @@ void LoweringOnlyBlocksNewClaims() {
 
 }  // namespace
 
+void RefreshInputBreaksPeriod2() {
+  // M5 unblock-3 (F3): the refresh input must be the RAW device free.
+  // The old input -- MemGetInfo free, net of outstanding -- is a
+  // function of the very cap being recomputed (outstanding is clamped
+  // by that cap), which made the cap oscillate period-2 at 250 ms in
+  // the MC9-R3 262k leg. Reproduced in miniature on a local ledger:
+  // raw reserved far above any cap, committed fixed.
+  gufo::mem::StateLedger ledger;
+  const auto budget = ComputeMemoryBudget(80 * kGiB);
+  ledger.AddReserved(300 * kGiB);
+  ledger.AddMapped(8 * kGiB);  // committed
+  constexpr std::uint64_t kRawFree = 38 * kGiB;  // physical, cap-free
+  // The old (net) input moves when only the cap moves: the defect.
+  ledger.SetPromiseCap(6 * kGiB);
+  const auto net_low_cap = kRawFree - ledger.OutstandingBytes();
+  ledger.SetPromiseCap(38 * kGiB);
+  const auto net_high_cap = kRawFree - ledger.OutstandingBytes();
+  Expect(net_low_cap != net_high_cap,
+         "net-of-outstanding input is cap-dependent (the oscillator)");
+  // The F3 input -- net + outstanding, i.e. the raw free -- is the
+  // same at both caps, and consecutive refreshes fed it agree exactly:
+  // no alternation with outstanding > 0 and unchanged physical inputs.
+  const auto input_at = [&] {
+    return (kRawFree - ledger.OutstandingBytes()) +
+           ledger.OutstandingBytes();
+  };
+  ledger.SetPromiseCap(6 * kGiB);
+  const auto cap1 = RefreshedPromiseCap(budget, input_at(), 0);
+  assert(cap1);
+  ledger.SetPromiseCap(*cap1);
+  const auto cap2 = RefreshedPromiseCap(budget, input_at(), 0);
+  assert(cap2);
+  Expect(*cap1 == *cap2 && input_at() == kRawFree,
+         "raw-free refresh input is stable across consecutive refreshes");
+  ledger.SetPromiseCap(0);
+  ledger.RemoveMapped(8 * kGiB);
+  ledger.RemoveReserved(300 * kGiB);
+}
+
 int main() {
   BudgetMath();
   RefreshMath();
   LoweringOnlyBlocksNewClaims();
+  RefreshInputBreaksPeriod2();
   std::cout << "mem_budget_test: all checks passed\n";
   return 0;
 }

@@ -186,6 +186,65 @@ void Accounting() {
 // A session's account charges its regions' pages under a promise cap:
 // writes past it fail, map-ahead stops at the need, trimming unmaps the
 // pages rows no longer use and keeps the rows that remain readable.
+// M5 unblock-3 (F2, Tier P): an idle region's uncommitted reservation
+// can be released back to the ledger (outstanding falls by exactly the
+// released bytes, committed pages untouched), a second release is a
+// no-op, and the reservation is re-charged lazily in full when the
+// region next maps a page. The pool tier's admitted-session guard
+// reads region->account()'s claim, asserted here on a claimed region.
+void PromiseReleaseTier() {
+  auto& ledger = StateLedger::Process();
+  std::string error;
+  const auto before = ledger.Totals();
+  // A cap left by an earlier scenario could clamp reserved below this
+  // test's region, hiding the release from outstanding entirely (the
+  // ledger's min(reserved, cap) clamp): run under a cap that cannot
+  // bind here, and restore the previous one at the end.
+  const std::size_t saved_cap = ledger.PromiseCap();
+  ledger.SetPromiseCap(before.reserved_bytes + (64u << 20));
+  {
+    auto idle =
+        Region::Create({.row_bytes = 4096, .rows = 4096}, &error);  // 16 MiB
+    assert(idle && idle->demand_mapped());
+    assert(idle->Ensure(512, &error));  // one page mapped (committed)
+    const auto promised = ledger.Totals();
+    const std::size_t released = idle->ReleaseReservation();
+    assert(released == (16u << 20) - kPageBytes);
+    const auto after_release = ledger.Totals();
+    // Outstanding falls by the release, floored at zero: the pool's
+    // warmed (pooled) pages count as committed in the ledger, so a
+    // release larger than the outstanding term lands exactly on 0.
+    assert(after_release.outstanding_bytes ==
+           (promised.outstanding_bytes > released
+                ? promised.outstanding_bytes - released
+                : 0));
+    assert(after_release.reserved_bytes ==
+           promised.reserved_bytes - released);
+    assert(after_release.mapped_bytes == promised.mapped_bytes);
+    assert(idle->ReleaseReservation() == 0);  // nothing left to release
+    // Lazy re-reserve: mapping another page charges the full
+    // reservation again before the page lands.
+    assert(idle->Ensure(1024, &error));
+    assert(ledger.Totals().reserved_bytes == promised.reserved_bytes);
+  }
+  {
+    // A region serving a claimed account exposes the claim the pool
+    // tier's guard checks (charged > 0): such regions are never
+    // released by ReleaseIdlePromiseReservations.
+    auto account = std::make_shared<gufo::mem::StateAccount>(/*margin_tokens=*/0);
+    auto active = Region::Create({.row_bytes = 4096, .rows = 4096}, &error,
+                                  account, /*tokens_per_row=*/1);
+    assert(active && active->demand_mapped());
+    assert(account->Claim(1024));
+    assert(active->account() == account);
+    assert(active->account()->charged_bytes() > 0 ||
+           active->account()->need_tokens() > 0);
+  }
+  const auto after = ledger.Totals();
+  assert(after.reserved_bytes == before.reserved_bytes);
+  ledger.SetPromiseCap(saved_cap);
+}
+
 void SharedAccount() {
   using gufo::mem::StateAccount;
   auto& ledger = StateLedger::Process();
@@ -966,6 +1025,7 @@ int main() {
   DroppedCopyAfterDirectBarrier();
   UnqueuedAliasStaysMapped();
   FullScratch();
+  PromiseReleaseTier();
   MapAhead();
   GraphAcrossGrowth();
   SharedPages();

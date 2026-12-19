@@ -1580,22 +1580,78 @@ struct TextGenerationScheduler::Impl {
         ++it;
         continue;
       }
+      // Bounded admission wait (M5 unblock-3, F1): the MC4 pause-wait
+      // bound was checked only in ExtendDecodeState's scan of the
+      // mid-decode `paused` deque, which an admission waiter never
+      // enters -- so this wait was literally unbounded (MC9-R3: one
+      // state_wait, 536 s, zero state_wait_bound_exceeded against a
+      // 30 s bound). The anchor is the waiter's existing park start
+      // (memory_wait_start, set once at park, never reset here). On
+      // expiry: one promise-release escalation pass and one retry
+      // (below); if the waiter still cannot be admitted, the wait ends
+      // in the designed honest retryable failure, with
+      // state_wait_bound_exceeded emitted exactly once for this waiter
+      // (LogStateWaitBound, which also counts state_wait_bounds).
+      const auto now = Clock::now();
+      const bool past_bound =
+          request->memory_wait_start &&
+          StateWaitBoundExceeded(*request->memory_wait_start, now,
+                                 scheduler_policy.memory_pause_max_wait);
+      if (past_bound && !request->shed_escalation_requested) {
+        // The escalation's one pass for this wait episode: release idle
+        // un-admitted pool reservations (Tier P), then the ordinary
+        // retry below is the escalation's retry.
+        request->shed_escalation_requested = true;
+        (void)runner_pool->ReleaseIdlePromiseReservations();
+      }
+      const auto expire_waiter = [&] {
+        const double waited_ms =
+            std::chrono::duration<double, std::milli>(
+                Clock::now() - *request->memory_wait_start)
+                .count();
+        LogStateWaitBound(*request, waited_ms, "expired", std::nullopt);
+        CompleteFailure(
+            request,
+            std::make_exception_ptr(TextGenerationError(
+                TextGenerationErrorCode::kMemoryPressure,
+                "shared session state wait at admission exceeded its "
+                "bound; the request may be retried")));
+        it = waiting.erase(it);
+      };
+      const auto release_waiter = [&] {
+        if (past_bound) {
+          const double waited_ms =
+              std::chrono::duration<double, std::milli>(
+                  Clock::now() - *request->memory_wait_start)
+                  .count();
+          LogStateWaitBound(*request, waited_ms, "reclaimed", std::nullopt);
+        }
+        LogStateWait(*request, "state_wait_end");
+        request->memory_waiting = false;
+        request->shed_escalation_requested = false;
+        ++it;
+      };
       if (!runner_pool->shared_state()) {
         // Parked by the pressure admission hold only (no shared state to
         // reserve): stays parked while the hold stands; when it lifts,
         // the waiter is simply released back to the admission loop.
-        if (PressureAdmissionHold())
+        if (PressureAdmissionHold()) {
+          if (past_bound) {
+            expire_waiter();
+            continue;
+          }
           return;
-        LogStateWait(*request, "state_wait_end");
-        request->memory_waiting = false;
-        ++it;
+        }
+        release_waiter();
         continue;
       }
       try {
         if (ReserveState(request)) {
-          LogStateWait(*request, "state_wait_end");
-          request->memory_waiting = false;
-          ++it;
+          release_waiter();
+          continue;
+        }
+        if (past_bound) {
+          expire_waiter();
           continue;
         }
         return;
@@ -1649,7 +1705,15 @@ struct TextGenerationScheduler::Impl {
             .count(),
         std::memory_order_release);
     if (const auto heap_free = pressure_governor->Latest().heap_free_bytes)
-      (void)runner_pool->RefreshMemoryBudgetCap(*heap_free);
+      // M5 unblock-3 (F3): feed the refresh the RAW device free. The
+      // snapshot's heap_free is net of the ledger's outstanding promise
+      // (MemGetInfo's LessOutstanding), and outstanding is itself
+      // clamped by the cap being recomputed -- a period-2 feedback loop
+      // (cap_next ~= K - cap) that pinned SHED_2 by breaking the ladder
+      // exit dwell every 250 ms. Adding OutstandingBytes() back undoes
+      // LessOutstanding for this one input; the cap formula is unchanged.
+      (void)runner_pool->RefreshMemoryBudgetCap(
+          *heap_free + mem::StateLedger::Process().OutstandingBytes());
   }
 
   /// Keeps each decoding request's claim ahead of its position. A request
@@ -1944,8 +2008,11 @@ struct TextGenerationScheduler::Impl {
         // true iff the rung is SHED_2 -- which includes usage >= S
         // (hard stop), forced SHED_2 by the ladder. While held, no
         // ReserveState is attempted: the request parks exactly as a
-        // failed reservation parks (memory_waiting, FIFO), and MC4's
-        // bounded pause-wait machinery is the waiter's bound surface.
+        // failed reservation parks (memory_waiting, FIFO), and the
+        // waiter's bound surface is UpdateMemoryWaiters' own bound
+        // check (M5 unblock-3): MC4's bounded pause-wait machinery in
+        // ExtendDecodeState scans only the mid-decode `paused` deque,
+        // which an admission waiter never enters.
         const auto admit_rung = CurrentPressureRung();
         (void)admit_rung;
         const bool pressure_hold = PressureAdmissionHold();

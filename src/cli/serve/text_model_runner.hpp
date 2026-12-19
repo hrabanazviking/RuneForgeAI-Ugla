@@ -313,6 +313,16 @@ public:
   /// caller (W10 4.2 refusal semantics, escalation included).
   [[nodiscard]] std::optional<ShedStepResult> ShedKvOneStep(
       mem::PressureRung rung, std::chrono::steady_clock::time_point now);
+  /// Shed promise tier (M5 unblock-3, Tier P): releases the UNCOMMITTED
+  /// ledger reservations of idle, never-admitted (or fully idle) pool
+  /// regions -- the promise bytes the prospective series charges at
+  /// load -- so prospective usage can actually fall at SHED_2. A region
+  /// serving an admitted/active session (its account holds a claim) is
+  /// NEVER touched. Released reservations are re-charged lazily by the
+  /// region itself the next time it maps a page. Returns the total
+  /// bytes released. Ledger accounting only: no page is unmapped
+  /// (trimming committed pages would RAISE outstanding, ledger.hpp).
+  [[nodiscard]] std::size_t ReleaseIdlePromiseReservations();
   /// KV-08/KV-07 producer seam: the admission dtype currently in
   /// force -- the dtype of the most recent governed admission stamp
   /// (KV-03). Null until the first governed admission publishes one.

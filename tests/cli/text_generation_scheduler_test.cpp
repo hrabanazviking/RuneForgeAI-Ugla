@@ -4381,6 +4381,86 @@ void TestSharedStatePausesThenPreempts() {
          "both requests paused before one was stopped");
 }
 
+// M5 unblock-3 (F1): an ADMISSION waiter parked past
+// memory_pause_max_wait expires to the honest retryable failure
+// (kMemoryPressure), with the bound counted exactly once for that
+// waiter -- the bound MC4 wired only for mid-decode pauses. A second
+// scenario then exercises the mid-decode pause path (iv) under the
+// same bound: the pause escalation is unchanged.
+void TestAdmissionWaitBoundExpires() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 32768;  // 32 pages at full context
+  control->shared_fixed_bytes = 24 * gufo::mem::kPageBytes;
+  control->shared_full_sessions = 2;  // shared cap: 40 pages of claim
+  TextSchedulerPolicy policy;
+  policy.memory_pause_max_wait = std::chrono::milliseconds(100);
+  auto scheduler = MakeScheduler(control, 3, 0, policy);
+  const auto shared = scheduler->SharedStateSnapshot();
+  Expect(shared && shared->shared_bytes == 40 * gufo::mem::kPageBytes,
+         "shared cap holds forty pages of claim");
+  // The holder claims nine pages at admission and decodes toward the
+  // context end (its full claim fits the cap, so it completes).
+  auto holder = scheduler->Submit(LabeledPrompt(20, 1000), 0, 0.0F);
+  // The waiter's 33-page claim cannot fit beside the holder's: it
+  // parks at admission and must expire at the bound, retryably.
+  auto waiter = scheduler->Submit(LabeledPrompt(21, 32000), 1, 0.0F);
+  bool expired = false;
+  try {
+    (void)waiter.Wait();
+  } catch (const TextGenerationError& error) {
+    expired = error.code() == TextGenerationErrorCode::kMemoryPressure &&
+              error.http_status() == 503 && error.retryable();
+  }
+  Expect(expired,
+         "admission waiter past its bound fails retryably (memory_pressure)");
+  const auto after_waiter = scheduler->SharedStateSnapshot();
+  Expect(after_waiter && after_waiter->waits >= 1 &&
+             after_waiter->wait_bounds == 1,
+         "bound emitted exactly once for the admission waiter");
+  const auto holder_result = holder.Wait();
+  Expect(!holder_result.cancelled &&
+             holder_result.tokens.size() == 32768 - 1000,
+         "the holder is undisturbed and completes");
+}
+
+// (iv) The mid-decode pause path under the same bound, in the
+// PausesThenPreempts shape: both requests pause, the bound fires, and
+// the youngest is preempted retryably -- behaviour unchanged by F1.
+void TestPauseWaitBoundStillPreempts() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 32768;
+  control->shared_fixed_bytes = 8 * gufo::mem::kPageBytes;
+  control->shared_full_sessions = 2;
+  TextSchedulerPolicy policy;
+  policy.memory_pause_max_wait = std::chrono::milliseconds(100);
+  auto scheduler = MakeScheduler(control, 4, 0, policy);
+  control->block_prefill_label = 1;
+  auto hold = scheduler->Submit({1, 2}, 1, 0.0F);
+  control->WaitForPrefill(1);
+  auto older = scheduler->Submit(LabeledPrompt(20, 1000), 0, 0.0F);
+  auto younger = scheduler->Submit(LabeledPrompt(21, 1000), 0, 0.0F);
+  control->ReleasePrefill();
+  (void)hold.Wait();
+  const auto first = older.Wait();
+  Expect(!first.cancelled && first.tokens.size() == 32768 - 1000,
+         "the older request decodes to the end of the context");
+  bool preempted = false;
+  try {
+    (void)younger.Wait();
+  } catch (const TextGenerationError& error) {
+    preempted = error.code() == TextGenerationErrorCode::kMemoryPressure &&
+                error.http_status() == 503 && error.retryable();
+  }
+  Expect(preempted, "the younger paused request stops retryably");
+  const auto after = scheduler->SharedStateSnapshot();
+  // In this shape the all-paused preemption (Run's rule, pre-M5)
+  // fires before the 100 ms bound lapses -- wait_bounds may stay 0 --
+  // which is itself the unchanged behaviour: two pauses, exactly one
+  // retryable preemption, the older request completing.
+  Expect(after && after->pauses >= 2 && after->preemptions == 1,
+         "pause-path behaviour unchanged (two pauses, one preempt)");
+}
+
 void TestPromptStateAdmissionBudget() {
   auto control = std::make_shared<FakeControl>();
   control->max_context = 256;
@@ -4680,6 +4760,8 @@ int main() {
   TestZeroPendingLimitsAdmitOnlyFreeSessions();
   TestSharedStateWaitsInOrder();
   TestSharedStatePausesThenPreempts();
+  TestAdmissionWaitBoundExpires();
+  TestPauseWaitBoundStillPreempts();
   TestRestoreCopiesRunBesideDecoders();
   TestPromptStateAdmissionBudget();
   TestPromptAdmissionTracksLiveHeadroom();

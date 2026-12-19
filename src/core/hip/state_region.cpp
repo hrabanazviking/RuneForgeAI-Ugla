@@ -60,6 +60,46 @@ std::shared_ptr<Region> Region::Find(const void* address) {
              : nullptr;
 }
 
+std::vector<std::shared_ptr<Region>> Region::AllRegions() {
+  std::vector<std::shared_ptr<Region>> out;
+  const std::lock_guard lock(registry_mutex);
+  out.reserve(registry->size());
+  for (const auto& [base, region] : *registry) {
+    (void)base;
+    if (auto live = region->weak_from_this().lock())
+      out.push_back(std::move(live));
+  }
+  return out;
+}
+
+std::size_t Region::ReleaseReservation() {
+  if (!pool_)
+    return 0;
+  const std::size_t committed = mapped_bytes();
+  std::size_t accounted =
+      reservation_accounted_.load(std::memory_order_relaxed);
+  while (accounted > committed) {
+    if (reservation_accounted_.compare_exchange_weak(
+            accounted, committed, std::memory_order_relaxed)) {
+      StateLedger::Process().RemoveReserved(accounted - committed);
+      return accounted - committed;
+    }
+  }
+  return 0;
+}
+
+void Region::ReReserveFull() {
+  std::size_t accounted =
+      reservation_accounted_.load(std::memory_order_relaxed);
+  while (accounted < reserved_bytes_) {
+    if (reservation_accounted_.compare_exchange_weak(
+            accounted, reserved_bytes_, std::memory_order_relaxed)) {
+      StateLedger::Process().AddReserved(reserved_bytes_ - accounted);
+      return;
+    }
+  }
+}
+
 bool DemandMapped() {
   int device = 0;
   if (hipGetDevice(&device) != hipSuccess) {
@@ -118,6 +158,8 @@ std::shared_ptr<Region> Region::Create(
         (*registry)[region->base_] = region.get();
       }
       StateLedger::Process().AddReserved(region->reserved_bytes_);
+      region->reservation_accounted_.store(region->reserved_bytes_,
+                                           std::memory_order_relaxed);
       region->pool_->Warm(region->reserved_bytes_);
       if (account) {
         region->account_ = account;
@@ -172,7 +214,8 @@ Region::~Region() {
   UnmapMarked(mapped_, false);
   (void)hipGetLastError();
   freed_at.store(RemapBarrier::Stamp(), std::memory_order_release);
-  StateLedger::Process().RemoveReserved(reserved_bytes_);
+  StateLedger::Process().RemoveReserved(
+      reservation_accounted_.load(std::memory_order_relaxed));
   (void)hipMemAddressFree(base_, pages_.size() * kPageBytes);
 }
 
@@ -590,6 +633,9 @@ void Region::TrimTo(std::size_t rows) {
 }
 
 bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
+  // Lazy re-reserve: a region whose idle reservation the shed promise
+  // tier released charges it again in full before it maps another page.
+  ReReserveFull();
   auto& ledger = StateLedger::Process();
   const auto& access = pool_->access();
   std::size_t run_begin = 0, run_end = 0;

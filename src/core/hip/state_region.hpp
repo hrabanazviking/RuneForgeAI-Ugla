@@ -72,6 +72,24 @@ public:
   /// `rows` clamped to what map-ahead may back: the session's need, which
   /// may have fallen since a job was queued (a trimmed session).
   [[nodiscard]] std::size_t AheadLimit(std::size_t rows) const;
+  /// Releases this region's UNCOMMITTED ledger reservation: the bytes
+  /// between its mapped pages and the reservation it charged the ledger
+  /// at creation are given back (StateLedger::RemoveReserved), so the
+  /// prospective series stops charging a promise no admitted session is
+  /// using. The address range and every mapped page stay exactly as
+  /// they are; the reservation is re-charged in full, lazily, the next
+  /// time the region maps a page (MapPages). Returns the bytes
+  /// released. Only for regions serving no admitted/active session:
+  /// the caller (the shed promise tier) checks the account first.
+  std::size_t ReleaseReservation();
+  /// The account this region's pages charge to, or null. Read-only seam
+  /// for the shed promise tier's idle check.
+  [[nodiscard]] const std::shared_ptr<StateAccount>& account() const noexcept {
+    return account_;
+  }
+  /// Every live demand-mapped region, for the shed promise tier's
+  /// enumeration of idle un-admitted reservations.
+  [[nodiscard]] static std::vector<std::shared_ptr<Region>> AllRegions();
   /// Unmaps every page that rows [0, rows) of no segment use. Unmapping
   /// waits for all in-flight GPU work on the device: call it only where
   /// nothing reads or writes this region. Pages return to the pool.
@@ -165,6 +183,10 @@ private:
   [[nodiscard]] std::size_t CoveredRows(std::size_t pages_end_bytes,
                                         std::size_t segment) const noexcept;
 
+  /// Re-charges the full reservation after a ReleaseReservation, on
+  /// the first page map that follows it (lazy re-reserve at use).
+  void ReReserveFull();
+
   std::shared_ptr<PagePool> pool_;
   std::shared_ptr<StateAccount> account_;
   std::size_t tokens_per_row_{1};
@@ -172,6 +194,10 @@ private:
   std::size_t stride_{0};
   std::size_t bytes_{0};
   std::size_t reserved_bytes_{0};
+  /// Bytes of reserved_bytes_ currently charged in the ledger: equal
+  /// to reserved_bytes_ until ReleaseReservation gives the uncommitted
+  /// part back; the destructor removes exactly this much.
+  std::atomic<std::size_t> reservation_accounted_{0};
   std::uint8_t* base_{nullptr};
   mutable std::mutex mutex_;
   std::vector<hipMemGenericAllocationHandle_t> pages_;

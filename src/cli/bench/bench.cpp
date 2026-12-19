@@ -189,6 +189,21 @@ void RegisterBenchOptions(ArgParser& parser, BenchOptions& opt,
                    "Deprecated and ignored: each model sets its draft length",
                    "Speculative", &opt.min_draft_tokens);
 
+  // Memory budget (P3): caps session-state promises for this process.
+  parser.AddCustomOption(
+      "", "--state-budget-bytes", "N",
+      "State budget: cap the total session-state bytes this process may "
+      "promise (default: 0 = no budget; GUFO_STATE_BUDGET_BYTES supplies "
+      "the value when the flag is absent)",
+      "Cache",
+      [&opt](std::string_view, std::string_view value,
+             std::string* error) -> bool {
+        const auto parsed = ext::ParseStateBudgetOption(value, error);
+        if (parsed)
+          opt.state_budget_bytes = *parsed;
+        return parsed.has_value();
+      });
+
   RegisterSamplingOptions(parser, &opt.sampling, "Sampling", false);
 
   parser.AddFlag("", "--enable-yarn",
@@ -302,6 +317,15 @@ std::optional<BenchOptions> ParseBenchOptions(std::span<const char* const> args,
        {"--draft-tokens", "--min-draft-tokens", "--draft-policy"}) {
     if (parser.WasSupplied(option))
       std::cerr << "Warning: " << option << " is deprecated and ignored\n";
+  }
+
+  std::string budget_error;
+  if (!ResolveStateBudgetBytes(parser.WasSupplied("--state-budget-bytes"),
+                               &opt.state_budget_bytes, &budget_error)) {
+    if (error_msg != nullptr) {
+      *error_msg = budget_error;
+    }
+    return std::nullopt;
   }
 
   std::string model_error;

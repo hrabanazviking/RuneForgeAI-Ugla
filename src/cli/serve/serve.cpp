@@ -36,6 +36,7 @@
 #include "src/cli/serve/http_server.hpp"
 #include "src/cli/serve/image_service.hpp"
 #include "src/cli/serve/inference_backend.hpp"
+#include "src/mem/budget.hpp"
 #include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/sampling_request.hpp"
 #include "src/cli/speculative_settings.hpp"
@@ -256,6 +257,28 @@ void AddCacheRamOption(gufo::cli::ArgParser& parser,
       "Cache",
       [target](std::string_view, std::string_view value, std::string* error) {
         const auto parsed = server::ParseRamCacheOption(value, error);
+        if (parsed)
+          *target = *parsed;
+        return parsed.has_value();
+      });
+}
+
+void AddMemoryBudgetOption(gufo::cli::ArgParser& parser,
+                           server::MemoryBudgetOptions* target) {
+  parser.AddCustomOption(
+      "", "--memory-budget-bytes", "N|P%",
+      "Total device-memory budget for the runtime pressure governor "
+      "(default: 0 = no budget; admission behaves exactly as before). A "
+      "byte count, or a percent of the GTT total such as 80%, resolved "
+      "once at startup and logged in bytes. The governor's reserve, "
+      "target and hard stop all derive from this one number",
+      "Memory",
+      [target](std::string_view, std::string_view value, std::string* error) {
+        std::uint64_t gtt_total_bytes = 0;
+        if (const auto gtt = diagnostics::LinuxSysfs().QueryGtt())
+          gtt_total_bytes = gtt->total_bytes;
+        const auto parsed =
+            server::ParseMemoryBudgetOption(value, gtt_total_bytes, error);
         if (parsed)
           *target = *parsed;
         return parsed.has_value();
@@ -787,6 +810,7 @@ void PrintServeHelp(std::string_view program_name,
     std::size_t max_buffered_output_bytes_total =
         server::kDefaultMaxBufferedOutputBytesTotal;
     server::TextRunnerRamCacheOptions cache_ram;
+    server::MemoryBudgetOptions memory_budget;
     std::filesystem::path cache_disk_directory;
     std::size_t cache_disk_bytes =
         server::TextRunnerDiskCacheOptions::kDefaultCapacityBytes;
@@ -901,6 +925,7 @@ void PrintServeHelp(std::string_view program_name,
         "Maximum queued stream bytes across requests (default: 262144)",
         "Scheduling", &max_buffered_output_bytes_total);
     AddCacheRamOption(parser, &cache_ram);
+    AddMemoryBudgetOption(parser, &memory_budget);
     parser.AddOption("", "--cache-disk", "DIR",
                      "Opt-in restart-safe continuation cache directory "
                      "(Flash-Next: owned by one process)",
@@ -1557,6 +1582,7 @@ int RunServe(std::span<const char* const> args) {
     std::size_t max_buffered_output_bytes_total =
         server::kDefaultMaxBufferedOutputBytesTotal;
     server::TextRunnerRamCacheOptions cache_ram;
+    server::MemoryBudgetOptions memory_budget;
     std::filesystem::path cache_disk_directory;
     std::size_t cache_disk_bytes =
         server::TextRunnerDiskCacheOptions::kDefaultCapacityBytes;
@@ -1564,6 +1590,27 @@ int RunServe(std::span<const char* const> args) {
     bool log_progress = false;
     bool enable_yarn = false;
     std::string trace_path;
+
+    // GUFO_MEMORY_BUDGET_BYTES is the resident supervisor's env form of
+    // --memory-budget-bytes: it seeds the local before parsing, so an
+    // explicit flag still wins. A malformed value is an error naming the
+    // variable, never a silent fallback: the engine must not run with a
+    // budget the operator did not ask for, nor silently drop one set.
+    if (const char* env_budget = std::getenv("GUFO_MEMORY_BUDGET_BYTES");
+        env_budget != nullptr && *env_budget != '\0') {
+      std::uint64_t gtt_total_bytes = 0;
+      if (const auto gtt = diagnostics::LinuxSysfs().QueryGtt())
+        gtt_total_bytes = gtt->total_bytes;
+      std::string env_error;
+      const auto parsed = server::ParseMemoryBudgetOption(
+          env_budget, gtt_total_bytes, &env_error);
+      if (!parsed) {
+        std::cerr << "Error: GUFO_MEMORY_BUDGET_BYTES: " << env_error
+                  << "\n";
+        return 2;
+      }
+      memory_budget = *parsed;
+    }
 
     gufo::cli::ArgParser llm_parser(
         "gufo serve llm",
@@ -1683,6 +1730,7 @@ int RunServe(std::span<const char* const> args) {
         "Maximum queued stream bytes across requests (default: 262144)",
         "Scheduling", &max_buffered_output_bytes_total);
     AddCacheRamOption(llm_parser, &cache_ram);
+    AddMemoryBudgetOption(llm_parser, &memory_budget);
     llm_parser.AddOption("", "--cache-disk", "DIR",
                          "Opt-in restart-safe continuation cache directory "
                          "(Flash-Next: owned by one process)",
@@ -1771,6 +1819,18 @@ int RunServe(std::span<const char* const> args) {
       server::Logger::Warn("trace",
                            "event=trace_enabled path=" + trace_path +
                                " content=prompts,generated_text,replies");
+    }
+    if (memory_budget.cap_bytes != 0) {
+      const auto budget =
+          gufo::mem::ComputeMemoryBudget(memory_budget.cap_bytes);
+      if (budget.target_bytes == 0) {
+        std::cerr << "Error: --memory-budget-bytes "
+                  << memory_budget.cap_bytes
+                  << " leaves no usable budget: the reserve is max(12% of "
+                     "the budget, 6 GiB) = "
+                  << budget.reserve_bytes << " bytes\n";
+        return 2;
+      }
     }
     sampling::SamplingConfig validated_sampling;
     const bool sampling_valid = !server::ParseSamplingConfig(
@@ -1889,7 +1949,7 @@ int RunServe(std::span<const char* const> args) {
             .staging_capacity_bytes = cache_disk_staging_bytes,
             .model_artifact_fingerprint = {},
         },
-        vision_model_path, cache_ram, enable_yarn,
+        vision_model_path, cache_ram, memory_budget, enable_yarn,
         [&](const ext::TextProvider& provider, const core::GgufReader*,
             ext::TextRunnerOptions* options, std::string* error) {
           try {

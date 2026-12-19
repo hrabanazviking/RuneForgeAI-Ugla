@@ -14,6 +14,9 @@ Environment=GUFO_BIN=/home/volmarr/.nix-profile/bin/gufo
 Environment=GUFO_MODELS_DIR=/home/volmarr/models/gufo
 Environment=GUFO_DEFAULT_MODEL=gemma-4-26B-A4B-it-heretic.Q8_0.gguf
 Environment=GUFO_IDLE_UNLOAD=1200
+# Pressure-governor budget (unset = no budget, pre-governor behaviour).
+# Set to a byte count or a percent of the GTT total, e.g.:
+#Environment=GUFO_MEMORY_BUDGET_BYTES=80%
 Environment=GUFO_KEEP_ALIVE=1800
 Environment=GUFO_SYSTEM_PROMPT_FILE=/home/volmarr/.config/gufo/system-prompt.txt
 Restart=on-failure

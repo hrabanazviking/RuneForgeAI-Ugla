@@ -5,10 +5,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <iomanip>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <limits>
 #include <numeric>
+#include <sstream>
 #include <optional>
 #include <type_traits>
 
@@ -25,6 +27,8 @@
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
+#include "src/mem/ledger.hpp"
+#include "src/mem/promise_cap_guard.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -58,6 +62,39 @@ void AssignError(std::string* error_msg, std::string_view message) {
   if (error_msg != nullptr) {
     *error_msg = message;
   }
+}
+
+std::string DescribeBudgetBytes(std::size_t bytes) {
+  std::ostringstream text;
+  text << bytes << " bytes (" << std::fixed << std::setprecision(1)
+       << static_cast<double>(bytes) / static_cast<double>(1ULL << 30)
+       << " GiB)";
+  return text.str();
+}
+
+bool StateBudgetAdmits(std::size_t requested, std::size_t budget,
+                       std::size_t charged) noexcept {
+  return charged <= budget && requested <= budget - charged;
+}
+
+// MC3 / Proposal P3 admission refusal (design W7 §5.2): names the
+// predicted session size, the configured budget, what is already charged,
+// and the remedy, mirroring serve's kRefused message shape.
+std::string StateBudgetRefusal(std::size_t requested, std::uint32_t context,
+                               std::size_t budget, std::size_t charged) {
+  const std::size_t remaining = budget > charged ? budget - charged : 0;
+  std::ostringstream message;
+  message << "session state exceeds the configured state budget: this "
+             "session needs "
+          << DescribeBudgetBytes(requested) << " of state at " << context
+          << "-token context, but only " << DescribeBudgetBytes(remaining)
+          << " of the " << DescribeBudgetBytes(budget)
+          << " budget remain uncharged (charged: "
+          << DescribeBudgetBytes(charged)
+          << "). Reduce the context, run fewer concurrent sessions, or "
+             "raise the state budget (--state-budget-bytes / "
+             "GUFO_STATE_BUDGET_BYTES).";
+  return message.str();
 }
 
 constexpr std::array<char, 8> kSessionSnapshotMagic{'Q', 'F', 'N', 'S',
@@ -164,6 +201,28 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   m->options_ = options;
+  if (options.state_budget_bytes.has_value()) {
+    if (*options.state_budget_bytes == 0) {
+      AssignError(error_msg,
+                  "state budget must be positive: 0 bytes at the ledger "
+                  "layer means uncapped, so it cannot be a configured "
+                  "budget; leave state_budget_bytes unset for no budget");
+      return nullptr;
+    }
+    m->state_budget_guard_ = std::make_unique<mem::PromiseCapGuard>(
+        *options.state_budget_bytes);
+    if (m->state_budget_guard_->status() ==
+        mem::PromiseCapGuard::Status::kAlreadyCapped) {
+      AssignError(
+          error_msg,
+          "a session state promise cap of " +
+              DescribeBudgetBytes(mem::StateLedger::Process().PromiseCap()) +
+              " is already installed in this process; refusing to "
+              "replace it with the configured state budget of " +
+              DescribeBudgetBytes(*options.state_budget_bytes));
+      return nullptr;
+    }
+  }
   m->builtin_traversal_ = !weights && !stages;
   m->source_ = weights ? std::move(weights)
                        : ext::qwen::qwen4exp::CreateGgufWeightSource(
@@ -374,6 +433,20 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
   if (max_context == 0 || max_context > options_.max_context) {
     AssignError(error_msg, "session context is outside the model limits");
     return nullptr;
+  }
+  if (options_.state_budget_bytes.has_value()) {
+    // Admission on the PREDICTED session size (SessionBytes), not on
+    // create-time RSS: session state is demand-mapped, so creation is
+    // cheap and the full cost materialises only as pages are written
+    // (W3's critical finding).
+    const std::size_t requested = SessionBytes(mode, max_context);
+    const std::size_t budget = *options_.state_budget_bytes;
+    const std::size_t charged = mem::StateLedger::Process().ChargedBytes();
+    if (!StateBudgetAdmits(requested, budget, charged)) {
+      AssignError(error_msg,
+                  StateBudgetRefusal(requested, max_context, budget, charged));
+      return nullptr;
+    }
   }
   auto native = executor_->CreateSession(mode, max_context, error_msg);
   if (!native) {

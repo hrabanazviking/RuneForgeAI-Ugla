@@ -87,10 +87,10 @@ int main() {
     auto model = load_model(true);  // Q4-044 serving default.
     auto fresh_session = [&](qwen4exp::Model& m) {
       std::string serr;
-      auto s = m.CreateSession(gufo::core::SessionMode::kSpeculative, 8192,
+      auto s = m.CreateSession(gufo::core::SessionMode::kSpeculative, 8192, gufo::mem::KvDtype::kFp16,
                                &serr);
       if (s == nullptr)  // No drafter loaded (prompt-lookup off): plain mode.
-        s = m.CreateSession(gufo::core::SessionMode::kAutoregressive, 8192,
+        s = m.CreateSession(gufo::core::SessionMode::kAutoregressive, 8192, gufo::mem::KvDtype::kFp16,
                             &serr);
       Require(s != nullptr, "CreateSession: " + serr);
       return s;

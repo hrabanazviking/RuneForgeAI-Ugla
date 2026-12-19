@@ -19,7 +19,9 @@
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+#include "src/families/qwen/qwen4exp_engine/kv_dtype_stamp.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
@@ -427,8 +429,17 @@ std::shared_ptr<Model> Model::Load(
   return m;
 }
 
+mem::KvDtype Session::kv_dtype() const noexcept {
+  return session_->kv_dtype();
+}
+
+mem::KvDtypeSupport Model::ProbeKvDtypeSupport() const {
+  return executor_->ProbeKvDtypeSupport();
+}
+
 std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
                                               std::uint32_t max_context,
+                                              mem::KvDtype kv_dtype,
                                               std::string* error_msg) {
   if (max_context == 0 || max_context > options_.max_context) {
     AssignError(error_msg, "session context is outside the model limits");
@@ -448,7 +459,7 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
       return nullptr;
     }
   }
-  auto native = executor_->CreateSession(mode, max_context, error_msg);
+  auto native = executor_->CreateSession(mode, max_context, kv_dtype, error_msg);
   if (!native) {
     return nullptr;
   }
@@ -465,6 +476,18 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
   }
   std::unique_ptr<Session> session(
       new Session(shared_from_this(), std::move(native)));
+  // F8/KV-03: the engine logs every session's stamp unconditionally --
+  // serve slots and engine-direct harness sessions alike -- so any run
+  // record shows the dtype its sessions actually executed at.
+  server::Logger::Info(
+      "memory",
+      std::string("event=kv_dtype_admitted dtype=") +
+          std::string(KvDtypeName(kv_dtype)) +
+          " mode=" +
+          (mode == core::SessionMode::kSpeculative ? "speculative"
+                                                   : "autoregressive") +
+          " context=" + std::to_string(max_context) +
+          " usage_series=memgetinfo_prospective");
   if (mode == core::SessionMode::kSpeculative && dflash_ &&
       !dflash_->NewState(&session->d2_, error_msg))
     return nullptr;
@@ -614,7 +637,8 @@ std::size_t Model::ResidentBytes() const noexcept {
 }
 
 std::size_t Model::SessionBytes(core::SessionMode mode,
-                                std::uint32_t context) const {
+                                std::uint32_t context,
+                                mem::KvDtype kv_dtype) const {
   const std::size_t vision =
       vision_ ? std::size_t{context} * (config().hidden_size * sizeof(float) +
                                         3 * sizeof(std::int32_t)) +
@@ -622,16 +646,28 @@ std::size_t Model::SessionBytes(core::SessionMode mode,
               : 0;
   // Rollback rows for the longest verification: drafts in a speculative
   // session, grammar forced tokens in an autoregressive one.
-  return executor_->SessionBytes(mode, context, executor_->max_verify() - 1) +
+  return executor_->SessionBytes(mode, context, executor_->max_verify() - 1,
+                                 kv_dtype) +
          vision +
          (mode == core::SessionMode::kSpeculative && dflash_
               ? dflash_->StateBytes()
               : 0);
 }
 
+std::size_t Model::SessionBytes(core::SessionMode mode,
+                                std::uint32_t context) const {
+  return SessionBytes(mode, context, mem::KvDtype::kFp16);
+}
+
+std::size_t Model::DemandMappedBytes(core::SessionMode mode,
+                                     std::uint32_t context,
+                                     mem::KvDtype kv_dtype) const {
+  return executor_->DemandMappedBytes(mode, context, kv_dtype);
+}
+
 std::size_t Model::DemandMappedBytes(core::SessionMode mode,
                                      std::uint32_t context) const {
-  return executor_->DemandMappedBytes(mode, context);
+  return DemandMappedBytes(mode, context, mem::KvDtype::kFp16);
 }
 
 std::size_t Model::DeferredScratchBytes() const {

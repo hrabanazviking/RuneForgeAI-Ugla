@@ -324,6 +324,11 @@ struct ComponentTextCache::Impl {
     std::vector<std::size_t> reply_starts, reply_ends;
     // Acquisition order; cold assignment replaces the oldest live frontier.
     std::uint64_t used{};
+    // W08 section 3.1 stamp gap: the creating request's admission id,
+    // set at frontier capture. The cache is never told request ids
+    // today, so this stays 0 (unstamped) and the KV shedder walks
+    // ColdRank order, logging order=coldrank_fallback.
+    std::uint64_t admission_id{};
     bool busy{};
     bool frontier_active{};
     std::thread frontier_worker;
@@ -3869,11 +3874,23 @@ bool ComponentTextCache::shared_state() const noexcept {
 }
 
 std::size_t ComponentTextCache::StateBytesFor(std::size_t tokens) const {
+  return StateBytesFor(tokens, mem::KvDtype::kFp16);
+}
+
+std::size_t ComponentTextCache::StateBytesFor(std::size_t tokens,
+                                              mem::KvDtype kv_dtype) const {
   if (!shared_state())
     return 0;
   for (const auto& entry : impl_->entries)
-    if (entry->account)
+    if (entry->account) {
+      // Live accounts are priced at the stamp their sessions were
+      // created with; in v1 every pool session is fp16 (the support
+      // probe admits nothing else), so the fp16 price is exact and any
+      // other dtype is unpriceable from live state.
+      if (kv_dtype != mem::KvDtype::kFp16)
+        return std::numeric_limits<std::size_t>::max();
       return entry->account->BytesFor(tokens);
+    }
   return 0;
 }
 
@@ -3942,6 +3959,89 @@ std::size_t ComponentTextCache::RelieveHostPressure(
                      " " + ext::DescribeHostMemory(sample));
   }
   return released;
+}
+
+std::vector<ShedVictim> ComponentTextCache::CollectShedVictims() {
+  std::vector<ShedVictim> victims;
+  std::vector<Impl::Entry*> order;
+  {
+    const std::lock_guard lock(impl_->mutex);
+    for (auto& entry : impl_->entries)
+      if (entry->account && (entry->busy || entry->live))
+        order.push_back(entry.get());
+    std::ranges::sort(order, [&](Impl::Entry* a, Impl::Entry* b) {
+      return impl_->ColdRank(*a) < impl_->ColdRank(*b);
+    });
+    for (Impl::Entry* entry : order) {
+      ShedVictim victim;
+      victim.admission_id = entry->admission_id;
+      victim.has_admission_id = entry->admission_id != 0;
+      victim.account = entry->account;
+      const auto writes = Impl::ObservedWrites(*entry);
+      victim.observed_written_tokens = writes.tokens;
+      victim.busy = entry->busy;
+      victim.keep_excluded = false;  // no incoming prompt at the shed seam
+      // Tier B (KV-06): a disk write still reading the frontier defers
+      // it inside write_wait; the frontier prompt the cache retains in
+      // live_tokens is the re-prefill source (INV-PIN-2), and a
+      // checkpoint covering [0, pinned_tokens) is the other road.
+      victim.write_in_flight = writes.since.has_value();
+      victim.pinned_tokens = entry->account->pinned_tokens();
+      victim.prompt_retained = !entry->live_tokens.empty();
+      victim.checkpoint_covers_pinned =
+          victim.pinned_tokens == 0 ||
+          impl_->index.HasCheckpoint(
+              {impl_->identity, entry->live_tokens,
+               cache::InputIdentity(entry->live_tokens.size(),
+                                    entry->live_input)},
+              victim.pinned_tokens);
+      // Re-drive of ReclaimState phase 2 for this one frontier under
+      // the shedder's step budget -- the shed-to-target entry point is
+      // never called. F2: the slot Acquire (which preserves
+      // checkpoint-borrowed rows by copying them out) stays BEFORE
+      // TrimTo(0), exactly ReclaimState's ordering.
+      victim.release_frontier = [this, entry]() -> std::size_t {
+        {
+          const std::lock_guard lock(impl_->mutex);
+          if (entry->busy) return 0;
+          if (Impl::ObservedWrites(*entry).since) return 0;
+          entry->busy = true;
+          if (entry->live) {
+            impl_->index.Erase(*entry->live);
+            entry->live.reset();
+          }
+          entry->live_tokens.clear();
+          entry->reply_starts.clear();
+          entry->reply_ends.clear();
+          entry->branch = std::make_shared<const std::uint8_t>(0);
+          entry->durable.reset();
+        }
+        std::size_t released = 0;
+        try {
+          if (entry->frontier_worker.joinable())
+            entry->frontier_worker.join();
+          const std::size_t charged = entry->account->charged_bytes();
+          {
+            auto lease = entry->slot->Acquire();  // borrowed rows out first
+            entry->account->TrimTo(0);
+          }
+          released = charged - entry->account->charged_bytes();
+        } catch (const std::exception& error) {
+          Logger::Warn("memory",
+                       std::string("event=state_reclaim_failed reason=") +
+                           error.what());
+        }
+        {
+          const std::lock_guard lock(impl_->mutex);
+          entry->busy = false;
+        }
+        impl_->frontier_ready.notify_all();
+        return released;
+      };
+      victims.push_back(std::move(victim));
+    }
+  }
+  return victims;
 }
 
 bool ComponentTextCache::ReclaimState(std::size_t bytes,

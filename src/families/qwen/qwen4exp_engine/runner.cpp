@@ -173,14 +173,19 @@ TextPreparedPrompt PrepareQwenPrompt(
           max_context, request.cache_prompt ? &image_cache : nullptr));
   const auto cache_prefix = prompt->stable_prefix_tokens;
   const auto shared_prefix = prompt->shared_prefix_tokens;
+  // KV-04: on this family the vision Prompt's shared prefix IS the
+  // leading system segment (LeadingSystemTokens, vision/prompt.cpp) --
+  // the pin stamp takes exactly that count, nothing broader.
+  const auto system_prefix = prompt->shared_prefix_tokens;
   if (prompt->images.empty())
-    return {std::move(prompt->tokens), {}, cache_prefix, shared_prefix};
+    return {std::move(prompt->tokens), {}, cache_prefix, shared_prefix,
+            system_prefix};
   if (!encoder)
     throw std::invalid_argument(
         "image input requires a matching --mmproj BF16 sidecar");
   auto tokens = prompt->tokens;
   return {std::move(tokens), std::make_shared<QwenImageContext>(prompt),
-          cache_prefix, shared_prefix};
+          cache_prefix, shared_prefix, system_prefix};
 }
 
 std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(
@@ -318,6 +323,19 @@ public:
           model_.get(), max_context_, use_mtp_, max_draft_tokens_,
           model_->DecodeConcurrency());
     }
+    // KV-03 support probe (W07 section 5.2): filled by the engine at
+    // runner creation from its kernel table, logged once here. Today
+    // it truthfully reports fp16 only; the slot pool below stamps
+    // fp16 because that is the only dtype this build can execute --
+    // per-dtype pools arrive with the KQ kernel program.
+    kv_support_ = model_->ProbeKvDtypeSupport();
+    server::Logger::Info(
+        "memory",
+        std::string("event=kv_dtype_support fp16=") +
+            (kv_support_.fp16 ? "1" : "0") +
+            " q8_0=" + (kv_support_.q8_0 ? "1" : "0") +
+            " q4_0=" + (kv_support_.q4_0 ? "1" : "0") +
+            " policy=on usage_series=memgetinfo_prospective");
   }
 
   [[nodiscard]] std::unique_ptr<ComponentCacheResources>
@@ -346,7 +364,7 @@ public:
             model_,
             speculative_ ? core::SessionMode::kSpeculative
                          : core::SessionMode::kAutoregressive,
-            max_context_, component_identity_),
+            max_context_, component_identity_, kv_dtype_),
         ledger, std::move(hooks));
   }
   [[nodiscard]] std::unique_ptr<TextRunnerState> BindComponentState(
@@ -926,6 +944,11 @@ private:
   bool speculative_;
   std::uint32_t max_draft_tokens_;
   cache::Identity component_identity_;
+  /// The slot pool's KV dtype stamp (KV-03): fp16 while the support
+  /// probe is fp16-only. Every adapter (pool) this runner creates
+  /// stamps its slots with it.
+  mem::KvDtype kv_dtype_{mem::KvDtype::kFp16};
+  mem::KvDtypeSupport kv_support_{};
 };
 
 }  // namespace

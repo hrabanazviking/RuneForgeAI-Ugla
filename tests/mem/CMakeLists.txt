@@ -111,3 +111,27 @@ if (ENGINE_ENABLE_HIP)
   set_tests_properties(mem_cache_surrender_test PROPERTIES
     LABELS "mem;hip;gpu;gfx1151" TIMEOUT 120)
 endif()
+add_executable(mem_kv_config_test kv_config_test.cpp)
+target_link_libraries(mem_kv_config_test PRIVATE gufo_mem)
+target_compile_options(mem_kv_config_test PRIVATE -UNDEBUG)
+add_test(NAME mem_kv_config_test COMMAND mem_kv_config_test)
+set_tests_properties(mem_kv_config_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)
+add_executable(mem_kv_policy_test kv_policy_test.cpp)
+target_link_libraries(mem_kv_policy_test PRIVATE gufo_mem)
+target_compile_options(mem_kv_policy_test PRIVATE -UNDEBUG)
+add_test(NAME mem_kv_policy_test COMMAND mem_kv_policy_test)
+set_tests_properties(mem_kv_policy_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)
+
+# KV-03: the admission support gate over the banked policy core
+# (W07 section 5.3 / section 7 case 5, CPU form).
+add_executable(mem_kv_pinned_stamp_test kv_pinned_stamp_test.cpp)
+target_link_libraries(mem_kv_pinned_stamp_test PRIVATE gufo_mem)
+target_compile_options(mem_kv_pinned_stamp_test PRIVATE -UNDEBUG)
+add_test(NAME mem_kv_pinned_stamp_test COMMAND mem_kv_pinned_stamp_test)
+set_tests_properties(mem_kv_pinned_stamp_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)
+
+add_executable(mem_kv_admission_stamp_test kv_admission_stamp_test.cpp)
+target_link_libraries(mem_kv_admission_stamp_test PRIVATE gufo_mem)
+target_compile_options(mem_kv_admission_stamp_test PRIVATE -UNDEBUG)
+add_test(NAME mem_kv_admission_stamp_test COMMAND mem_kv_admission_stamp_test)
+set_tests_properties(mem_kv_admission_stamp_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)

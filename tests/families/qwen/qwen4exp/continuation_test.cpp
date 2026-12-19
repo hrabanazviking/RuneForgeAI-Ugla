@@ -76,7 +76,7 @@ int main() {
     auto fresh_session = [&]() {
       std::string serr;
       auto s = model->CreateSession(gufo::core::SessionMode::kSpeculative,
-                                    4096, &serr);
+                                    4096, gufo::mem::KvDtype::kFp16, &serr);
       Require(s != nullptr, "CreateSession: " + serr);
       Require(s->Sync(prompt, &serr), "Sync prompt: " + serr);
       return s;
@@ -110,7 +110,7 @@ int main() {
     {
       std::string serr;
       auto s = model->CreateSession(gufo::core::SessionMode::kSpeculative,
-                                    4096, &serr);
+                                    4096, gufo::mem::KvDtype::kFp16, &serr);
       Require(s != nullptr, "CreateSession (resume): " + serr);
       Require(s->RestoreSnapshot(payload, &serr),
               "RestoreSnapshot: " + serr);

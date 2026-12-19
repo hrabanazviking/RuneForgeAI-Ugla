@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "src/cli/serve/kv_scheduler_wiring.hpp"
 #include "src/cli/serve/text_generation_backend.hpp"
 #include "src/cli/serve/text_model_runner.hpp"
 #include "src/mem/pressure_contract.hpp"
@@ -91,6 +92,14 @@ struct TextSchedulerPolicy {
   /// the W8 joint design section 7 / Gate 0 ruling 3.
   std::chrono::milliseconds pressure_governor_refresh_interval{
       std::chrono::milliseconds(250)};
+  /// KV-08 governor wiring (W19 section KV-08): when a snapshot
+  /// provider is injected, the scheduler consumes the governor
+  /// publication at the turn head, publishes it to the runner pool
+  /// (KV-03's admission seam) and runs fixed-step KV sheds under the
+  /// one-slot discipline. Null (the default) = no governor configured:
+  /// no shedder runs, no new log lines -- today's behaviour bit-for-bit.
+  std::shared_ptr<GovernorSnapshotProvider> kv_snapshot_provider;
+  mem::MemoryGovernorConfig kv_governor_config;
 };
 
 /// Bounded pause-wait decision (MC4): true when a request paused since
@@ -131,6 +140,11 @@ public:
     /// False keeps this request's checkpoints out of the disk cache.
     bool cache_persist{true};
     std::size_t cache_prefix_tokens{0};
+    /// Token count of the prompt's leading system segment ONLY (KV-04),
+    /// from prompt construction (TextPreparedPrompt). Zero when no
+    /// system segment is separable -- the pin stamp is then zero, never
+    /// the cache prefix and never the whole prompt.
+    std::size_t system_prompt_tokens{0};
     bool stop_at_eos{true};
     std::vector<std::string> stop_sequences;
     bool return_progress{false};

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -39,6 +40,39 @@
 #include "src/testing/compare/logit_comparator.hpp"
 
 namespace gufo::models::qwen4exp {
+
+/// The engine-direct KV dtype stamp (KV-03, F8): the operator's config
+/// value for harness sessions, read from GUFO_KV_DTYPE (fp16|q8_0|q4_0;
+/// unset = fp16, the shipped default and the only dtype this build's
+/// kernels execute). There is no governor publication on this road, so
+/// the policy function is NOT called here; the stamp is the operator's,
+/// and Model::CreateSession logs it through the Logger and refuses an
+/// unsupported stamp -- never substitutes. A malformed value fails
+/// naming the variable.
+[[nodiscard]] bool Qwen4expDriverKvDtype(mem::KvDtype* out,
+                                         std::string* error) {
+  const char* value = std::getenv("GUFO_KV_DTYPE");
+  if (!value || !*value) {
+    *out = mem::KvDtype::kFp16;
+    return true;
+  }
+  if (std::string_view(value) == "fp16") {
+    *out = mem::KvDtype::kFp16;
+    return true;
+  }
+  if (std::string_view(value) == "q8_0") {
+    *out = mem::KvDtype::kQ8_0;
+    return true;
+  }
+  if (std::string_view(value) == "q4_0") {
+    *out = mem::KvDtype::kQ4_0;
+    return true;
+  }
+  *error = std::string("GUFO_KV_DTYPE must be fp16, q8_0 or q4_0, got '") +
+           value + "'";
+  return false;
+}
+
 namespace {
 
 constexpr std::size_t kDefaultContext = 4096;
@@ -363,7 +397,12 @@ int RunQwen4expBenchmarkImpl(
     return 1;
   }
 
+  mem::KvDtype kv_dtype{};
   std::string error;
+  if (!Qwen4expDriverKvDtype(&kv_dtype, &error)) {
+    std::cerr << "Error: " << error << '\n';
+    return 1;
+  }
   auto model = qfn::Model::Load(
       options.model_path,
       qfn::ModelOptions{
@@ -413,12 +452,12 @@ int RunQwen4expBenchmarkImpl(
         options.speculative_backend.empty()
             ? gufo::core::SessionMode::kAutoregressive
             : gufo::core::SessionMode::kSpeculative,
-        static_cast<std::uint32_t>(required_context), &error);
+        static_cast<std::uint32_t>(required_context), kv_dtype, &error);
     auto batched = model->CreateSession(
         options.speculative_backend.empty()
             ? gufo::core::SessionMode::kAutoregressive
             : gufo::core::SessionMode::kSpeculative,
-        static_cast<std::uint32_t>(required_context), &error);
+        static_cast<std::uint32_t>(required_context), kv_dtype, &error);
     const auto prefix =
         std::span(tokens).first(options.validate_prefill_tokens);
     if (!sequential || !batched || !sequential->Sync(prefix.first(1), &error) ||
@@ -499,7 +538,7 @@ int RunQwen4expBenchmarkImpl(
             options.speculative_backend.empty()
                 ? gufo::core::SessionMode::kAutoregressive
                 : gufo::core::SessionMode::kSpeculative,
-            static_cast<std::uint32_t>(required_context), &error);
+            static_cast<std::uint32_t>(required_context), kv_dtype, &error);
         if (!session ||
             (depth > 0 &&
              !session->Sync(std::span(tokens).first(depth), &error))) {
@@ -536,7 +575,7 @@ int RunQwen4expBenchmarkImpl(
             options.speculative_backend.empty()
                 ? gufo::core::SessionMode::kAutoregressive
                 : gufo::core::SessionMode::kSpeculative,
-            static_cast<std::uint32_t>(required_context), &error);
+            static_cast<std::uint32_t>(required_context), kv_dtype, &error);
         if (!session ||
             !session->Sync(std::span(tokens).first(prefix_length), &error)) {
           std::cerr << "Error preparing generation: " << error << '\n';
@@ -594,6 +633,11 @@ int RunQwen4expPromptImpl(
     const ext::TextPromptOptions& opt, const core::GgufReader& reader,
     std::chrono::steady_clock::time_point model_load_start) {
   std::string err;
+  mem::KvDtype kv_dtype{};
+  if (!Qwen4expDriverKvDtype(&kv_dtype, &err)) {
+    std::cerr << "Error: " << err << '\n';
+    return 1;
+  }
   const auto dialect = tokenization::QwenChatTemplate::DialectOf(reader);
   std::string rendered_prompt = opt.prompt_text;
   std::vector<tokenization::ContentSpan> content_spans;
@@ -631,7 +675,7 @@ int RunQwen4expPromptImpl(
   auto session = model->CreateSession(
       opt.speculative_backend.empty() ? gufo::core::SessionMode::kAutoregressive
                                       : gufo::core::SessionMode::kSpeculative,
-      kDefaultContext, &err);
+      kDefaultContext, kv_dtype, &err);
   if (!session) {
     std::cerr << traits.display_name() << " session failed: " << err << '\n';
     return 1;
@@ -679,10 +723,15 @@ int RunQwen4expChat(const ModelTraits& traits, const rocm::Qwen4expOps& ops,
   if (!model)
     return 1;
   std::string err;
+  mem::KvDtype kv_dtype{};
+  if (!Qwen4expDriverKvDtype(&kv_dtype, &err)) {
+    std::cerr << "Error: " << err << '\n';
+    return 1;
+  }
   auto session = model->CreateSession(
       opt.speculative_backend.empty() ? gufo::core::SessionMode::kAutoregressive
                                       : gufo::core::SessionMode::kSpeculative,
-      kDefaultContext, &err);
+      kDefaultContext, kv_dtype, &err);
   if (!session) {
     std::cerr << traits.display_name() << " session failed: " << err << '\n';
     return 1;

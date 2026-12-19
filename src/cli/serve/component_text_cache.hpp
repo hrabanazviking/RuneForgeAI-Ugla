@@ -14,10 +14,12 @@
 #include "src/cache/component_resources.hpp"
 #include "src/cache/streaming.hpp"
 #include "src/cli/serve/component_cache_metrics.hpp"
+#include "src/cli/serve/kv_shed.hpp"
 #include "src/cli/serve/continuation_types.hpp"
 #include "src/cli/serve/text_publication_wait.hpp"
 #include "src/ext/host_budget.hpp"
 #include "src/mem/account.hpp"
+#include "src/mem/kv_dtype_policy.hpp"
 
 namespace gufo::server {
 using ext::TextModelRunner;
@@ -149,6 +151,17 @@ public:
   // Bytes a session that holds nothing would charge for `tokens`; zero
   // without shared state.
   [[nodiscard]] std::size_t StateBytesFor(std::size_t tokens) const;
+  // The same price for a session stamped `kv_dtype` (KV-03). Exact for
+  // the dtype the cache's live sessions are stamped with -- their
+  // accounts were built from that dtype's layout, so the account price
+  // IS the stamped price. For any other dtype no live account can
+  // price it, and the overload returns SIZE_MAX (never fits): a
+  // reservation is never under-priced at a dtype no session here
+  // carries. Callers gate on kernel support before pricing (the
+  // ReserveState road does), so in M4 v1 -- fp16-only support -- the
+  // admitted path always prices exactly.
+  [[nodiscard]] std::size_t StateBytesFor(std::size_t tokens,
+                                          mem::KvDtype kv_dtype) const;
   // Frees state pages of sessions until `bytes` can be charged to the
   // shared budget: first pages mapped past each session's need (no state
   // lost), then the live frontiers of idle sessions, the cheapest to lose
@@ -160,6 +173,13 @@ public:
   // while the write is younger than `write_wait`: dropping it would fail
   // the write. Admission waits for such writes (kStateWriteWait); a running
   // request's decode does not wait.
+  // KV-05/KV-06 shedder victim source (W08 section 3): presents every
+  // entry with a charged account and a live frontier or in-flight work
+  // (ReclaimState phase 1's population) as a ShedVictim, in ColdRank
+  // order. Entries carry no admission id today (the W08 section 3.1
+  // gap): admission_id stays 0/unset and the shedder falls back to
+  // this order, logging order=coldrank_fallback.
+  [[nodiscard]] std::vector<ShedVictim> CollectShedVictims();
   [[nodiscard]] bool ReclaimState(std::size_t bytes,
                                   std::span<const ContinuationToken> prompt,
                                   const TextPromptContext* context,

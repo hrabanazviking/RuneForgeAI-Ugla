@@ -201,6 +201,9 @@ public:
     std::vector<DecodedLogprobs> logprobs;
     std::vector<tokenization::TokenId> tokens;
     std::size_t prompt_tokens{0};
+    /// The KV-04 pin stamp: tokens of the leading system segment, fixed
+    /// at Submit. Zero when the prompt had no separable system segment.
+    std::size_t system_prompt_tokens{0};
     std::size_t cached_prompt_tokens{0};
     std::size_t cache_restore_bytes{0};
     std::size_t cache_snapshot_bytes{0};

@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/kv_dtype_stamp.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 
@@ -42,7 +43,12 @@ bool Pool(ContinuationPart part) {
          part == ContinuationPart::kDraftPooledKeys;
 }
 struct Metadata {
-  std::uint32_t version{2};
+  // Checkpoint header format (KV-03, F1): version 3 adds the explicit
+  // kv_dtype code below. Version 2 is the pre-M4 format and has no
+  // dtype field: a version-2 checkpoint is fp16, forever (migration
+  // rule, kv_dtype_stamp.hpp). Capture always writes version 3.
+  std::uint32_t version{kCheckpointHeaderVersion};
+  std::uint32_t kv_dtype{KvDtypeCode(mem::KvDtype::kFp16)};
   std::uint32_t target{}, draft{}, blocks{}, draft_blocks{}, hidden_base{};
   std::uint32_t residual_valid{}, image_bytes{};
   NgramHistory ngram;
@@ -245,14 +251,17 @@ struct ContinuationAdapter::Region {
 ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
                                          core::SessionMode mode,
                                          std::uint32_t context,
-                                         cache::Identity identity)
+                                         cache::Identity identity,
+                                         mem::KvDtype kv_dtype)
     : model_(std::move(model)),
       mode_(mode),
       context_(context),
+      kv_dtype_(kv_dtype),
       layout_(
           model_ ? model_->config() : Config{},
           mode == core::SessionMode::kSpeculative && model_ && model_->HasMtp(),
-          context, model_ ? model_->executor_->max_speculative() : 0,
+          context, kv_dtype,
+          model_ ? model_->executor_->max_speculative() : 0,
           mode == core::SessionMode::kSpeculative && model_ &&
                   model_->HasDflash2()
               ? model_->dflash_->WindowBytes()
@@ -280,6 +289,12 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
   put(model_->executor_->max_speculative());
   put(model_->PrefillCapacity());
   put(model_->DecodeConcurrency());
+  // F1: the pool's KV dtype is part of this identity's construction, so
+  // CompatibilityIdentity() -- and with it the shared-remap guard and
+  // the disk manifest's compatibility digest -- refuses a checkpoint
+  // captured at any other dtype. fp16 appends no marker: the pre-M4
+  // identity IS the fp16 identity (missing = fp16, forever).
+  AppendKvDtypeIdentityMarker(&identity_, kv_dtype_);
   for (const auto& component : layout_.Components())
     descriptors_.push_back(component.descriptor);
   if (int device = 0; hipGetDevice(&device) == hipSuccess)
@@ -366,7 +381,10 @@ cache::Identity ContinuationAdapter::CompatibilityIdentity() const {
 std::unique_ptr<cache::Slot> ContinuationAdapter::CreateSlot(
     cache::MutationGuard& guard) {
   std::string error;
-  auto session = model_->CreateSession(mode_, context_, &error);
+  // F1: slots are born through the pool's admission stamp -- the dtype
+  // comes from this adapter's construction (the runner's pool stamp),
+  // never from a constant invented at this site.
+  auto session = model_->CreateSession(mode_, context_, kv_dtype_, &error);
   if (!session)
     throw std::runtime_error(error);
   return std::make_unique<State>(*this, guard, std::move(session));
@@ -744,6 +762,7 @@ cache::Completion ContinuationAdapter::CapturePrivatePiece(
     auto& session = *state.session;
     auto& native = state.CaptureState();
     Metadata metadata{};
+    metadata.kv_dtype = KvDtypeCode(session.kv_dtype());
     metadata.target = native.position_;
     metadata.draft = native.mtp_.position;
     metadata.blocks = native.blocks_;
@@ -1059,7 +1078,13 @@ bool ContinuationAdapter::Validate(
   auto& session = *state.session;
   auto& native = *session.session_;
   auto policy = session.draft_length_;
-  if (metadata.version != 2 || metadata.hidden_base > metadata.target ||
+  // F1: a checkpoint restores only into a slot stamped with the dtype
+  // the checkpoint attests (version 2 attests fp16 by the migration
+  // rule). A mismatch would reinterpret rows at the wrong geometry.
+  if (!KvRestoreDtypeAllowed(
+          KvCheckpointDtype(metadata.version, metadata.kv_dtype),
+          kv_dtype_) ||
+      metadata.hidden_base > metadata.target ||
       metadata.target - metadata.hidden_base >
           model_->executor_->max_speculative() ||
       metadata.residual_valid > 1 ||

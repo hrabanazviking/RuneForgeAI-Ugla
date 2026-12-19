@@ -99,10 +99,10 @@ int main() {
     };
     auto fresh_session = [&](qwen4exp::Model& m, std::uint32_t ctx) {
       std::string serr;
-      auto s = m.CreateSession(gufo::core::SessionMode::kSpeculative, ctx,
+      auto s = m.CreateSession(gufo::core::SessionMode::kSpeculative, ctx, gufo::mem::KvDtype::kFp16,
                                &serr);
       if (s == nullptr)
-        s = m.CreateSession(gufo::core::SessionMode::kAutoregressive, ctx,
+        s = m.CreateSession(gufo::core::SessionMode::kAutoregressive, ctx, gufo::mem::KvDtype::kFp16,
                             &serr);
       Require(s != nullptr, "CreateSession: " + serr);
       return s;

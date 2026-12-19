@@ -50,7 +50,7 @@ int main() {
     std::cout << "resident_bytes=" << model->ResidentBytes() << "\n";
     std::string serr;
     auto session = model->CreateSession(gufo::core::SessionMode::kAutoregressive,
-                                         4096, &serr);
+                                         4096, gufo::mem::KvDtype::kFp16, &serr);
     Require(session != nullptr, "CreateSession: " + serr);
     Require(session->IsValid(), "session IsValid");
     Require(session->Position() == 0, "session position 0");

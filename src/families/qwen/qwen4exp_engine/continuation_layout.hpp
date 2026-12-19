@@ -12,6 +12,7 @@
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
+#include "src/mem/kv_dtype_policy.hpp"
 
 namespace gufo::models::qwen4exp {
 
@@ -58,9 +59,14 @@ class ContinuationLayout {
 public:
   /// `draft_window_bytes`: a DFlash2 session's cached drafter window
   /// (Dflash2::WindowBytes()), zero for none.
+  /// `kv_dtype` is the admission stamp of every session this layout
+  /// describes (KV-03): the K/V component descriptors' row bytes are
+  /// priced at it via mem::KvRowBytes. The pooled/indexer components
+  /// are not KV and stay fp16 at every stamp.
   ContinuationLayout(const Config&, bool mtp, std::uint32_t context,
-                     std::uint32_t kept_rows,
+                     mem::KvDtype kv_dtype, std::uint32_t kept_rows,
                      std::size_t draft_window_bytes = 0);
+  [[nodiscard]] mem::KvDtype kv_dtype() const noexcept { return kv_dtype_; }
   [[nodiscard]] std::span<const ContinuationComponent> Components() const {
     return components_;
   }
@@ -85,6 +91,7 @@ public:
 private:
   std::uint32_t context_, ratio_, raw_capacity_;
   bool mtp_;
+  mem::KvDtype kv_dtype_{mem::KvDtype::kFp16};
   std::vector<ContinuationComponent> components_;
 };
 

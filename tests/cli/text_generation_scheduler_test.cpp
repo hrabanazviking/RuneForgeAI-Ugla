@@ -4507,7 +4507,56 @@ void TestPromptAdmissionRollsBackFailedEnqueue() {
          "a failed enqueue does not poison the remaining prompt budget");
 }
 
+// KV-04: the Submit-time pin stamp. The stamp is exactly the system
+// segment count carried in the request metadata: a stamped request's
+// result reports it, an unstamped request (no separable system
+// segment) reports ZERO -- never the whole prompt -- and an over-long
+// stamp is refused at Submit instead of silently becoming a pin.
+void TestSystemPromptPinStamp() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 256;
+  auto scheduler = MakeScheduler(control, 2);
+  const std::vector<TextRunnerToken> prompt{1, 2, 3, 4, 5, 6, 7, 8};
+  {
+    TextRequestMetadata metadata;
+    metadata.system_prompt_tokens = 3;
+    const auto result =
+        scheduler->Submit(prompt, 2, 0.0F, {}, false, metadata).Wait();
+    Expect(result.system_prompt_tokens == 3,
+           "the result carries the exact system-segment stamp");
+    Expect(result.system_prompt_tokens < result.prompt_tokens,
+           "the stamp is not the whole prompt");
+    Expect(result.tokens == ExpectedTokens(1, 2),
+           "a stamped request generates normally");
+  }
+  {
+    const auto result = scheduler->Submit(prompt, 2, 0.0F).Wait();
+    Expect(result.prompt_tokens == 8 && result.system_prompt_tokens == 0,
+           "no system segment stamps zero, never the whole prompt");
+  }
+  {
+    TextRequestMetadata metadata;
+    metadata.system_prompt_tokens = prompt.size();  // whole prompt: legal
+    const auto result =
+        scheduler->Submit(prompt, 2, 0.0F, {}, false, metadata).Wait();
+    Expect(result.system_prompt_tokens == prompt.size(),
+           "an explicit whole-prompt system segment stamps as given");
+  }
+  {
+    TextRequestMetadata metadata;
+    metadata.system_prompt_tokens = prompt.size() + 1;
+    bool refused = false;
+    try {
+      (void)scheduler->Submit(prompt, 2, 0.0F, {}, false, metadata);
+    } catch (const std::invalid_argument&) {
+      refused = true;
+    }
+    Expect(refused, "an over-long stamp is refused at Submit");
+  }
+}
+
 int main() {
+  TestSystemPromptPinStamp();
 #if defined(ENGINE_ENABLE_HIP)
   TestBackendPreservesModelSamplingPreset();
   TestBackendRejectsInvalidSamplingDefaults();

@@ -628,6 +628,25 @@ struct TextRunnerPool::Impl {
   // budget cap installed here must stand before the cache binds accounts.
   BudgetPromiseCap budget_cap;
   std::unique_ptr<ComponentTextCache> component_cache;
+  // KV-03 admission-dtype state: the governor config and support probe
+  // the decision reads, plus the latest published snapshot (set by
+  // PublishGovernorSnapshot; empty until the governor wiring publishes
+  // -- no publication means no governor, and ReserveState stamps fp16,
+  // the pre-M4 behaviour). Guarded by kv_mutex; ReserveState reads it
+  // at the admission instant only.
+  mutable std::mutex kv_mutex;
+  mem::MemoryGovernorConfig kv_config;
+  mem::KvDtypeSupport kv_support;
+  std::optional<mem::HeadroomSnapshot> kv_snapshot;
+  mem::PressureRung kv_rung{mem::PressureRung::kNormal};
+  bool kv_admission_hold{false};
+  std::uint64_t kv_last_queued_sequence{0};
+  // KV-08: the pool's fixed-step shedder (created by SetKvGovernorConfig
+  // from the same config the dtype decision reads; null = knob unset =
+  // no shedder ever runs) and the dtype-in-force publication (KV-07
+  // producer seam): the most recent governed admission's stamp.
+  std::unique_ptr<KvShedder> kv_shedder;
+  std::optional<mem::KvDtype> kv_dtype_in_force;
   // Publish a live checkpoint before another admission can fall back to the
   // older prompt snapshot. Decode/prefill work never holds this mutex.
   std::timed_mutex admission_mutex;
@@ -2204,13 +2223,117 @@ std::size_t TextRunnerPool::MaxPromptTokens() const {
   return low > 0 ? low - 1 : 0;
 }
 
+void TextRunnerPool::SetKvDtypeSupport(mem::KvDtypeSupport support) {
+  const std::lock_guard lock(impl_->kv_mutex);
+  impl_->kv_support = support;
+}
+
+void TextRunnerPool::SetKvGovernorConfig(mem::MemoryGovernorConfig config) {
+  const std::lock_guard lock(impl_->kv_mutex);
+  impl_->kv_config = config;
+  impl_->kv_shedder =
+      std::make_unique<KvShedder>(ShedConfigFrom(config));
+}
+
+std::optional<ShedStepResult> TextRunnerPool::ShedKvOneStep(
+    mem::PressureRung rung, std::chrono::steady_clock::time_point now) {
+  std::unique_ptr<KvShedder>* shedder;
+  {
+    const std::lock_guard lock(impl_->kv_mutex);
+    if (!impl_->kv_shedder) return std::nullopt;
+    shedder = &impl_->kv_shedder;
+  }
+  // Victim collection + the step run on the scheduler thread (the
+  // only caller); kv_mutex guards only the shedder's existence.
+  auto victims = impl_->component_cache->CollectShedVictims();
+  return (*shedder)->ShedOneStep(ShedEvaluation{rung, now},
+                                  std::move(victims));
+}
+
+std::optional<mem::KvDtype> TextRunnerPool::KvDtypeInForce() const {
+  const std::lock_guard lock(impl_->kv_mutex);
+  return impl_->kv_dtype_in_force;
+}
+
+void TextRunnerPool::PublishGovernorSnapshot(mem::HeadroomSnapshot snapshot,
+                                             mem::PressureRung rung,
+                                             bool admission_hold) {
+  const std::lock_guard lock(impl_->kv_mutex);
+  impl_->kv_snapshot = snapshot;
+  impl_->kv_rung = rung;
+  impl_->kv_admission_hold = admission_hold;
+}
+
 std::optional<TextRunnerPool::StateTicket> TextRunnerPool::ReserveState(
     std::size_t tokens, std::span<const TextRunnerToken> prompt,
     const TextPromptContext* context) {
   auto& cache = *impl_->component_cache;
-  const std::size_t bytes = cache.StateBytesFor(tokens);
+  // KV-03: the dtype decision is taken HERE, at the admission instant,
+  // from the latest published snapshot -- never at enqueue (W07
+  // section 3.2). With no publication there is no governor and the
+  // decision is fp16 (pre-M4 behaviour); a stale publication refuses
+  // as a value inside AdmissionDtype, it never silently defaults.
+  mem::AdmissionDecision kv_decision;
+  {
+    const std::lock_guard lock(impl_->kv_mutex);
+    if (impl_->kv_snapshot) {
+      kv_decision = mem::AdmissionDtype(*impl_->kv_snapshot, impl_->kv_rung,
+                                        impl_->kv_admission_hold,
+                                        impl_->kv_config, impl_->kv_support,
+                                        std::chrono::steady_clock::now());
+    } else {
+      kv_decision.status = mem::AdmissionStatus::kAdmitted;
+      kv_decision.dtype = mem::KvDtype::kFp16;
+      kv_decision.dtype_supported =
+          mem::Supports(impl_->kv_support, mem::KvDtype::kFp16);
+    }
+    if (kv_decision.status != mem::AdmissionStatus::kAdmitted)
+      return std::nullopt;  // ladder refusal (stale / hard stop / held)
+    // The support gate (W07 section 5.3): an unsupported decided dtype
+    // refuses or queues per config. Substitution is forbidden.
+    switch (mem::GateUnsupportedDecision(kv_decision, impl_->kv_config)) {
+      case mem::UnsupportedGate::kRefuseUnsupported: {
+        const auto& snap = *impl_->kv_snapshot;
+        Logger::Warn(
+            "memory",
+            "event=kv_dtype_refused dtype=" +
+                std::string(mem::KvDtypeLogName(kv_decision.dtype)) +
+                " usage_frac=" +
+                std::to_string(snap.usage_fraction_of_t) +
+                " rung=" + std::string(mem::PressureRungLogName(impl_->kv_rung)) +
+                " reason=unsupported remedy=use_fp16_or_a_build_with_"
+                "quantized_kv_kernels "
+                "usage_series=memgetinfo_prospective");
+        return std::nullopt;
+      }
+      case mem::UnsupportedGate::kQueueUnsupported: {
+        const auto& snap = *impl_->kv_snapshot;
+        if (snap.sequence != impl_->kv_last_queued_sequence) {
+          impl_->kv_last_queued_sequence = snap.sequence;
+          Logger::Info(
+              "memory",
+              "event=kv_dtype_queued dtype=" +
+                  std::string(mem::KvDtypeLogName(kv_decision.dtype)) +
+                  " usage_frac=" +
+                  std::to_string(snap.usage_fraction_of_t) +
+                  " rung=" +
+                  std::string(mem::PressureRungLogName(impl_->kv_rung)) +
+                  " reason=unsupported "
+                  "usage_series=memgetinfo_prospective");
+        }
+        // Queued: the request waits and ReserveState is re-called at
+        // the next re-evaluation with a fresh decision; the wait is
+        // bounded by the scheduler's max_state_wait machinery (MC4).
+        return std::nullopt;
+      }
+      case mem::UnsupportedGate::kAdmit:
+        break;
+    }
+  }
+  const std::size_t bytes = cache.StateBytesFor(tokens, kv_decision.dtype);
   StateTicket ticket{.tokens = tokens,
-                     .reservation = mem::StateReservation(bytes)};
+                     .reservation = mem::StateReservation(bytes),
+                     .kv_decision = kv_decision};
   if (!ticket.reservation.ok()) {
     // Waiters retry on every scheduler turn: skip the prefix lookup when
     // even everything reclaimable would not cover them.
@@ -2222,6 +2345,25 @@ std::optional<TextRunnerPool::StateTicket> TextRunnerPool::ReserveState(
     ticket.reservation = mem::StateReservation(bytes);
     if (!ticket.reservation.ok())
       return std::nullopt;
+  }
+  // One line per policy decision (W07 section 6.2): only when a
+  // governor publication actually decided -- the no-governor fp16
+  // default is recorded by the engine's session-creation line instead.
+  {
+    const std::lock_guard lock(impl_->kv_mutex);
+    if (impl_->kv_snapshot) {
+      impl_->kv_dtype_in_force = kv_decision.dtype;  // KV-08 seam
+      Logger::Info(
+          "memory",
+          "event=kv_dtype_admitted dtype=" +
+              std::string(mem::KvDtypeLogName(kv_decision.dtype)) +
+              " usage_frac=" +
+              std::to_string(impl_->kv_snapshot->usage_fraction_of_t) +
+              " rung=" +
+              std::string(mem::PressureRungLogName(impl_->kv_rung)) +
+              " tokens=" + std::to_string(tokens) +
+              " usage_series=memgetinfo_prospective");
+    }
   }
   return ticket;
 }

@@ -19,9 +19,12 @@
 
 #include "gufo/ext/text.hpp"
 #include "src/cli/serve/continuation_types.hpp"
+#include "src/cli/serve/kv_shed.hpp"
 #include "src/cli/serve/text_generation_backend.hpp"
 #include "src/cli/serve/text_publication_wait.hpp"
 #include "src/ext/host_budget.hpp"
+#include "src/mem/kv_dtype_policy.hpp"
+#include "src/mem/memory_governor_config.hpp"
 #include "src/mem/account.hpp"
 #include "src/mem/budget.hpp"
 
@@ -230,6 +233,15 @@ public:
   struct StateTicket {
     std::size_t tokens{0};
     mem::StateReservation reservation;
+    /// The KV dtype decision for the session this ticket admits
+    /// (KV-03): taken in ReserveState at the admission instant from
+    /// the latest governor publication and carried by the ticket, so
+    /// the session is created at exactly the stamped dtype.
+    mem::AdmissionDecision kv_decision;
+    /// The KV-04 pin stamp: the admitting request's system-segment
+    /// token count, carried by the ticket from ReserveState so the
+    /// session this ticket admits is created under exactly that pin.
+    std::size_t pinned_tokens{0};
   };
   /// Runs a restore's copies, possibly on another thread, told how long they
   /// would stop the calling thread; see cache::RestoreCopyRunner.
@@ -281,6 +293,32 @@ public:
   [[nodiscard]] std::optional<StateTicket> ReserveState(
       std::size_t tokens, std::span<const TextRunnerToken> prompt,
       const TextPromptContext* context);
+  /// KV-03 governor seam: the runner creation support probe (W07
+  /// section 5.2) and the governor config the dtype decision reads.
+  /// Defaults are the shipped config values and the fp16-only probe
+  /// until the engine/serve wiring supplies the real ones.
+  void SetKvDtypeSupport(mem::KvDtypeSupport support);
+  void SetKvGovernorConfig(mem::MemoryGovernorConfig config);
+  /// Publishes the governor's latest snapshot for admission decisions
+  /// (MC4's PressureGovernor via the scheduler wiring). Until the
+  /// first publication, ReserveState decides fp16: no governor is
+  /// installed, which is the pre-M4 behaviour bit-for-bit (Gate 0:
+  /// knob unset = no governor). A publication that has gone stale is
+  /// NOT a default: AdmissionDtype refuses it as a value.
+  /// KV-08 shed seam: one fixed-step shed over the cache's victim
+  /// source through this pool's KvShedder (created from the governor
+  /// config in SetKvGovernorConfig). Returns nullopt when no shedder
+  /// is configured (knob unset: no shedder ever runs). The result is
+  /// the shedder's own -- its deadline/rung gates decide, never the
+  /// caller (W10 4.2 refusal semantics, escalation included).
+  [[nodiscard]] std::optional<ShedStepResult> ShedKvOneStep(
+      mem::PressureRung rung, std::chrono::steady_clock::time_point now);
+  /// KV-08/KV-07 producer seam: the admission dtype currently in
+  /// force -- the dtype of the most recent governed admission stamp
+  /// (KV-03). Null until the first governed admission publishes one.
+  [[nodiscard]] std::optional<mem::KvDtype> KvDtypeInForce() const;
+  void PublishGovernorSnapshot(mem::HeadroomSnapshot snapshot,
+                               mem::PressureRung rung, bool admission_hold);
   /// Raises a running request's claim to `tokens`, reclaiming idle
   /// sessions' state when short. False when it does not fit now.
   [[nodiscard]] bool ExtendState(Request& request, std::size_t tokens);

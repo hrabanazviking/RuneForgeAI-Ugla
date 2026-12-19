@@ -4,6 +4,7 @@
 #include <array>
 #include <charconv>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 namespace gufo::models::qwen38_flash_next {
@@ -11,7 +12,13 @@ namespace gufo::models::qwen38_flash_next {
 bool ProbeFlashNextGguf(const core::GgufReader& reader) {
   const auto architecture =
       reader.GetMetadataString("general.architecture").value_or("");
-  if (architecture != "qwen4exp") {
+  // Qwen4-35B-A3B shares the `qwen4exp` architecture at a 2048-wide
+  // stream; this engine runs only Flash-Next's 2560-wide one. Claiming
+  // the narrower profile here routes it to kernels that must reject
+  // its geometry at load, so the width is part of the claim.
+  if (architecture != "qwen4exp" ||
+      reader.GetMetadataUint32("qwen4exp.embedding_length") !=
+          std::optional<std::uint32_t>{2560}) {
     return false;
   }
   const auto block_count = reader.GetMetadataUint32("qwen4exp.block_count");

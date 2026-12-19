@@ -25,7 +25,8 @@ void Require(bool condition, const char* message) {
 bool Probe(const std::vector<Tensor>& tensors,
            std::optional<std::uint32_t> blocks = 49,
            std::optional<std::uint32_t> nextn = 1,
-           const std::string& architecture = "qwen4exp") {
+           const std::string& architecture = "qwen4exp",
+           std::optional<std::uint32_t> embedding = 2560) {
   std::vector<std::uint8_t> bytes;
   const auto pod = [&]<class T>(T value) {
     const auto offset = bytes.size();
@@ -39,13 +40,15 @@ bool Probe(const std::vector<Tensor>& tensors,
   pod(std::uint32_t{0x46554747});
   pod(std::uint32_t{3});
   pod(std::uint64_t{tensors.size()});
-  pod(std::uint64_t{1} + blocks.has_value() + nextn.has_value());
+  pod(std::uint64_t{1} + blocks.has_value() + nextn.has_value() +
+      embedding.has_value());
   text("general.architecture");
   pod(std::uint32_t{8});
   text(architecture);
   for (const auto& [key, value] :
        {std::pair{"qwen4exp.block_count", blocks},
-        std::pair{"qwen4exp.nextn_predict_layers", nextn}}) {
+        std::pair{"qwen4exp.nextn_predict_layers", nextn},
+        std::pair{"qwen4exp.embedding_length", embedding}}) {
     if (value) {
       text(key);
       pod(std::uint32_t{4});
@@ -113,6 +116,13 @@ void CheckIgnoredTensors() {
 
 void CheckMetadata() {
   Require(!Probe({}, 49, 1, "qwen3"), "unrelated architecture claimed");
+  // The 35B-A3B profile shares the architecture at a 2048-wide stream;
+  // its own provider claims it. A missing width is not Flash-Next's
+  // either: the kernels run exactly one geometry.
+  Require(!Probe({}, 49, 1, "qwen4exp", 2048),
+          "Qwen4-35B-A3B stream width claimed");
+  Require(!Probe({}, 49, 1, "qwen4exp", std::nullopt),
+          "missing embedding_length claimed");
   Require(!Probe({}, std::nullopt), "missing block_count claimed");
   Require(!Probe({}, 0, 0), "zero block_count claimed");
   Require(!Probe({}, 48, 48), "empty trunk claimed");

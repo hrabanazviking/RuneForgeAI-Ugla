@@ -360,6 +360,7 @@ public:
     std::uint64_t waits{0};
     std::uint64_t pauses{0};
     std::uint64_t preemptions{0};
+    std::uint64_t wait_bounds{0};
   };
   [[nodiscard]] virtual std::optional<SharedState> shared_state() const {
     return std::nullopt;

@@ -16,12 +16,24 @@
 #include "src/models/deepseek_v4_flash/chat_template.hpp"
 #include "src/models/deepseek_v4_flash/runtime/model.h"
 
+namespace gufo::mem {
+class PromiseCapGuard;
+}  // namespace gufo::mem
+
 namespace gufo::models::deepseek_v4_flash {
 
 struct ModelOptions {
   std::uint32_t max_context = 4096;
   /// Optional DSpark support model. Empty leaves speculative decoding off.
   std::string dspark_model_path;
+  /// MC3 / Proposal P3 (engine-direct budget guard): when set, Load
+  /// installs a mem::PromiseCapGuard for the model's lifetime and
+  /// CreateSession refuses, before any state is charged, a session whose
+  /// predicted SessionBytes() would pass this budget. Nullopt (the
+  /// default) leaves the process uncapped: behaviour is byte-identical
+  /// to before P3. Zero is not a budget (the ledger reads 0 as
+  /// "uncapped") and Load rejects it.
+  std::optional<std::size_t> state_budget_bytes;
 };
 
 class Session;
@@ -115,6 +127,11 @@ public:
 private:
   Model(ds4_engine* engine, ModelOptions options);
 
+  /// Declared before engine_ so it is destroyed last: the promise cap
+  /// it installed (when ModelOptions::state_budget_bytes was set) must
+  /// outlive the engine and all session state charges. Null when no
+  /// budget is configured.
+  std::unique_ptr<mem::PromiseCapGuard> state_budget_guard_;
   ds4_engine* engine_ = nullptr;
   ModelOptions options_;
   /// MeasureSessionState(): context and bytes allocated whole per session.

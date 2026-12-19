@@ -3,10 +3,15 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <iomanip>
+#include <sstream>
 #include <gufo/ext/host.hpp>
 #include <limits>
 #include <stdexcept>
 #include <utility>
+
+#include "src/mem/ledger.hpp"
+#include "src/mem/promise_cap_guard.hpp"
 
 namespace gufo::models::deepseek_v4_flash {
 namespace {
@@ -17,6 +22,39 @@ void AssignError(std::string* error_msg, std::string_view message) {
   if (error_msg != nullptr) {
     *error_msg = message;
   }
+}
+
+std::string DescribeBudgetBytes(std::size_t bytes) {
+  std::ostringstream text;
+  text << bytes << " bytes (" << std::fixed << std::setprecision(1)
+       << static_cast<double>(bytes) / static_cast<double>(1ULL << 30)
+       << " GiB)";
+  return text.str();
+}
+
+bool StateBudgetAdmits(std::size_t requested, std::size_t budget,
+                       std::size_t charged) noexcept {
+  return charged <= budget && requested <= budget - charged;
+}
+
+// MC3 / Proposal P3 admission refusal (design W7 §5.2): names the
+// predicted session size, the configured budget, what is already charged,
+// and the remedy, mirroring serve's kRefused message shape.
+std::string StateBudgetRefusal(std::size_t requested, std::uint32_t context,
+                               std::size_t budget, std::size_t charged) {
+  const std::size_t remaining = budget > charged ? budget - charged : 0;
+  std::ostringstream message;
+  message << "session state exceeds the configured state budget: this "
+             "session needs "
+          << DescribeBudgetBytes(requested) << " of state at " << context
+          << "-token context, but only " << DescribeBudgetBytes(remaining)
+          << " of the " << DescribeBudgetBytes(budget)
+          << " budget remain uncharged (charged: "
+          << DescribeBudgetBytes(charged)
+          << "). Reduce the context, run fewer concurrent sessions, or "
+             "raise the state budget (--state-budget / "
+             "GUFO_STATE_BUDGET_BYTES).";
+  return message.str();
 }
 
 std::vector<int> TakeTokens(ds4_tokens* tokens) {
@@ -69,6 +107,28 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
   }
 
   std::shared_ptr<Model> model(new Model(engine, options));
+  if (options.state_budget_bytes.has_value()) {
+    if (*options.state_budget_bytes == 0) {
+      AssignError(error_msg,
+                  "state budget must be positive: 0 bytes at the ledger "
+                  "layer means uncapped, so it cannot be a configured "
+                  "budget; leave state_budget_bytes unset for no budget");
+      return nullptr;
+    }
+    model->state_budget_guard_ = std::make_unique<mem::PromiseCapGuard>(
+        *options.state_budget_bytes);
+    if (model->state_budget_guard_->status() ==
+        mem::PromiseCapGuard::Status::kAlreadyCapped) {
+      AssignError(
+          error_msg,
+          "a session state promise cap of " +
+              DescribeBudgetBytes(mem::StateLedger::Process().PromiseCap()) +
+              " is already installed in this process; refusing to "
+              "replace it with the configured state budget of " +
+              DescribeBudgetBytes(*options.state_budget_bytes));
+      return nullptr;
+    }
+  }
   // The renderer and the runtime tokenizer must agree on every control token.
   for (std::size_t index = 0; index < kControlTokenCount; ++index) {
     const auto spelling = ControlTokenText(static_cast<ControlToken>(index));
@@ -93,6 +153,22 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
     AssignError(error_msg,
                 "DeepSeek V4 Flash session context is outside model limits");
     return nullptr;
+  }
+  if (options_.state_budget_bytes.has_value()) {
+    // Admission on the PREDICTED session size (SessionBytes), not on
+    // create-time RSS (demand-mapped state; W3). SessionBytes is known
+    // only after MeasureSessionState at this context; when unmeasured,
+    // the installed PromiseCapGuard still enforces the budget at
+    // charge time inside session creation.
+    if (const auto predicted = SessionBytes(max_context)) {
+      const std::size_t budget = *options_.state_budget_bytes;
+      const std::size_t charged = mem::StateLedger::Process().ChargedBytes();
+      if (!StateBudgetAdmits(*predicted, budget, charged)) {
+        AssignError(error_msg, StateBudgetRefusal(*predicted, max_context,
+                                                  budget, charged));
+        return nullptr;
+      }
+    }
   }
 
   ds4_session* session = nullptr;

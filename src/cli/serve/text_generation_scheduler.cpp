@@ -30,6 +30,10 @@
 #include "src/cli/serve/trace.hpp"
 #include "src/core/prompt_too_long.hpp"
 #include "src/mem/ledger.hpp"
+#include "src/mem/pressure_governor.hpp"
+#if defined(ENGINE_ENABLE_HIP)
+#include "src/core/hip/headroom.hpp"
+#endif
 #include "src/sched/policy.hpp"
 
 namespace gufo::server {
@@ -680,6 +684,64 @@ struct TextGenerationScheduler::Impl {
             .capabilities.batched_multi_token_decode_max_width;
     device_lost_requests.reserve(runner_pool->capacity());
     PrepareStructuredOutput(runner_pool->runner());
+    // M4 pressure governor (MC4R-C2 wiring, W14 section 2c): constructed
+    // ONLY when the pool budget knob is configured. Knob unset => no
+    // governor, no sampler, no per-turn cost beyond one pointer check
+    // at the Run loop head -- today's behaviour preserved.
+    if (const auto budget = runner_pool->memory_budget(); budget.configured) {
+      mem::MemoryGovernorConfig governor_config;
+      governor_config.refresh_interval =
+          scheduler_policy.pressure_governor_refresh_interval;
+      pressure_governor =
+          std::make_unique<mem::PressureGovernor>(governor_config);
+      pressure_governor->SetBudgetProvider(
+          [budget] { return static_cast<std::size_t>(budget.target_bytes); });
+      pressure_governor->SetLogSink(
+          [](const std::string& line) { Logger::Info("memory", line); });
+#if defined(ENGINE_ENABLE_HIP)
+      gufo::hip::HeadroomSamplerConfig sampler_config;
+      sampler_config.refresh_interval = governor_config.refresh_interval;
+      sampler_config.budget = {.budget_c_bytes = budget.capacity_bytes,
+                               .reserve_r_bytes = budget.reserve_bytes,
+                               .target_t_bytes = budget.target_bytes,
+                               .hard_stop_s_bytes = budget.hard_stop_bytes};
+      headroom_sampler.emplace(sampler_config);
+#endif
+      pressure_governor->SetSnapshotSource([this] {
+        // W14 section 2c translation: the W10 sampler snapshot becomes
+        // the contract HeadroomSnapshot. usage_bytes is the sampler
+        // governing usage, computed inside TakeSample as heap_total -
+        // heap_free (MemGetInfo free, already net of outstanding ledger
+        // promises) -- the FROZEN prospective formula (Gate 0);
+        // usage_fraction_of_t = usage / T, never clamped. Tripwire
+        // feeds are NOT wired: restore/evict stay nullopt, so the
+        // governor runs usage-only triggers (W8 section 8) until a feed
+        // owner lands ObserveRestoreRate / ObserveEvictFaults calls.
+        mem::HeadroomSnapshot snap;
+#if defined(ENGINE_ENABLE_HIP)
+        if (headroom_sampler) {
+          headroom_sampler->RefreshIfDue(Clock::now());
+          snap = headroom_sampler->Latest();
+        }
+#endif
+        if (snap.sampled_at == Clock::time_point{})
+          snap.sampled_at = Clock::now();
+        const auto live_budget = runner_pool->memory_budget();
+        snap.sequence = ++pressure_snapshot_sequence_;
+        snap.budget_c_bytes = live_budget.capacity_bytes;
+        snap.reserve_r_bytes = live_budget.reserve_bytes;
+        snap.target_t_bytes = live_budget.target_bytes;
+        snap.hard_stop_s_bytes = live_budget.hard_stop_bytes;
+        snap.ledger_charged_bytes = mem::StateLedger::Process().ChargedBytes();
+        if (live_budget.target_bytes != 0)
+          snap.usage_fraction_of_t =
+              static_cast<double>(snap.usage_bytes) /
+              static_cast<double>(live_budget.target_bytes);
+        snap.restore_rate_per_s.reset();
+        snap.evict_fault_events_10s.reset();
+        return snap;
+      });
+    }
     worker = std::jthread(
         [this](const std::stop_token& stop_token) { Run(stop_token); });
     if (scheduler_policy.stall_timeout.count() > 0) {
@@ -1423,6 +1485,17 @@ struct TextGenerationScheduler::Impl {
         ++it;
         continue;
       }
+      if (!runner_pool->shared_state()) {
+        // Parked by the pressure admission hold only (no shared state to
+        // reserve): stays parked while the hold stands; when it lifts,
+        // the waiter is simply released back to the admission loop.
+        if (PressureAdmissionHold())
+          return;
+        LogStateWait(*request, "state_wait_end");
+        request->memory_waiting = false;
+        ++it;
+        continue;
+      }
       try {
         if (ReserveState(request)) {
           LogStateWait(*request, "state_wait_end");
@@ -1436,6 +1509,52 @@ struct TextGenerationScheduler::Impl {
         it = waiting.erase(it);
       }
     }
+  }
+
+  // M4 pressure governor helpers (MC4R-C2 wiring, W14 sections 2a/2b).
+  // Scheduler thread only. CurrentPressureRung projects the governor
+  // last ladder output (kNormal when no governor is configured).
+  [[nodiscard]] mem::PressureRung CurrentPressureRung() const noexcept {
+    return pressure_governor ? pressure_governor->Rung()
+                             : mem::PressureRung::kNormal;
+  }
+  [[nodiscard]] bool PressureAdmissionHold() const noexcept {
+    return pressure_governor && pressure_output_.admission_hold;
+  }
+  // Called ONCE per turn at the Run loop head, before Admit and before
+  // work-unit choice (W14 section 2a). RefreshIfDue is throttled inside
+  // the governor and noexcept. On a turn where a FRESH snapshot was
+  // evaluated (publication sequence advanced), the turn's ONLY
+  // actuation is the promise-cap re-issue through the pool, the cap's
+  // single writer (single actuation slot; a rung-entry turn is
+  // cap-only -- shed/trim actuation is not this slice's).
+  void RefreshPressure(Clock::time_point now) noexcept {
+    if (!pressure_governor)
+      return;
+    const std::uint64_t before =
+        pressure_governor->Publication().snapshot_sequence;
+    pressure_governor->RefreshIfDue(now);
+    const auto publication = pressure_governor->Publication();
+    if (publication.snapshot_sequence == before)
+      return;
+    pressure_output_ = pressure_governor->LatestOutput();
+    pressure_rung_atomic.store(publication.rung, std::memory_order_release);
+    pressure_fraction_atomic.store(publication.usage_fraction_of_t,
+                                   std::memory_order_release);
+    pressure_sequence_atomic.store(publication.snapshot_sequence,
+                                   std::memory_order_release);
+    pressure_entered_ns_atomic.store(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            publication.entered_at.time_since_epoch())
+            .count(),
+        std::memory_order_release);
+    pressure_evaluated_ns_atomic.store(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            publication.evaluated_at.time_since_epoch())
+            .count(),
+        std::memory_order_release);
+    if (const auto heap_free = pressure_governor->Latest().heap_free_bytes)
+      (void)runner_pool->RefreshMemoryBudgetCap(*heap_free);
   }
 
   /// Keeps each decoding request's claim ahead of its position. A request
@@ -1456,6 +1575,12 @@ struct TextGenerationScheduler::Impl {
       const std::size_t need = account->need_tokens();
       if (need >= end || need >= position + kStateLeadTokens)
         return true;
+      // M4 rung read (W14 section 2b): the rung beside the extend call,
+      // where MC5/MC6 consumption lands; W14 wires the read, the ladder
+      // actions at this site are the cap/hold surfaces, not a shrink of
+      // a live claim -- extensions are never clamped by the rung.
+      const auto extend_rung = CurrentPressureRung();
+      (void)extend_rung;
       return runner_pool->ExtendState(
           request->runner_request,
           std::min(end, position + TextRunnerPool::kStateDecodeTokens));
@@ -1594,7 +1719,7 @@ struct TextGenerationScheduler::Impl {
     UpdateWaiting(waiting, !prefilling.empty() || !decoding.empty() ||
                                !capturing.empty());
     const bool shared_state = runner_pool->shared_state();
-    if (shared_state)
+    if (shared_state || pressure_governor)
       UpdateMemoryWaiters(waiting);
     const std::array<const std::deque<std::shared_ptr<ScheduledRequest>>*, 2>
         residents{&prefilling, &capturing};
@@ -1681,11 +1806,21 @@ struct TextGenerationScheduler::Impl {
 
         // Shared session state: reserve the tokens this request may write,
         // or wait behind earlier waiters until they fit.
-        if (shared_state && !request->state_ticket) {
+        // M4 rung read at the shared-state gate (W14 section 2b) plus
+        // the MC5 admission hold: admission_hold is level-triggered,
+        // true iff the rung is SHED_2 -- which includes usage >= S
+        // (hard stop), forced SHED_2 by the ladder. While held, no
+        // ReserveState is attempted: the request parks exactly as a
+        // failed reservation parks (memory_waiting, FIFO), and MC4's
+        // bounded pause-wait machinery is the waiter's bound surface.
+        const auto admit_rung = CurrentPressureRung();
+        (void)admit_rung;
+        const bool pressure_hold = PressureAdmissionHold();
+        if ((shared_state || pressure_hold) && !request->state_ticket) {
           const bool behind = std::ranges::any_of(
               waiting,
               [](const auto& waiter) { return waiter->memory_waiting; });
-          if (behind || !ReserveState(request)) {
+          if (behind || pressure_hold || !ReserveState(request)) {
             request->memory_waiting = true;
             request->memory_wait_start = Clock::now();
             state_waits.fetch_add(1, std::memory_order_relaxed);
@@ -2459,9 +2594,17 @@ struct TextGenerationScheduler::Impl {
       std::deque<std::shared_ptr<ScheduledRequest>>& decoding,
       std::deque<std::shared_ptr<ScheduledRequest>>& capturing) {
     const auto plan = runner_pool->SelectDecodePlan(decode.candidates);
+    // MC5 actuator (MC4R-C2): micro-batch cap at SHED_2 -- the ladder
+    // absolute optional cap (baseline/2, floor 1, cumulative with the
+    // SHED_1 pass cap), consumed here as one more min() at the single
+    // decode-batch choke point. Nullopt = unconstrained (identity).
     const std::size_t batch_size =
         plan.kind == TextExecutionPlanKind::kBatched
-            ? std::min(decode.candidates, plan.physical_width)
+            ? (pressure_output_.micro_batch_cap
+                   ? std::min({decode.candidates, plan.physical_width,
+                               static_cast<std::size_t>(
+                                   *pressure_output_.micro_batch_cap)})
+                   : std::min(decode.candidates, plan.physical_width))
             : 1;
     std::vector<std::shared_ptr<ScheduledRequest>> batch;
     batch.reserve(batch_size);
@@ -2674,6 +2817,10 @@ struct TextGenerationScheduler::Impl {
       ProcessQueuedCancellations();
 
       ResumeCaptured(capturing, decoding, &prefilling);
+      // M4 (MC4R-C2, W14 section 2a): refresh pressure ONCE per turn, at
+      // the loop head, before Admit and before work-unit choice, on the
+      // scheduler thread. No governor (knob unset) => one pointer check.
+      RefreshPressure(Clock::now());
       // Running requests keep their state before new ones take any.
       if (shared_state)
         ExtendDecodeState(decoding, paused);
@@ -2786,7 +2933,18 @@ struct TextGenerationScheduler::Impl {
         continue;
       }
 
-      const auto& prefill = std::get<sched::PrefillWork>(work);
+      auto prefill = std::get<sched::PrefillWork>(work);
+      // MC5 actuator (MC4R-C2): pass-width cap at SHED_1 -- the ladder
+      // absolute optional cap (baseline/2, floor 128), consumed as
+      // min(existing.value_or(cap), cap) on the prefill work unit
+      // max_tokens, right after policy.Next chose it and before
+      // StepPrefill. Nullopt = unconstrained (identity). This caps the
+      // scheduler-layer prefill chunk only; it does not re-map the
+      // executor wide-pass scratch sets (MC5-W19 C5 honesty note).
+      if (pressure_output_.pass_width_cap) {
+        const std::size_t cap = *pressure_output_.pass_width_cap;
+        prefill.max_tokens = std::min(prefill.max_tokens.value_or(cap), cap);
+      }
       const auto chosen =
           prefilling.begin() + static_cast<std::ptrdiff_t>(prefill.request);
       auto request = std::move(*chosen);
@@ -2818,6 +2976,22 @@ struct TextGenerationScheduler::Impl {
 
   std::shared_ptr<TextRunnerPool> runner_pool;
   TextSchedulerPolicy scheduler_policy;
+  // M4 pressure governor (MC4R-C2 wiring): null unless the budget knob
+  // is configured (W14 section 2c). Scheduler-thread state below is
+  // touched only from Run and its callees; the atomics are the ONLY
+  // off-thread surface (public pressure_rung/pressure_publication).
+  std::unique_ptr<mem::PressureGovernor> pressure_governor;
+#if defined(ENGINE_ENABLE_HIP)
+  std::optional<gufo::hip::HeadroomSampler> headroom_sampler;
+#endif
+  std::uint64_t pressure_snapshot_sequence_{0};
+  mem::LadderOutput pressure_output_{};
+  std::atomic<mem::PressureRung> pressure_rung_atomic{
+      mem::PressureRung::kNormal};
+  std::atomic<double> pressure_fraction_atomic{0.0};
+  std::atomic<std::uint64_t> pressure_sequence_atomic{0};
+  std::atomic<std::int64_t> pressure_entered_ns_atomic{0};
+  std::atomic<std::int64_t> pressure_evaluated_ns_atomic{0};
   sched::Policy policy;
   // Reused by every work-unit decision.
   std::vector<sched::PrefillingRequest> prefilling_view;
@@ -3051,6 +3225,25 @@ std::size_t TextGenerationScheduler::capacity() const noexcept {
 
 bool TextGenerationScheduler::device_lost() const noexcept {
   return impl_->device_lost.load(std::memory_order_acquire);
+}
+
+mem::PressureRung TextGenerationScheduler::pressure_rung() const noexcept {
+  return impl_->pressure_rung_atomic.load(std::memory_order_acquire);
+}
+
+mem::RungPublication TextGenerationScheduler::pressure_publication() const {
+  mem::RungPublication publication;
+  publication.rung =
+      impl_->pressure_rung_atomic.load(std::memory_order_acquire);
+  publication.usage_fraction_of_t =
+      impl_->pressure_fraction_atomic.load(std::memory_order_acquire);
+  publication.snapshot_sequence =
+      impl_->pressure_sequence_atomic.load(std::memory_order_acquire);
+  publication.entered_at = Clock::time_point(std::chrono::nanoseconds(
+      impl_->pressure_entered_ns_atomic.load(std::memory_order_acquire)));
+  publication.evaluated_at = Clock::time_point(std::chrono::nanoseconds(
+      impl_->pressure_evaluated_ns_atomic.load(std::memory_order_acquire)));
+  return publication;
 }
 
 std::vector<TextGenerationScheduler::SessionState>

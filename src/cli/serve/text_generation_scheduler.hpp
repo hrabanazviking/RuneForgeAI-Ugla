@@ -12,6 +12,7 @@
 
 #include "src/cli/serve/text_generation_backend.hpp"
 #include "src/cli/serve/text_model_runner.hpp"
+#include "src/mem/pressure_contract.hpp"
 #include "src/sched/policy.hpp"
 
 namespace gufo::server {
@@ -82,6 +83,14 @@ struct TextSchedulerPolicy {
   std::chrono::microseconds restore_beside_decoders_after{
       std::chrono::milliseconds(10)};
   double restore_beside_rounds{1.0};
+  /// M4 pressure governor (MC4R-C2 wiring, W14 section 2c): refresh
+  /// cadence for the governor constructed when -- and only when -- the
+  /// runner pool's memory budget knob is configured. Placed at the END
+  /// of this struct to stay textually disjoint from
+  /// memory_pause_max_wait (W13's field, above). Default 250 ms per
+  /// the W8 joint design section 7 / Gate 0 ruling 3.
+  std::chrono::milliseconds pressure_governor_refresh_interval{
+      std::chrono::milliseconds(250)};
 };
 
 /// Bounded pause-wait decision (MC4): true when a request paused since
@@ -184,6 +193,16 @@ public:
   /// Set once a failed work unit finds the runner's device unusable; later
   /// submissions and failures report TextGenerationErrorCode::kDeviceLost.
   [[nodiscard]] bool device_lost() const noexcept;
+  /// M4 pressure governor (MC4R-C2 wiring, W14 section 2b): the last
+  /// published pressure rung. Atomic load only -- safe from any thread
+  /// (Submit / metrics); never triggers a refresh. kNormal when no
+  /// governor is configured (budget knob unset).
+  [[nodiscard]] mem::PressureRung pressure_rung() const noexcept;
+  /// The governor's rung publication, available after EVERY evaluation
+  /// (not just transitions): rung, usage fraction of T, entry and
+  /// evaluation stamps, snapshot sequence. A default publication
+  /// (kNormal, sequence 0) when no governor is configured.
+  [[nodiscard]] mem::RungPublication pressure_publication() const;
   /// One entry per session; admitted requests hold one until terminal.
   [[nodiscard]] std::vector<SessionState> SessionStates() const;
   [[nodiscard]] std::size_t buffered_output_bytes() const noexcept;

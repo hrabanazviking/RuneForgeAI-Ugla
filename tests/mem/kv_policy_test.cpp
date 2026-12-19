@@ -210,14 +210,26 @@ int main() {
   auto evidence_ok = [] {
     TrimExhaustionEvidence e;
     e.rung = PressureRung::kShed2;
+    e.rung_available = true;
     e.admission_hold = true;
+    e.pause_bound_available = true;
+    e.pause_bound_exceeded = true;
+    e.ladder_publication_available = true;
     e.pass_width_rung_applied = true;
     e.micro_batch_rung_applied = true;
+    e.reclaim_available = true;
     e.reclaim_attempted_this_episode = true;
+    e.reclaim_under_delivered = true;
+    e.shed_record_available = true;
     e.shed_attempted_since_shed2_entry = true;
     e.last_shed_freed_bytes = 0;
     e.last_shed_no_sheddable = true;
+    e.shed_victims_exhausted = true;
     e.shed_reevaluate_window_elapsed = true;
+    e.admission_dtype_available = true;
+    e.admission_dtype_in_force = KvDtype::kQ4_0;
+    e.fresh_snapshot_available = true;
+    e.snapshot_after_last_shed = true;
     return e;
   };
   {

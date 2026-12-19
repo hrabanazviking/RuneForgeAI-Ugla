@@ -50,6 +50,20 @@ struct TextSchedulerPolicy {
   /// pending capture for this long is reported as a lost device. Zero
   /// disables it.
   std::chrono::milliseconds stall_timeout{0};
+  /// Longest time a decoding request may stay paused for shared session
+  /// state (#715) before the pause escalates (MC4 bounded pause-wait):
+  /// the request's claim is retried once more -- ExtendState already
+  /// reclaims idle sessions' state, lossless tail-trimming mapped tails
+  /// and dropping idle frontiers cheapest-first -- and when the claim
+  /// still does not fit, the youngest paused request is shed retryably
+  /// (PreemptForState's kMemoryPressure shape), never a silent unbounded
+  /// wait. When the retry does fit, the request resumes and the
+  /// escalation is logged with action=reclaimed instead. A paused mid-decode request has no checkpoint to trim to
+  /// (checkpoints publish only at lease Commit/Cancel), so no
+  /// victim-checkpoint-trim exists in this escalation. Zero disables
+  /// the bound: a pause then ends only by resume, by the request's own
+  /// deadline/cancellation, or by the all-paused preemption in Run.
+  std::chrono::milliseconds memory_pause_max_wait{0};
   bool log_progress{false};
   /// Internal prompt granularity of the scheduling policy
   /// (sched::kPrefillUnitTokens); tests shrink it to keep prompts small.
@@ -69,6 +83,21 @@ struct TextSchedulerPolicy {
       std::chrono::milliseconds(10)};
   double restore_beside_rounds{1.0};
 };
+
+/// Bounded pause-wait decision (MC4): true when a request paused since
+/// `wait_start` has waited at least `bound` at `now`. A zero bound
+/// disables the bound (always false: an unbounded wait is the
+/// pre-governor behaviour). `wait_start` is the request's FIRST pause:
+/// the scheduler never resets it while the request stays paused, so
+/// the wait accumulates across failed re-extensions. Pure and clock-
+/// free -- the scheduler has no fake-clock seam -- so the decision is
+/// unit-testable from scripted time points (W16 contract test).
+inline bool StateWaitBoundExceeded(
+    std::chrono::steady_clock::time_point wait_start,
+    std::chrono::steady_clock::time_point now,
+    std::chrono::milliseconds bound) noexcept {
+  return bound.count() > 0 && now - wait_start >= bound;
+}
 
 /// Single-owner scheduler for opaque text-model runner states.
 ///

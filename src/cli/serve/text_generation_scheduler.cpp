@@ -651,7 +651,8 @@ struct TextGenerationScheduler::Impl {
         scheduler_policy.max_buffered_output_bytes_per_request == 0 ||
         scheduler_policy.max_buffered_output_bytes_total == 0 ||
         scheduler_policy.request_timeout.count() < 0 ||
-        scheduler_policy.stall_timeout.count() < 0) {
+        scheduler_policy.stall_timeout.count() < 0 ||
+        scheduler_policy.memory_pause_max_wait.count() < 0) {
       throw std::invalid_argument("invalid text scheduler limits");
     }
     incremental_prefill_supported =
@@ -1459,21 +1460,51 @@ struct TextGenerationScheduler::Impl {
           request->runner_request,
           std::min(end, position + TextRunnerPool::kStateDecodeTokens));
     };
+    // The first paused request (in pause order) whose wait has passed
+    // the bound and whose claim still does not fit: shed after this
+    // scan, below.
+    std::shared_ptr<ScheduledRequest> bound_expired;
+    double bound_waited_ms = 0.0;
     for (auto it = paused.begin(); it != paused.end();) {
       if (CompleteIfStopped(*it)) {
         it = paused.erase(it);
         continue;
       }
+      // Bounded pause-wait (MC4): `memory_wait_start` is set when the
+      // request first pauses and never reset while it stays paused, so
+      // the wait accumulates from the first pause. The extend below is
+      // the escalation's first step for a past-bound request:
+      // ExtendState already reclaims idle sessions' state (lossless
+      // tail trim, then idle frontiers cheapest-first) before it
+      // reports failure.
+      const auto now = Clock::now();
+      const bool past_bound =
+          (*it)->memory_wait_start &&
+          StateWaitBoundExceeded(*(*it)->memory_wait_start, now,
+                                 scheduler_policy.memory_pause_max_wait);
+      const double waited_ms =
+          past_bound ? std::chrono::duration<double, std::milli>(
+                           now - *(*it)->memory_wait_start)
+                           .count()
+                     : 0.0;
       if (extend(*it)) {
+        if (past_bound)
+          LogStateWaitBound(**it, waited_ms, "reclaimed", std::nullopt);
         LogStateWait(**it, "state_resumed");
         (*it)->memory_wait_start.reset();
         (*it)->decode_due = true;
         decoding.push_back(std::move(*it));
         it = paused.erase(it);
       } else {
+        if (past_bound && !bound_expired) {
+          bound_expired = *it;
+          bound_waited_ms = waited_ms;
+        }
         ++it;
       }
     }
+    if (bound_expired && !paused.empty())
+      EscalateStateWaitBound(paused, *bound_expired, bound_waited_ms);
     for (auto it = decoding.begin(); it != decoding.end();) {
       if (extend(*it)) {
         ++it;
@@ -1485,6 +1516,58 @@ struct TextGenerationScheduler::Impl {
       paused.push_back(std::move(*it));
       it = decoding.erase(it);
     }
+  }
+
+  /// A paused request has waited past `memory_pause_max_wait` and its
+  /// claim still does not fit after this pass's reclaiming extend (see
+  /// ExtendDecodeState): shed the youngest paused request retryably, in
+  /// PreemptForState's exact shape, so the survivors can extend on the
+  /// next pass. The shed follows the house fairness rule -- the youngest
+  /// stops for the older requests, even when the bound-expired request
+  /// is an older one. One escalation per scheduler pass; a request still
+  /// past the bound on a later pass escalates again. The bound line is
+  /// logged at Warn, like `state_reclaim_failed`: a shed is visible at a
+  /// glance, never silent.
+  void EscalateStateWaitBound(
+      std::deque<std::shared_ptr<ScheduledRequest>>& paused,
+      const ScheduledRequest& expired, double waited_ms) {
+    const auto youngest = std::ranges::max_element(
+        paused, {}, [](const auto& request) { return request->id; });
+    LogStateWaitBound(expired, waited_ms, "preempted", (*youngest)->id);
+    PreemptForState(paused);
+  }
+
+  /// The one log line per pause-bound escalation, on LogStateWait's
+  /// "memory" channel: its fields keep LogStateWait's order, then the
+  /// bound fields append (bound_ms, session, action, and -- only when
+  /// action=preempted -- victim_request). A reclaimed escalation (the
+  /// reclaiming extend fitted after all) logs at Info; a shed logs at
+  /// Warn, like `state_reclaim_failed`, so a shed is visible at a
+  /// glance. Also counts the escalation in `state_wait_bounds`.
+  void LogStateWaitBound(const ScheduledRequest& request, double waited_ms,
+                         std::string_view action,
+                         std::optional<std::uint64_t> victim) {
+    state_wait_bounds.fetch_add(1, std::memory_order_relaxed);
+    std::ostringstream line;
+    line << "event=state_wait_bound_exceeded request=" << request.id
+         << " prompt_tokens="
+         << (request.runner_request ? request.runner_request.prompt_tokens()
+                                    : request.prompt.size())
+         << " generated_tokens=" << request.result.tokens.size()
+         << " chargeable_bytes="
+         << mem::StateLedger::Process().ChargeableBytes()
+         << " wait_ms=" << waited_ms << " bound_ms="
+         << scheduler_policy.memory_pause_max_wait.count() << " session="
+         << (request.session == kNoSession
+                 ? std::string("none")
+                 : std::to_string(request.session))
+         << " action=" << action;
+    if (victim)
+      line << " victim_request=" << *victim;
+    if (action == "preempted")
+      Logger::Warn("memory", line.str());
+    else
+      Logger::Info("memory", line.str());
   }
 
   /// When every running request is paused for state, none can free any:
@@ -2781,6 +2864,7 @@ struct TextGenerationScheduler::Impl {
   std::atomic<std::uint64_t> state_waits{0};
   std::atomic<std::uint64_t> state_pauses{0};
   std::atomic<std::uint64_t> state_preemptions{0};
+  std::atomic<std::uint64_t> state_wait_bounds{0};
   std::jthread worker;
   std::jthread stall_monitor;
 };
@@ -3018,6 +3102,7 @@ TextGenerationScheduler::SharedStateSnapshot() const {
       .waits = impl_->state_waits.load(std::memory_order_relaxed),
       .pauses = impl_->state_pauses.load(std::memory_order_relaxed),
       .preemptions = impl_->state_preemptions.load(std::memory_order_relaxed),
+      .wait_bounds = impl_->state_wait_bounds.load(std::memory_order_relaxed),
   };
 }
 

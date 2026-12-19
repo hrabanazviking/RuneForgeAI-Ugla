@@ -51,6 +51,7 @@ struct TextMetrics {
     core::metrics::Counter waits;
     core::metrics::Counter pauses;
     core::metrics::Counter preemptions;
+    core::metrics::Counter wait_bounds;
     std::vector<core::metrics::Visibility> families;
 
     void Show(bool visible) const {
@@ -160,6 +161,9 @@ inline TextMetrics::TextMetrics() {
   optional(shared_state.families, shared_state.preemptions,
            "gufo_shared_state_preemptions_total",
            "Requests stopped with memory_pressure so others could continue");
+  optional(shared_state.families, shared_state.wait_bounds,
+           "gufo_shared_state_wait_bounds_total",
+           "Pause waits that exceeded the configured bound and escalated");
   optional(prompt_state.families, prompt_state.budget_bytes,
            "gufo_prompt_state_budget_bytes",
            "Host RAM prompt state may claim before admission refuses");

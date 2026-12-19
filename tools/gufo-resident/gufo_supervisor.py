@@ -116,6 +116,44 @@ def env_cache_ram_bytes():
     return value if value >= 0 else None
 
 
+# GUFO_MEMORY_BUDGET_BYTES, the Ollama way: unset or empty means NO
+# budget (None) -- the engine then behaves exactly as it did before the
+# pressure governor existed. A budget exists only when set, to a byte
+# count or a percent of the GTT total such as "80%" (the engine
+# resolves the percent once at startup and logs it in bytes). Like
+# GUFO_KV_CACHE_TYPE, an invalid value is a clear named error at
+# startup, never a silent fallback: a wrong budget silently dropped
+# would leave the resident ungoverned, and one silently invented would
+# throttle a service nobody budgeted. The validated string is forwarded
+# verbatim; the engine re-validates it.
+def env_memory_budget_bytes():
+    raw = os.environ.get('GUFO_MEMORY_BUDGET_BYTES', '').strip()
+    if raw == '':
+        return None
+    if raw.endswith('%'):
+        digits = raw[:-1]
+        if digits.isdigit() and 1 <= int(digits) <= 100:
+            return raw
+        raise ValueError(
+            "GUFO_MEMORY_BUDGET_BYTES: percent must be a whole number "
+            "between 1 and 100 followed by '%%', got %r" % raw)
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            "GUFO_MEMORY_BUDGET_BYTES: must be a byte count or a percent "
+            "of the GTT total such as '80%%', got %r" % raw)
+    if value < 0:
+        raise ValueError(
+            "GUFO_MEMORY_BUDGET_BYTES: byte count must not be negative, "
+            "got %r" % raw)
+    if value == 0:
+        raise ValueError(
+            "GUFO_MEMORY_BUDGET_BYTES: must not be '0': leave the "
+            "variable unset for no budget")
+    return raw
+
+
 # GUFO_KV_CACHE_TYPE, the Ollama way (Decision 3, KV-14): unset or
 # empty means f16 -- production KV on this machine is non-compressed
 # and f16 is the default. q8_0 is a proven opt-in only, never the
@@ -173,6 +211,7 @@ class Config:
         self.max_prompt_tokens = env_int("GUFO_MAX_PROMPT_TOKENS", 131072)
         self.context_trim = env_str("GUFO_CONTEXT_TRIM", "oldest")  # oldest|off (Volmarr 2026-11-20: drop OLDEST first; character prompt + system messages are protected, never dropped)
         self.cache_ram_bytes = env_cache_ram_bytes()  # None = no cap
+        self.memory_budget_bytes = env_memory_budget_bytes()  # None = no budget
         self.kv_cache_type = env_kv_cache_type()  # f16 default (Decision 3)
         self.speculative_mode, self.mtp_model = env_speculative()  # off default; explicit opt-in only
         self.max_concurrent = env_int("GUFO_MAX_CONCURRENT", 4)
@@ -509,6 +548,8 @@ class ResidentState:
                "--model", path,
                "--served-model-name", base,
                "--cache-ram-bytes", "off" if CFG.cache_ram_bytes is None else str(CFG.cache_ram_bytes)]
+        if CFG.memory_budget_bytes is not None:
+            cmd += ["--memory-budget-bytes", CFG.memory_budget_bytes]
         if CFG.speculative_mode != "off":
             cmd += ["--speculative", CFG.speculative_mode]
             if CFG.speculative_mode == "mtp":

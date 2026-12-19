@@ -92,6 +92,7 @@ proven without heating the machine.
 | `GUFO_MAX_REQUEST_BYTES` | `33554432` | friendly-413 limit |
 | `GUFO_MAX_PROMPT_TOKENS` | `131072` | trim budget (estimated tokens) |
 | `GUFO_CACHE_RAM_BYTES` | *(unset = no cap)* | child continuation-cache RAM cap; a limit exists only when set |
+| `GUFO_MEMORY_BUDGET_BYTES` | *(unset = no budget)* | pressure-governor budget forwarded to the child as `--memory-budget-bytes`; a byte count or a percent of the GTT total such as `80%`; an invalid value is a named startup error |
 | `GUFO_SPECULATIVE` | `off` | speculative decoding for the child: `off`, `lookup` (prompt-lookup copies, no draft model) or `mtp`; never silently on — an unknown value is a named startup error |
 | `GUFO_MTP_MODEL` | — | draft GGUF path, required when `GUFO_SPECULATIVE=mtp` (must name an existing file) |
 | `GUFO_MAX_CONCURRENT` | `4` | parallel generations when healthy |

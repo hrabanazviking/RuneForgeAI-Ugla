@@ -92,6 +92,7 @@ public:
             const TextDiskCacheConfig& disk_cache_config = {},
             const std::string& vision_model_path = {},
             TextRunnerRamCacheOptions ram_cache_config = {},
+            MemoryBudgetOptions memory_budget_config = {},
             bool enable_yarn = false,
             const PrepareRunnerOptions& prepare_runner_options = {},
             const LoadProgress& on_progress = {});
@@ -101,7 +102,8 @@ public:
             std::size_t session_count = 1,
             TextSchedulerPolicy scheduler_policy = {},
             const TextDiskCacheConfig& disk_cache_config = {},
-            TextRunnerRamCacheOptions ram_cache_config = {});
+            TextRunnerRamCacheOptions ram_cache_config = {},
+            MemoryBudgetOptions memory_budget_config = {});
 
   /// Stable model identifier used in API responses.
   [[nodiscard]] std::string model_id() const override;

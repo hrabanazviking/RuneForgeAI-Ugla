@@ -9,6 +9,11 @@
 # engine and kernels are later slices (Q4-012+), so those links and the
 # operator table land with them; provider.cpp's HIP runner wiring is
 # compiled only under ENGINE_ENABLE_HIP and joins at the same time.
+#
+# M5-unblock (2026-12-19): those links and the operator table land here.
+# Without them the extension registered no text provider at all, so
+# serve could not claim this model's GGUF (MC9-R's M5 preflight found
+# the gap after the Flash-Next probe stopped mis-claiming the file).
 
 gufo_extension_target(
   NAME gufo_qwen4_35b_a3b
@@ -45,10 +50,17 @@ gufo_extension_target(
     provider.cpp
   LINK_LIBRARIES
     gufo_qwen4_35b_a3b
+    gufo_qwen_qwen4exp_engine
     hip::host
 )
 
 if(TARGET gufo_qwen4_35b_a3b_hip)
+  gufo_extension_hip_sources(gufo_qwen4_35b_a3b_hip
+    SOURCES
+      kernels/rocm/model_ops.hip.cpp
+  )
+  target_compile_definitions(gufo_qwen4_35b_a3b_hip PUBLIC
+    ENGINE_ENABLE_HIP=1)
   target_include_directories(gufo_qwen4_35b_a3b_hip PUBLIC
     ${PROJECT_SOURCE_DIR}
     ${GUFO_EXTENSION_BUILD_ROOT}

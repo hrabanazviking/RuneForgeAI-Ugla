@@ -40,6 +40,10 @@ namespace gufo::core {
 class GgufReader;
 }
 
+namespace gufo::mem {
+class PromiseCapGuard;
+}  // namespace gufo::mem
+
 namespace gufo::ext::qwen::qwen4exp {
 class Stages;
 class WeightSource;
@@ -87,6 +91,14 @@ struct ModelOptions {
   /// artifact's own setting, which is always off: no GGUF metadata key sets
   /// it today.
   std::optional<RopeScaling> rope_scaling{};
+  /// MC3 / Proposal P3 (engine-direct budget guard): when set, Load
+  /// installs a mem::PromiseCapGuard for the model's lifetime and
+  /// CreateSession refuses, before any state is charged, a session whose
+  /// predicted SessionBytes() would pass this budget. Nullopt (the
+  /// default) leaves the process uncapped: behaviour is byte-identical
+  /// to before P3. Zero is not a budget (the ledger reads 0 as
+  /// "uncapped") and Load rejects it.
+  std::optional<std::size_t> state_budget_bytes;
   /// The model this engine runs (required): its geometry, names and the
   /// shared defaults it overrides (model_traits.hpp). Outlives the Model.
   const ModelTraits* traits = nullptr;
@@ -223,6 +235,11 @@ public:
 private:
   explicit Model(const ModelOptions& options);
 
+  /// Declared before every member that can create sessions so it is
+  /// destroyed last: the promise cap it installed (when
+  /// ModelOptions::state_budget_bytes was set) must outlive the executor
+  /// and all session state charges. Null when no budget is configured.
+  std::unique_ptr<mem::PromiseCapGuard> state_budget_guard_;
   ModelOptions options_;
   /// Declared first: the weights, device model and stages borrow from it.
   std::unique_ptr<ext::qwen::qwen4exp::WeightSource> source_;

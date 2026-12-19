@@ -207,6 +207,98 @@ void CursorAntiStarvation() {
         "cursor: next step starts after the last touched victim");
 }
 
+// ---- KV-06 Tier B cases (W12 section 2.2 cases 3-6, session granularity)
+
+ShedVictim FrontierVictim(FakeSession& s, std::uint64_t id,
+                          bool prompt_retained = true,
+                          bool checkpoint = false, bool busy = false,
+                          bool write_in_flight = false) {
+  ShedVictim v = Victim(s, id, busy);
+  v.write_in_flight = write_in_flight;
+  v.pinned_tokens = s.account->pinned_tokens();
+  v.prompt_retained = prompt_retained;
+  v.checkpoint_covers_pinned = checkpoint;
+  v.release_frontier = [&s]() { return s.account->TrimTo(0); };
+  return v;
+}
+
+void TierBOvershoot() {
+  FakeSession a, b;
+  a.Map(600, 600, 600);  // whole frontier, no tail: 600 pages > quantum
+  b.Map(600, 600, 600);
+  const std::size_t b_charged = b.account->charged_bytes();
+  const std::size_t before = Ledger().ChargedBytes();
+  KvShedder shedder(Config());
+  auto r = shedder.ShedOneStep(Eval(0),
+                               {FrontierVictim(b, 2), FrontierVictim(a, 1)});
+  Check(r.outcome == ShedOutcome::kShed &&
+            r.tier_b_bytes == 600 * kPageBytes &&
+            r.released_bytes == 600 * kPageBytes && r.overshot_quantum &&
+            r.first_victim_id == 1,
+        "tier B: oldest frontier taken whole, overshoot reported");
+  Check(b.account->charged_bytes() == b_charged,
+        "tier B: step stops after the atomic victim");
+  Check(before - Ledger().ChargedBytes() == r.released_bytes,
+        "tier B: ledger agreement");
+  Check(shedder.log_lines().size() == 1 &&
+            shedder.log_lines()[0].find("overshoot=1") != std::string::npos &&
+            shedder.log_lines()[0].find("pinned_via=reprefill") !=
+                std::string::npos,
+        "tier B: log carries overshoot=1 and pinned_via=reprefill");
+}
+
+void TierBPinnedEligibility() {
+  FakeSession a(/*pinned=*/37), b(/*pinned=*/37);
+  a.Map(100, 100, 100);
+  b.Map(100, 100, 100);
+  const std::size_t a_charged = a.account->charged_bytes();
+  KvShedder shedder(Config());
+  // a: neither re-prefill nor checkpoint -> ineligible. b: checkpoint.
+  auto r = shedder.ShedOneStep(
+      Eval(0), {FrontierVictim(a, 1, false, false),
+                FrontierVictim(b, 2, false, true)});
+  Check(r.tier_b_bytes == 100 * kPageBytes && r.refused_floor == 1 &&
+            a.account->charged_bytes() == a_charged,
+        "tier B: INV-PIN-2 refusal, checkpoint victim sheds");
+  Check(shedder.log_lines()[0].find("pinned_via=checkpoint") !=
+            std::string::npos,
+        "tier B: pinned_via=checkpoint recorded");
+}
+
+void TierBDeferredWrite() {
+  FakeSession a;
+  a.Map(100, 100, 100);
+  KvShedder shedder(Config());
+  auto r1 = shedder.ShedOneStep(
+      Eval(0), {FrontierVictim(a, 1, true, false, false, true)});
+  Check(r1.released_bytes == 0 && r1.deferred == 1 &&
+            a.account->charged_bytes() == 100 * kPageBytes,
+        "tier B: write-in-flight victim deferred, not dropped");
+  auto r2 = shedder.ShedOneStep(Eval(5000), {FrontierVictim(a, 1)});
+  Check(r2.tier_b_bytes == 100 * kPageBytes &&
+            a.account->charged_bytes() == 0,
+        "tier B: deferred victim sheds on the next step");
+}
+
+void FloorRefusalDoesNotErode() {
+  FakeSession a;
+  a.Map(100, 100, 100);  // busy, no tail: nothing sheddable at any tier
+  const std::size_t charged = a.account->charged_bytes();
+  KvShedder shedder(Config());
+  auto r1 = shedder.ShedOneStep(
+      Eval(0), {FrontierVictim(a, 1, true, false, /*busy=*/true)});
+  Check(r1.outcome == ShedOutcome::kNothingSheddable &&
+            r1.released_bytes == 0 && r1.refused_floor >= 1 &&
+            shedder.log_lines().size() == 1,
+        "floor: refusal is kNothingSheddable plus one log line");
+  auto r2 = shedder.ShedOneStep(
+      Eval(5000), {FrontierVictim(a, 1, true, false, /*busy=*/true)});
+  Check(r2.outcome == ShedOutcome::kNothingSheddable &&
+            a.account->charged_bytes() == charged &&
+            shedder.log_lines().size() == 2,
+        "floor: repeated refusals do not erode");
+}
+
 }  // namespace
 
 int main() {
@@ -217,6 +309,10 @@ int main() {
   PartialQuantum();
   ZeroByteStepLogs();
   CursorAntiStarvation();
+  TierBOvershoot();
+  TierBPinnedEligibility();
+  TierBDeferredWrite();
+  FloorRefusalDoesNotErode();
   Check(Ledger().ChargedBytes() == 0, "fixture: ledger ends empty");
   std::cout << (failures == 0 ? "ALL PASS" : "FAILURES") << '\n';
   return failures == 0 ? 0 : 1;

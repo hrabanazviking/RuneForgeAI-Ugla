@@ -70,6 +70,24 @@ struct ShedVictim {
   std::size_t observed_written_tokens = 0;
   bool busy = false;           // in-flight GPU work touches its regions
   bool keep_excluded = false;  // frontier an in-flight admission continues
+  // Tier B (KV-06) fields:
+  bool write_in_flight = false;  // disk write still reads the frontier:
+                                 // deferred inside write_wait, not dropped
+  std::size_t pinned_tokens = 0;  // KV-04 stamp on the account
+  bool prompt_retained = false;   // prompt (incl. system segment) is
+                                  // retained for re-prefill (INV-PIN-2)
+  bool checkpoint_covers_pinned = false;  // a checkpoint covers
+                                          // [0, pinned_tokens)
+  // Tier B release primitive, supplied by the victim source: re-drives
+  // ReclaimState phase 2 for this one frontier (slot reassignment
+  // preserving checkpoint-borrowed rows, then TrimTo(0)) and returns
+  // the exact bytes released. F2 guard (MC6 W16): the implementation
+  // MUST keep ReclaimState's borrowed-row copy-out ordering explicit
+  // -- the slot is acquired (borrowed rows copied out) BEFORE
+  // TrimTo(0); the turn head is not a blanket quiesce, because
+  // restore/capture side-stream readers exist. The shed-to-target
+  // entry point ReclaimState(bytes, ...) is never called.
+  std::function<std::size_t()> release_frontier;
 };
 
 struct ShedStepResult {
@@ -83,6 +101,7 @@ struct ShedStepResult {
   std::size_t tier_b_bytes = 0;
   std::size_t refused_floor = 0;
   std::size_t deferred = 0;
+  std::string pinned_via = "n/a";  // reprefill | checkpoint | n/a
   std::string ledger_check;  // ok | mismatch | skipped_concurrent
   bool order_coldrank_fallback = false;
 };
@@ -169,7 +188,7 @@ class KvShedder {
       if (!v.account || v.keep_excluded ||
           v.account->charged_bytes() == 0)
         continue;
-      ++eligible;
+      ++eligible;  // tier A population; tier B re-checks eligibility
       // Tier A floor (W08 section 6): max(need, observed frontier) --
       // ReclaimState phase 1 verbatim. INV-TRIM-1: this TrimTo target
       // is >= the written frontier by construction; it can only
@@ -177,10 +196,7 @@ class KvShedder {
       const std::size_t floor_tokens =
           std::max(v.account->need_tokens(), v.observed_written_tokens);
       const std::size_t got = v.account->TrimTo(floor_tokens);
-      if (got == 0) {
-        ++result.refused_floor;  // nothing past the floor: a refusal
-        continue;
-      }
+      if (got == 0) continue;  // no tail: tier B may still take it whole
       result.tier_a_bytes += got;
       result.released_bytes += got;
       ++result.victims_touched;
@@ -188,6 +204,52 @@ class KvShedder {
         result.first_victim_id = v.has_admission_id ? v.admission_id : 0;
       cursor_key_ = VictimKey(v, i, all_stamped);
       has_cursor_ = true;
+    }
+    // Tier B (KV-06): whole idle frontiers, same rotated oldest-first
+    // order, under the same step budget. A frontier is an atomic
+    // victim: never split; taking it whole past the quantum records
+    // the true step_bytes + overshoot and stops (W08 section 2.1).
+    // PagePool::ReleaseFree is NOT called inside the step: freed pages
+    // land in the pool, and the step line must not claim GTT relief it
+    // did not perform (W08 section 7.3).
+    if (result.released_bytes < config_.quantum_bytes) {
+      for (std::size_t k = 0; k < n; ++k) {
+        if (result.released_bytes >= config_.quantum_bytes) break;
+        const std::size_t i = (start + k) % n;
+        ShedVictim& v = victims[i];
+        if (!v.account || v.keep_excluded || !v.release_frontier ||
+            v.account->charged_bytes() == 0)
+          continue;
+        if (v.busy) {  // tier B never touches a busy session (W08 3.3)
+          ++result.refused_floor;
+          continue;
+        }
+        if (v.write_in_flight) {  // deferred inside write_wait only
+          ++result.deferred;
+          continue;
+        }
+        // INV-PIN-2: the pinned range survives only as re-suppliable
+        // prompt text or a covering checkpoint; otherwise the
+        // frontier is not sheddable at tier B.
+        if (!v.prompt_retained && !v.checkpoint_covers_pinned) {
+          ++result.refused_floor;
+          continue;
+        }
+        const std::size_t got = v.release_frontier();
+        if (got == 0) {
+          ++result.refused_floor;
+          continue;
+        }
+        result.tier_b_bytes += got;
+        result.released_bytes += got;
+        ++result.victims_touched;
+        if (result.first_victim_id == 0)
+          result.first_victim_id = v.has_admission_id ? v.admission_id : 0;
+        cursor_key_ = VictimKey(v, i, all_stamped);
+        has_cursor_ = true;
+        if (result.pinned_via == "n/a" || v.prompt_retained)
+          result.pinned_via = v.prompt_retained ? "reprefill" : "checkpoint";
+      }
     }
     const std::size_t charged_after = ledger.ChargedBytes();
     // Ledger verification (W08 section 7.4): the step's authoritative
@@ -203,10 +265,13 @@ class KvShedder {
       result.ledger_check = "mismatch";
       disabled_ = true;  // never shed on unaccountable books
     }
-    result.outcome = result.released_bytes > 0
-                         ? ShedOutcome::kShed
-                         : (eligible == 0 ? ShedOutcome::kNoVictims
-                                          : ShedOutcome::kNothingSheddable);
+    result.outcome =
+        result.released_bytes > 0
+            ? ShedOutcome::kShed
+            : ((eligible == 0 && result.refused_floor == 0 &&
+                result.deferred == 0)
+                   ? ShedOutcome::kNoVictims
+                   : ShedOutcome::kNothingSheddable);
     result.overshot_quantum = result.released_bytes > config_.quantum_bytes;
     const double eval_ms =
         std::chrono::duration<double, std::milli>(
@@ -247,7 +312,7 @@ class KvShedder {
         " tier_c=unavailable" +
         " refused_floor=" + std::to_string(r.refused_floor) +
         " deferred=" + std::to_string(r.deferred) +
-        " pinned_via=n/a" +
+        " pinned_via=" + r.pinned_via +
         " order=" +
         std::string(r.order_coldrank_fallback ? "coldrank_fallback"
                                               : "admission_id") +

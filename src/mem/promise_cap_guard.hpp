@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -30,12 +31,19 @@ inline constexpr std::string_view kStateBudgetEnv =
 /// naming the offending value. `source` names the channel the value
 /// came from (a variable or flag name) and is named in the error too.
 [[nodiscard]] inline std::optional<std::size_t> ParseStateBudgetBytes(
-    std::string_view value, std::string_view source, std::string* error) {
+    std::string_view value, std::string_view source,
+    std::string* error) noexcept {
   const auto fail = [&](const char* reason) -> std::optional<std::size_t> {
     if (error != nullptr) {
-      *error = std::string(source) + " is set to '" + std::string(value) +
-               "' but " + reason +
-               ": the state budget must be a positive bare byte count";
+      // Filling the error string can allocate; a failure to report must
+      // never throw out of the parse (S3): swallow allocation failure and
+      // still return the failure verdict with the error left untouched.
+      try {
+        *error = std::string(source) + " is set to '" + std::string(value) +
+                 "' but " + reason +
+                 ": the state budget must be a positive bare byte count";
+      } catch (...) {
+      }
     }
     return std::nullopt;
   };
@@ -67,19 +75,47 @@ inline constexpr std::string_view kStateBudgetEnv =
 /// variable and its value -- no silent fallback, exactly the contract of
 /// cli::ResolveEffectiveModelPath.
 [[nodiscard]] inline bool StateBudgetFromEnv(
-    std::optional<std::size_t>* budget, std::string* error) {
-  budget->reset();
-  const char* value = std::getenv("GUFO_STATE_BUDGET_BYTES");
-  if (value == nullptr || *value == '\0') {
-    return true;
-  }
-  const auto parsed =
-      ParseStateBudgetBytes(value, kStateBudgetEnv, error);
-  if (!parsed.has_value()) {
+    std::optional<std::size_t>* budget, std::string* error) noexcept {
+  if (budget == nullptr) {
+    // A null out-pointer is a caller error, reported like any other
+    // failure -- never dereferenced (S3).
+    if (error != nullptr) {
+      try {
+        *error = "StateBudgetFromEnv called with a null budget pointer";
+      } catch (...) {
+      }
+    }
     return false;
   }
-  *budget = *parsed;
-  return true;
+  try {
+    budget->reset();
+    const char* value = std::getenv(kStateBudgetEnv.data());
+    if (value == nullptr || *value == '\0') {
+      return true;
+    }
+    const auto parsed =
+        ParseStateBudgetBytes(value, kStateBudgetEnv, error);
+    if (!parsed.has_value()) {
+      return false;
+    }
+    *budget = *parsed;
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+/// Serialises PromiseCapGuard install/release across every guard in the
+/// process (S1). The ledger's cap is two separate relaxed atomic ops
+/// (load in PromiseCap(), store in SetPromiseCap()) with no CAS-claim, so
+/// the check-and-set in Install() and the verify-and-clear in Release()
+/// are only atomic as a pair under this lock. The mutex lives here, in
+/// the guard header -- the ledger itself is deliberately unchanged. A
+/// function-local static in an inline function is a single process-wide
+/// instance, and its construction is thread-safe.
+inline std::mutex& PromiseCapGuardMutex() noexcept {
+  static std::mutex mutex;
+  return mutex;
 }
 
 /// RAII promise-cap guard for consumers that do not go through the
@@ -133,28 +169,37 @@ class PromiseCapGuard {
   /// Installs `budget_bytes` as the process ledger's promise cap.
   /// `budget_bytes == 0` means "no budget configured" and is kNoBudget,
   /// NOT an infinite-but-installed cap: the guard makes no ledger call
-  /// at all in that case. If a cap is already installed -- including one
-  /// installed by this guard -- returns kAlreadyCapped and changes
-  /// nothing. Never throws.
+  /// at all in that case. If a cap installed by ANOTHER owner is already
+  /// present, returns kAlreadyCapped and changes nothing. A second
+  /// Install() on THIS guard while it is live is a no-op that returns
+  /// the guard's current status (kInstalled): it neither rewrites the
+  /// status record nor touches the ledger (S4). The check-and-set is
+  /// serialised process-wide under PromiseCapGuardMutex(), so two
+  /// concurrent installs cannot both observe an empty cap and overwrite
+  /// each other (S1). Never throws.
   Status Install(std::size_t budget_bytes) noexcept {
-    if (installed_) {
-      status_ = Status::kAlreadyCapped;
+    try {
+      const std::lock_guard<std::mutex> lock(PromiseCapGuardMutex());
+      if (installed_) {
+        return status_;
+      }
+      budget_bytes_ = budget_bytes;
+      if (budget_bytes == 0) {
+        status_ = Status::kNoBudget;
+        return status_;
+      }
+      auto& ledger = StateLedger::Process();
+      if (ledger.PromiseCap() != 0) {
+        status_ = Status::kAlreadyCapped;
+        return status_;
+      }
+      ledger.SetPromiseCap(budget_bytes);
+      installed_ = true;
+      status_ = Status::kInstalled;
+      return status_;
+    } catch (...) {
       return status_;
     }
-    budget_bytes_ = budget_bytes;
-    if (budget_bytes == 0) {
-      status_ = Status::kNoBudget;
-      return status_;
-    }
-    auto& ledger = StateLedger::Process();
-    if (ledger.PromiseCap() != 0) {
-      status_ = Status::kAlreadyCapped;
-      return status_;
-    }
-    ledger.SetPromiseCap(budget_bytes);
-    installed_ = true;
-    status_ = Status::kInstalled;
-    return status_;
   }
 
   /// Reads the budget from GUFO_STATE_BUDGET_BYTES once and installs
@@ -162,25 +207,60 @@ class PromiseCapGuard {
   /// `error` naming the variable and its value; `status` (when
   /// non-null) then keeps its previous value. An unset/empty variable
   /// is not an error: returns true with status kNoBudget.
-  bool InstallFromEnv(std::string* error, Status* status) {
-    std::optional<std::size_t> budget;
-    if (!StateBudgetFromEnv(&budget, error)) {
+  bool InstallFromEnv(std::string* error, Status* status) noexcept {
+    try {
+      std::optional<std::size_t> budget;
+      if (!StateBudgetFromEnv(&budget, error)) {
+        return false;
+      }
+      const Status result =
+          Install(budget.has_value() ? *budget : std::size_t{0});
+      if (status != nullptr) {
+        *status = result;
+      }
+      return true;
+    } catch (...) {
+      // No exception may escape a guard entry point (S3). Report the
+      // failure as no-budget through both status channels; filling the
+      // error string is itself attempted under a catch, since the
+      // assignment can allocate.
+      status_ = Status::kNoBudget;
+      if (status != nullptr) {
+        *status = Status::kNoBudget;
+      }
+      if (error != nullptr) {
+        try {
+          *error = "InstallFromEnv failed unexpectedly";
+        } catch (...) {
+        }
+      }
       return false;
     }
-    const Status result =
-        Install(budget.has_value() ? *budget : std::size_t{0});
-    if (status != nullptr) {
-      *status = result;
-    }
-    return true;
   }
 
-  /// Removes the cap early, but only if this guard installed it.
-  /// Idempotent; the destructor calls it.
+  /// Removes the cap early, but only if this guard installed it AND the
+  /// installed cap is still this guard's budget. Verify-and-clear runs
+  /// under the same process-wide lock as Install()'s check-and-set, so
+  /// the pair is atomic (S1). If the cap's current value differs from
+  /// this guard's budget, someone else has replaced it: the guard
+  /// stands down, leaves that cap untouched, and records the stand-down
+  /// as kAlreadyCapped in status() (S2). Idempotent; the destructor
+  /// calls it. Never throws.
   void Release() noexcept {
-    if (installed_) {
-      StateLedger::Process().SetPromiseCap(0);
+    try {
+      const std::lock_guard<std::mutex> lock(PromiseCapGuardMutex());
+      if (!installed_) {
+        return;
+      }
       installed_ = false;
+      auto& ledger = StateLedger::Process();
+      const std::size_t current_cap = ledger.PromiseCap();
+      if (current_cap == budget_bytes_) {
+        ledger.SetPromiseCap(0);
+      } else if (current_cap != 0) {
+        status_ = Status::kAlreadyCapped;
+      }
+    } catch (...) {
     }
   }
 

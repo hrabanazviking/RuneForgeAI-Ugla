@@ -25,8 +25,8 @@ std::unique_ptr<SessionState> SessionState::Create(
   state->data_.resize(buffers.size(), nullptr);
   state->regions_.resize(buffers.size());
   if (charged && declaration.has_context())
-    state->account_ =
-        std::make_shared<StateAccount>(declaration.margin_tokens());
+    state->account_ = std::make_shared<StateAccount>(
+        declaration.margin_tokens(), declaration.pinned_tokens());
   bool cleared = false;
   for (StateBufferId id = 0; id < buffers.size(); ++id) {
     const StateBuffer& buffer = buffers[id];

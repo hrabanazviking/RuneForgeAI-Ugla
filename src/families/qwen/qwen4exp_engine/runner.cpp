@@ -173,14 +173,19 @@ TextPreparedPrompt PrepareQwenPrompt(
           max_context, request.cache_prompt ? &image_cache : nullptr));
   const auto cache_prefix = prompt->stable_prefix_tokens;
   const auto shared_prefix = prompt->shared_prefix_tokens;
+  // KV-04: on this family the vision Prompt's shared prefix IS the
+  // leading system segment (LeadingSystemTokens, vision/prompt.cpp) --
+  // the pin stamp takes exactly that count, nothing broader.
+  const auto system_prefix = prompt->shared_prefix_tokens;
   if (prompt->images.empty())
-    return {std::move(prompt->tokens), {}, cache_prefix, shared_prefix};
+    return {std::move(prompt->tokens), {}, cache_prefix, shared_prefix,
+            system_prefix};
   if (!encoder)
     throw std::invalid_argument(
         "image input requires a matching --mmproj BF16 sidecar");
   auto tokens = prompt->tokens;
   return {std::move(tokens), std::make_shared<QwenImageContext>(prompt),
-          cache_prefix, shared_prefix};
+          cache_prefix, shared_prefix, system_prefix};
 }
 
 std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(

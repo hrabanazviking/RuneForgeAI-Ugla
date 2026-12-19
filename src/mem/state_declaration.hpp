@@ -55,8 +55,12 @@ class StateDeclaration {
 public:
   /// `margin_tokens`: tokens the model backs past a frontier (a tile of
   /// rows read past the last written one), charged with every need.
-  explicit StateDeclaration(std::size_t margin_tokens = 0) noexcept
-      : margin_tokens_(margin_tokens) {}
+  /// `pinned_tokens` (KV-04): the pinned system-segment token count the
+  /// created session's account is stamped with; zero when the admission
+  /// carried no separable system segment.
+  explicit StateDeclaration(std::size_t margin_tokens = 0,
+                            std::size_t pinned_tokens = 0) noexcept
+      : margin_tokens_(margin_tokens), pinned_tokens_(pinned_tokens) {}
 
   /// A kContext buffer of `shape.rows` rows of `tokens_per_row` tokens.
   StateBufferId Context(const RegionShape& shape,
@@ -75,6 +79,15 @@ public:
   [[nodiscard]] std::size_t margin_tokens() const noexcept {
     return margin_tokens_;
   }
+  [[nodiscard]] std::size_t pinned_tokens() const noexcept {
+    return pinned_tokens_;
+  }
+  /// Assembled declarations (a layout built up buffer by buffer) set
+  /// the pin after construction; it is fixed once the session is
+  /// created from the declaration.
+  void SetPinnedTokens(std::size_t pinned_tokens) noexcept {
+    pinned_tokens_ = pinned_tokens;
+  }
   /// Whether any buffer grows with the context.
   [[nodiscard]] bool has_context() const noexcept;
 
@@ -89,6 +102,7 @@ public:
 
 private:
   std::size_t margin_tokens_{0};
+  std::size_t pinned_tokens_{0};
   std::vector<StateBuffer> buffers_;
 };
 

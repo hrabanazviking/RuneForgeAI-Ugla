@@ -78,8 +78,14 @@ struct SessionFit {
 /// model backs past its frontier (tile-rounded reads).
 class StateAccount {
 public:
-  explicit StateAccount(std::size_t margin_tokens = 0) noexcept
-      : margin_tokens_(margin_tokens) {}
+  /// `pinned_tokens` (KV-04): the session's pinned range is its first
+  /// `pinned_tokens` tokens -- the leading system segment stamped at
+  /// Submit (MC6 W08 section 4.1). Fixed at creation, immutable for the
+  /// session's life, like the dtype stamp. Zero when the admission
+  /// carried no separable system segment: no pin is claimed then.
+  explicit StateAccount(std::size_t margin_tokens = 0,
+                        std::size_t pinned_tokens = 0) noexcept
+      : margin_tokens_(margin_tokens), pinned_tokens_(pinned_tokens) {}
   ~StateAccount();
   StateAccount(const StateAccount&) = delete;
   StateAccount& operator=(const StateAccount&) = delete;
@@ -122,6 +128,11 @@ public:
   std::size_t TrimTo(std::size_t tokens);
 
   [[nodiscard]] std::size_t need_tokens() const;
+  /// The pinned range stamped at creation (KV-04): token indices
+  /// [0, pinned_tokens()) of this session are never shed in place.
+  [[nodiscard]] std::size_t pinned_tokens() const noexcept {
+    return pinned_tokens_;
+  }
   [[nodiscard]] std::size_t mapped_bytes() const;
   /// What this session costs the budget: the larger of its need's pages
   /// and its mapped pages.
@@ -143,6 +154,7 @@ private:
                               StateReservation* reservation);
 
   const std::size_t margin_tokens_;
+  const std::size_t pinned_tokens_;
   mutable std::mutex mutex_;
   std::vector<Member> members_;
   std::size_t need_{0};

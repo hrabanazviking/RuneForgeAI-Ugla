@@ -217,6 +217,10 @@ public:
     /// the latest governor publication and carried by the ticket, so
     /// the session is created at exactly the stamped dtype.
     mem::AdmissionDecision kv_decision;
+    /// The KV-04 pin stamp: the admitting request's system-segment
+    /// token count, carried by the ticket from ReserveState so the
+    /// session this ticket admits is created under exactly that pin.
+    std::size_t pinned_tokens{0};
   };
   /// Runs a restore's copies, possibly on another thread, told how long they
   /// would stop the calling thread; see cache::RestoreCopyRunner.

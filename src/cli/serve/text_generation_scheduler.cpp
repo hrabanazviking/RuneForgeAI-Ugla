@@ -125,6 +125,9 @@ struct ScheduledRequest {
   bool cache_prompt{true};
   bool cache_persist{true};
   std::size_t cache_prefix_tokens{0};
+  // KV-04 pin stamp: the leading system segment's token count, fixed at
+  // Submit for the request's life (MC6 W08 section 4.1).
+  std::size_t system_prompt_tokens{0};
   // Align the prompt to a live frontier when admitted (#1154); the value
   // says whether a chat template trimmed reply whitespace.
   std::optional<bool> align_frontier;
@@ -1388,6 +1391,9 @@ struct TextGenerationScheduler::Impl {
                                             request->prompt_context.get());
     if (!ticket)
       return false;
+    // KV-04: the ticket carries the request's pin stamp to the session
+    // it admits, as KV-03's ticket carries the dtype decision.
+    ticket->pinned_tokens = request->system_prompt_tokens;
     request->state_ticket = std::move(*ticket);
     return true;
   }
@@ -3085,6 +3091,20 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   request->cache_prompt = metadata.cache_prompt;
   request->cache_persist = metadata.cache_persist;
   request->cache_prefix_tokens = metadata.cache_prefix_tokens;
+  // KV-04: stamp the pin from the system segment ONLY. The stamp is
+  // exactly metadata.system_prompt_tokens -- never cache_prefix_tokens,
+  // never the whole prompt; a prompt construction that cannot separate
+  // a system segment passes zero and no pin is claimed (F4). An
+  // over-long stamp is a prompt-construction bug and is refused here,
+  // never silently clamped into a pin (W08 section 4.1 assertion).
+  if (metadata.system_prompt_tokens > request->prompt.size())
+    throw std::invalid_argument(
+        "system prompt stamp of " +
+        std::to_string(metadata.system_prompt_tokens) +
+        " tokens exceeds the prompt's " +
+        std::to_string(request->prompt.size()) + " tokens");
+  request->system_prompt_tokens = metadata.system_prompt_tokens;
+  request->result.system_prompt_tokens = request->system_prompt_tokens;
   // A client replays the previous answer as text, and the next prompt's
   // tokenization of it need not match the sampled tokens (#1154). Comparing
   // that text needs exact per-token decoding, and a prompt context must

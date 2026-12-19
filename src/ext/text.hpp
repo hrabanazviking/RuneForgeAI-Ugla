@@ -128,6 +128,10 @@ struct TextPreparedPrompt {
   /// such as leading system turns, or zero for none. The prompt cache may
   /// keep a checkpoint there for them.
   std::size_t shared_prefix_tokens{0};
+  /// Token count of the leading system segment ONLY (KV-04): the pin
+  /// stamp's source. Zero when prompt construction cannot separate a
+  /// system segment -- never the cache prefix, never the whole prompt.
+  std::size_t system_prompt_tokens{0};
 };
 
 /// Optional hidden-state encoding, which lets another model use a text

@@ -93,6 +93,11 @@ public:
     /// False keeps this request's checkpoints out of the disk cache.
     bool cache_persist{true};
     std::size_t cache_prefix_tokens{0};
+    /// Token count of the prompt's leading system segment ONLY (KV-04),
+    /// from prompt construction (TextPreparedPrompt). Zero when no
+    /// system segment is separable -- the pin stamp is then zero, never
+    /// the cache prefix and never the whole prompt.
+    std::size_t system_prompt_tokens{0};
     bool stop_at_eos{true};
     std::vector<std::string> stop_sequences;
     bool return_progress{false};

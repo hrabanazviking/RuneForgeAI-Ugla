@@ -203,6 +203,8 @@ struct ScheduledRequest {
   // Only the scheduler thread touches these.
   std::optional<TextRunnerPool::StateTicket> state_ticket;
   bool memory_waiting{false};
+  // KV-08: this wait episode already spent its one escalation shed.
+  bool shed_escalation_requested{false};
   std::optional<TextGenerationScheduler::Clock::time_point> memory_wait_start;
   /// Set once the prompt-state charge is returned, either when the request
   /// reaches terminal or by the destructor if it never did.
@@ -682,6 +684,30 @@ struct TextGenerationScheduler::Impl {
             .capabilities.batched_multi_token_decode_max_width;
     device_lost_requests.reserve(runner_pool->capacity());
     PrepareStructuredOutput(runner_pool->runner());
+    // KV-08: construct the KV wiring only when a governor provider was
+    // injected (knob configured upstream). The executor re-drives the
+    // pool's fixed-step shedder; the shedder's own rung/deadline gates
+    // decide, so an escalation token gets the same refusal semantics.
+    if (scheduler_policy.kv_snapshot_provider) {
+      runner_pool->SetKvGovernorConfig(scheduler_policy.kv_governor_config);
+      auto pool = runner_pool;
+      kv_wiring = std::make_unique<KvSchedulerWiring>(
+          scheduler_policy.kv_governor_config,
+          scheduler_policy.kv_snapshot_provider,
+          [pool](mem::PressureRung rung, Clock::time_point now,
+                 bool /*escalation*/) {
+            KvShedExecution out;
+            const auto step = pool->ShedKvOneStep(rung, now);
+            if (!step) return out;
+            out.executed = step->executed;
+            out.released_bytes = step->released_bytes;
+            out.no_sheddable =
+                step->outcome == ShedOutcome::kNothingSheddable ||
+                step->outcome == ShedOutcome::kNoVictims;
+            out.victims_exhausted = out.no_sheddable;
+            return out;
+          });
+    }
     worker = std::jthread(
         [this](const std::stop_token& stop_token) { Run(stop_token); });
     if (scheduler_policy.stall_timeout.count() > 0) {
@@ -1473,10 +1499,27 @@ struct TextGenerationScheduler::Impl {
       if (extend(*it)) {
         LogStateWait(**it, "state_resumed");
         (*it)->memory_wait_start.reset();
+        (*it)->shed_escalation_requested = false;
         (*it)->decode_due = true;
         decoding.push_back(std::move(*it));
         it = paused.erase(it);
       } else {
+        // KV-08 escalation seam (W10 4.2 exception): a request paused
+        // past max_state_wait_ms requests ONE shed step through the
+        // wiring's escalation token; the KV policy decides with the
+        // same refusal semantics. One token per wait episode.
+        if (kv_wiring && !(*it)->shed_escalation_requested &&
+            (*it)->memory_wait_start &&
+            Clock::now() - *(*it)->memory_wait_start >=
+                std::chrono::milliseconds(
+                    scheduler_policy.kv_governor_config.max_state_wait_ms)) {
+          (*it)->shed_escalation_requested = true;
+          kv_wiring->RequestEscalationShed(Clock::now());
+          const auto& c = kv_wiring->counters();
+          shed_steps.store(c.shed_steps, std::memory_order_relaxed);
+          shed_bytes.store(c.shed_bytes, std::memory_order_relaxed);
+          shed_refusals.store(c.shed_refusals, std::memory_order_relaxed);
+        }
         ++it;
       }
     }
@@ -1491,6 +1534,28 @@ struct TextGenerationScheduler::Impl {
       paused.push_back(std::move(*it));
       it = decoding.erase(it);
     }
+  }
+
+  // KV-08 turn-head evaluation (W06 1.3 site 1): one deadline check +
+  // one rung check per turn; forwards each fresh publication to the
+  // pool (KV-03 admission seam + KV-07 dtype-in-force producer) and
+  // mirrors the DECISION counters beside the state atomics. A no-op
+  // when no governor is configured. Never called inside a work unit;
+  // the stall monitor never calls it (atomics only there, as before).
+  void EvaluateKvTurn() {
+    if (!kv_wiring) return;
+    const auto result = kv_wiring->EvaluateTurn(
+        Clock::now(), [this](const GovernorPublication& pub) {
+          runner_pool->PublishGovernorSnapshot(pub.snapshot, pub.ladder.rung,
+                                               pub.ladder.admission_hold);
+          if (const auto in_force = runner_pool->KvDtypeInForce())
+            kv_wiring->NoteAdmissionDtype(*in_force);
+        });
+    (void)result;
+    const auto& c = kv_wiring->counters();
+    shed_steps.store(c.shed_steps, std::memory_order_relaxed);
+    shed_bytes.store(c.shed_bytes, std::memory_order_relaxed);
+    shed_refusals.store(c.shed_refusals, std::memory_order_relaxed);
   }
 
   /// When every running request is paused for state, none can free any:
@@ -2597,6 +2662,9 @@ struct TextGenerationScheduler::Impl {
       ProcessQueuedCancellations();
 
       ResumeCaptured(capturing, decoding, &prefilling);
+      // KV-08: governor publication + shed evaluation at the turn
+      // head, beside ExtendDecodeState (W06 1.3 site 1).
+      EvaluateKvTurn();
       // Running requests keep their state before new ones take any.
       if (shared_state)
         ExtendDecodeState(decoding, paused);
@@ -2623,6 +2691,9 @@ struct TextGenerationScheduler::Impl {
           // device_probe_interval.
           const auto idle = [&] {
             lock.unlock();
+            // KV-08: the idle branch also evaluates the shed deadline
+            // (W06 2.3.2) -- the way down must not wait for load.
+            EvaluateKvTurn();
             try {
               runner_pool->Idle();
             } catch (...) {
@@ -2787,6 +2858,13 @@ struct TextGenerationScheduler::Impl {
   std::atomic<std::uint64_t> state_waits{0};
   std::atomic<std::uint64_t> state_pauses{0};
   std::atomic<std::uint64_t> state_preemptions{0};
+  // KV shed DECISION counters (KV-08), for /metrics beside the state
+  // counters above: executed steps, primitive-return bytes, refusals.
+  // Mirrors of KvSchedulerWiring::counters, stored by EvaluateKvTurn.
+  std::atomic<std::uint64_t> shed_steps{0};
+  std::atomic<std::uint64_t> shed_bytes{0};
+  std::atomic<std::uint64_t> shed_refusals{0};
+  std::unique_ptr<KvSchedulerWiring> kv_wiring;
   std::jthread worker;
   std::jthread stall_monitor;
 };

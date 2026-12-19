@@ -19,6 +19,7 @@
 
 #include "gufo/ext/text.hpp"
 #include "src/cli/serve/continuation_types.hpp"
+#include "src/cli/serve/kv_shed.hpp"
 #include "src/cli/serve/text_generation_backend.hpp"
 #include "src/cli/serve/text_publication_wait.hpp"
 #include "src/ext/host_budget.hpp"
@@ -284,6 +285,18 @@ public:
   /// installed, which is the pre-M4 behaviour bit-for-bit (Gate 0:
   /// knob unset = no governor). A publication that has gone stale is
   /// NOT a default: AdmissionDtype refuses it as a value.
+  /// KV-08 shed seam: one fixed-step shed over the cache's victim
+  /// source through this pool's KvShedder (created from the governor
+  /// config in SetKvGovernorConfig). Returns nullopt when no shedder
+  /// is configured (knob unset: no shedder ever runs). The result is
+  /// the shedder's own -- its deadline/rung gates decide, never the
+  /// caller (W10 4.2 refusal semantics, escalation included).
+  [[nodiscard]] std::optional<ShedStepResult> ShedKvOneStep(
+      mem::PressureRung rung, std::chrono::steady_clock::time_point now);
+  /// KV-08/KV-07 producer seam: the admission dtype currently in
+  /// force -- the dtype of the most recent governed admission stamp
+  /// (KV-03). Null until the first governed admission publishes one.
+  [[nodiscard]] std::optional<mem::KvDtype> KvDtypeInForce() const;
   void PublishGovernorSnapshot(mem::HeadroomSnapshot snapshot,
                                mem::PressureRung rung, bool admission_hold);
   /// Raises a running request's claim to `tokens`, reclaiming idle

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "src/cli/serve/kv_scheduler_wiring.hpp"
 #include "src/cli/serve/text_generation_backend.hpp"
 #include "src/cli/serve/text_model_runner.hpp"
 #include "src/sched/policy.hpp"
@@ -68,6 +69,14 @@ struct TextSchedulerPolicy {
   std::chrono::microseconds restore_beside_decoders_after{
       std::chrono::milliseconds(10)};
   double restore_beside_rounds{1.0};
+  /// KV-08 governor wiring (W19 section KV-08): when a snapshot
+  /// provider is injected, the scheduler consumes the governor
+  /// publication at the turn head, publishes it to the runner pool
+  /// (KV-03's admission seam) and runs fixed-step KV sheds under the
+  /// one-slot discipline. Null (the default) = no governor configured:
+  /// no shedder runs, no new log lines -- today's behaviour bit-for-bit.
+  std::shared_ptr<GovernorSnapshotProvider> kv_snapshot_provider;
+  mem::MemoryGovernorConfig kv_governor_config;
 };
 
 /// Single-owner scheduler for opaque text-model runner states.

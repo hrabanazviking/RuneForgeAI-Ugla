@@ -504,6 +504,12 @@ struct TextRunnerPool::Impl {
   mem::PressureRung kv_rung{mem::PressureRung::kNormal};
   bool kv_admission_hold{false};
   std::uint64_t kv_last_queued_sequence{0};
+  // KV-08: the pool's fixed-step shedder (created by SetKvGovernorConfig
+  // from the same config the dtype decision reads; null = knob unset =
+  // no shedder ever runs) and the dtype-in-force publication (KV-07
+  // producer seam): the most recent governed admission's stamp.
+  std::unique_ptr<KvShedder> kv_shedder;
+  std::optional<mem::KvDtype> kv_dtype_in_force;
   // Publish a live checkpoint before another admission can fall back to the
   // older prompt snapshot. Decode/prefill work never holds this mutex.
   std::timed_mutex admission_mutex;
@@ -2077,6 +2083,28 @@ void TextRunnerPool::SetKvDtypeSupport(mem::KvDtypeSupport support) {
 void TextRunnerPool::SetKvGovernorConfig(mem::MemoryGovernorConfig config) {
   const std::lock_guard lock(impl_->kv_mutex);
   impl_->kv_config = config;
+  impl_->kv_shedder =
+      std::make_unique<KvShedder>(ShedConfigFrom(config));
+}
+
+std::optional<ShedStepResult> TextRunnerPool::ShedKvOneStep(
+    mem::PressureRung rung, std::chrono::steady_clock::time_point now) {
+  std::unique_ptr<KvShedder>* shedder;
+  {
+    const std::lock_guard lock(impl_->kv_mutex);
+    if (!impl_->kv_shedder) return std::nullopt;
+    shedder = &impl_->kv_shedder;
+  }
+  // Victim collection + the step run on the scheduler thread (the
+  // only caller); kv_mutex guards only the shedder's existence.
+  auto victims = impl_->component_cache->CollectShedVictims();
+  return (*shedder)->ShedOneStep(ShedEvaluation{rung, now},
+                                  std::move(victims));
+}
+
+std::optional<mem::KvDtype> TextRunnerPool::KvDtypeInForce() const {
+  const std::lock_guard lock(impl_->kv_mutex);
+  return impl_->kv_dtype_in_force;
 }
 
 void TextRunnerPool::PublishGovernorSnapshot(mem::HeadroomSnapshot snapshot,
@@ -2176,6 +2204,7 @@ std::optional<TextRunnerPool::StateTicket> TextRunnerPool::ReserveState(
   {
     const std::lock_guard lock(impl_->kv_mutex);
     if (impl_->kv_snapshot) {
+      impl_->kv_dtype_in_force = kv_decision.dtype;  // KV-08 seam
       Logger::Info(
           "memory",
           "event=kv_dtype_admitted dtype=" +

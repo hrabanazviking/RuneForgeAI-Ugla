@@ -1362,6 +1362,15 @@ endfunction()
   set_tests_properties(kv_shed_test PROPERTIES
     LABELS "cpu;server;cache;state" TIMEOUT 30)
 
+  add_executable(kv_scheduler_wiring_test
+    tests/cli/kv_scheduler_wiring_test.cpp)
+  target_link_libraries(kv_scheduler_wiring_test PRIVATE gufo_cache_fake
+    gufo_serving)
+  target_compile_options(kv_scheduler_wiring_test PRIVATE -UNDEBUG)
+  add_test(NAME kv_scheduler_wiring_test COMMAND kv_scheduler_wiring_test)
+  set_tests_properties(kv_scheduler_wiring_test PROPERTIES
+    LABELS "cpu;server;cache;state" TIMEOUT 30)
+
   add_executable(kv_trim_scaffolding_test
     tests/cli/kv_trim_scaffolding_test.cpp)
   target_link_libraries(kv_trim_scaffolding_test PRIVATE gufo_cache_fake

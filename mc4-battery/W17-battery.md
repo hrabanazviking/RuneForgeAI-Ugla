@@ -39,3 +39,15 @@ Canonical full deliverables (brief paths, Muse workspace):
   optional; MemoryGovernorConfig defaults refresh_interval_ms=250,
   hysteresis_dwell_ms=3000 (gated), budget R=max(0.12C,6GiB) T=C-R S=C-0.04C
   (C=80GiB: R=9.6 T=70.4 S=76.8 GiB).
+
+## BATTERY HOLD — coordinator order 2026-12-19 ~00:08 EST
+DO NOT EXECUTE against any wiring/governor branch until MC4 confirms
+W19 Pass 1 blockers are closed (W19-review.md, ~00:05 EST). Fixes routed W10-W15:
+ B1 two colliding rung machines (W12 PressureGovernor vs MC5 PressureLadder)
+ B2 W12 usage clamp [0,1] destroys hard stop S; no admission_hold at >=S
+ B3 W13 pause bound defaults ON (30000) even when budget knob unset
+ B4 W12 THRASH sustain gap-blind; own test pins it; dead feed never expires
+ B5 W12 governor data race: unsynchronised state, tripwire mutates off-thread
+A green run against the pre-fix two-machine state would prove nothing and
+would have to be re-run. Gate + branch-landing conditions still also apply.
+Full hold text: workspace hidden_files/mc4-recon/W17-battery.md.

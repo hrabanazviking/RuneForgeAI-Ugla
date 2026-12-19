@@ -1,3 +1,8 @@
+add_executable(mem_governor_cap_refresh_test governor_cap_refresh_test.cpp)
+target_link_libraries(mem_governor_cap_refresh_test PRIVATE gufo_mem)
+target_compile_options(mem_governor_cap_refresh_test PRIVATE -UNDEBUG)
+add_test(NAME mem_governor_cap_refresh_test COMMAND mem_governor_cap_refresh_test)
+set_tests_properties(mem_governor_cap_refresh_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)
 add_executable(mem_ledger_test ledger_test.cpp)
 target_link_libraries(mem_ledger_test PRIVATE gufo_mem)
 target_compile_options(mem_ledger_test PRIVATE -UNDEBUG)

@@ -65,8 +65,15 @@ inline bool Fail(const char* var, const char* value, const char* form,
     return (v != nullptr && *v != '\0') ? v : nullptr;
   };
   if (const char* v = env("GUFO_MEMORY_BUDGET_BYTES")) {
-    if (!ParseU64(v, &config->memory_budget_bytes))
+    // A percent-of-GTT spelling ("80%") is resolved by serve.cpp,
+    // which has the sysfs GTT total; this twin leaves the field for
+    // that resolution instead of failing a form the flag accepts.
+    const std::string_view sv(v);
+    if (!sv.empty() && sv.back() == '%') {
+      // serve resolves it; nothing to apply here.
+    } else if (!ParseU64(v, &config->memory_budget_bytes)) {
       return Fail("GUFO_MEMORY_BUDGET_BYTES", v, "a byte count", error);
+    }
   }
   if (const char* v = env("GUFO_MEMORY_KV_DTYPE_Q8_FRACTION")) {
     if (!ParseFraction(v, &config->dtype_q8_fraction))

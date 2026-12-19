@@ -57,7 +57,12 @@ struct MemoryGovernorConfig {
   std::uint32_t thrash_sustain_ms = 5000;
   std::uint32_t evict_fault_count = 3;
   std::uint32_t evict_fault_window_ms = 10000;
+  std::uint32_t thrash_max_gap_ms = 500;  // governor tripwire gap (B1 field, converged here)
   std::uint32_t max_state_wait_ms = 30000;  // MC4 pause-wait bound
+  std::uint32_t baseline_pass_width = 1024;   // MC5 ladder cap baselines (B1 fields, converged here)
+  std::uint32_t baseline_micro_batch = 8;
+  std::uint64_t promise_cap_quantum_bytes = std::uint64_t{64} << 20;  // cap re-issue grid (wiring fields, converged here)
+  std::uint32_t promise_cap_raise_quanta = 4;
   std::uint32_t pass_width_floor = 128;     // MC5-owned
   std::uint32_t micro_batch_floor = 1;      // MC5-owned
   // ---- MC6 KV-owned fields (KV-01) ---------------------------------------
@@ -76,7 +81,7 @@ struct MemoryGovernorConfig {
 };
 
 /// Derived budget for a configured cap C (Gate 0 integer floor rule).
-struct MemoryBudget {
+struct DerivedMemoryBudget {
   std::uint64_t c_bytes = 0;
   std::uint64_t r_bytes = 0;
   std::uint64_t t_bytes = 0;
@@ -88,9 +93,9 @@ struct MemoryBudget {
   return (c / 100) * pct + ((c % 100) * pct) / 100;
 }
 
-[[nodiscard]] inline MemoryBudget DeriveMemoryBudget(
+[[nodiscard]] inline DerivedMemoryBudget DeriveMemoryBudget(
     std::uint64_t c_bytes, const MemoryGovernorConfig& cfg) {
-  MemoryBudget b;
+  DerivedMemoryBudget b;
   b.c_bytes = c_bytes;
   const std::uint64_t frac_r = FloorPercentOf(c_bytes, 12);
   b.r_bytes = frac_r > cfg.reserve_floor_bytes ? frac_r
@@ -221,7 +226,7 @@ struct MemoryBudget {
     return fail("memory config invalid: working_set_min_tokens=0; remedy: "
                 "set --memory-working-set-min-tokens above 0");
   if (c_bytes != 0) {
-    const MemoryBudget b = DeriveMemoryBudget(c_bytes, cfg);
+    const DerivedMemoryBudget b = DeriveMemoryBudget(c_bytes, cfg);
     if (cfg.reserve_floor_bytes >= c_bytes)
       return fail("memory config invalid: reserve_floor_bytes=" +
                   u64(cfg.reserve_floor_bytes) +

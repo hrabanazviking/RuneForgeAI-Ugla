@@ -37,8 +37,8 @@ HeadroomSnapshot Snap(double frac, Clock::time_point at) {
 
 MemoryGovernorConfig FastConfig() {
   MemoryGovernorConfig c;
-  c.exit_dwell = std::chrono::milliseconds(2000);
-  c.refresh_interval = std::chrono::milliseconds(500);
+  c.hysteresis_dwell_ms = 2000;
+  c.governor_refresh_interval_ms = 500;
   return c;
 }
 

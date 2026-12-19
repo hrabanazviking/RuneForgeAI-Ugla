@@ -641,6 +641,32 @@ struct TextGenerationScheduler::Request::Impl {
   std::optional<GenerationTrace> trace;
 };
 
+// MC10-R2 integration adapter (KV-08's MC10 note, I-kv08): composes
+// KV-08's GovernorSnapshotProvider seam with the live governor this
+// scheduler owns. Latest() projects the governor's own published
+// pair -- Latest() (HeadroomSnapshot) + LatestOutput() (LadderOutput),
+// the same data TextGenerationScheduler::pressure_publication()
+// projects -- so the KV wiring consumes the live ladder publication
+// instead of the unavailable-provider default of the KV lineage.
+// Cheap and world-free: the governor refreshes on its own cadence
+// (RefreshPressure at the turn head, before EvaluateKvTurn).
+class GovernorPublicationAdapter final : public GovernorSnapshotProvider {
+ public:
+  explicit GovernorPublicationAdapter(mem::PressureGovernor* governor)
+      : governor_(governor) {}
+  [[nodiscard]] GovernorPublication Latest() override {
+    GovernorPublication pub;
+    if (governor_ == nullptr) return pub;
+    pub.snapshot = governor_->Latest();
+    if (pub.snapshot.sequence == 0) return pub;  // never refreshed yet
+    pub.ladder = governor_->LatestOutput();
+    pub.available = true;
+    return pub;
+  }
+ private:
+  mem::PressureGovernor* governor_;
+};
+
 struct TextGenerationScheduler::Impl {
   Impl(std::shared_ptr<TextRunnerPool> model_runner_pool,
        TextSchedulerPolicy model_scheduler_policy)
@@ -695,8 +721,9 @@ struct TextGenerationScheduler::Impl {
     // at the Run loop head -- today's behaviour preserved.
     if (const auto budget = runner_pool->memory_budget(); budget.configured) {
       mem::MemoryGovernorConfig governor_config;
-      governor_config.refresh_interval =
-          scheduler_policy.pressure_governor_refresh_interval;
+      governor_config.governor_refresh_interval_ms =
+          static_cast<std::uint32_t>(
+              scheduler_policy.pressure_governor_refresh_interval.count());
       pressure_governor =
           std::make_unique<mem::PressureGovernor>(governor_config);
       pressure_governor->SetBudgetProvider(
@@ -705,7 +732,7 @@ struct TextGenerationScheduler::Impl {
           [](const std::string& line) { Logger::Info("memory", line); });
 #if defined(ENGINE_ENABLE_HIP)
       gufo::hip::HeadroomSamplerConfig sampler_config;
-      sampler_config.refresh_interval = governor_config.refresh_interval;
+      sampler_config.refresh_interval = scheduler_policy.pressure_governor_refresh_interval;
       sampler_config.budget = {.budget_c_bytes = budget.capacity_bytes,
                                .reserve_r_bytes = budget.reserve_bytes,
                                .target_t_bytes = budget.target_bytes,
@@ -757,6 +784,42 @@ struct TextGenerationScheduler::Impl {
       kv_wiring = std::make_unique<KvSchedulerWiring>(
           scheduler_policy.kv_governor_config,
           scheduler_policy.kv_snapshot_provider,
+          [pool](mem::PressureRung rung, Clock::time_point now,
+                 bool /*escalation*/) {
+            KvShedExecution out;
+            const auto step = pool->ShedKvOneStep(rung, now);
+            if (!step) return out;
+            out.executed = step->executed;
+            out.released_bytes = step->released_bytes;
+            out.no_sheddable =
+                step->outcome == ShedOutcome::kNothingSheddable ||
+                step->outcome == ShedOutcome::kNoVictims;
+            out.victims_exhausted = out.no_sheddable;
+            return out;
+          });
+    }
+    // MC10-R2 composition: no provider was injected, but the live
+    // governor exists (knob configured) -- wire KV-08 to it through
+    // the adapter above, with the KV config converged from the
+    // scheduler policy (budget C from the pool's configured budget,
+    // pause bound from the policy's memory_pause_max_wait, refresh
+    // from the governor cadence). An injected provider (tests) keeps
+    // precedence; knob unset => no governor => no KV wiring, exactly
+    // the KV lineage's unavailable behaviour.
+    if (!kv_wiring && pressure_governor) {
+      mem::MemoryGovernorConfig kv_config = scheduler_policy.kv_governor_config;
+      kv_config.memory_budget_bytes =
+          runner_pool->memory_budget().capacity_bytes;
+      kv_config.max_state_wait_ms = static_cast<std::uint32_t>(
+          scheduler_policy.memory_pause_max_wait.count());
+      kv_config.governor_refresh_interval_ms = static_cast<std::uint32_t>(
+          scheduler_policy.pressure_governor_refresh_interval.count());
+      runner_pool->SetKvGovernorConfig(kv_config);
+      auto pool = runner_pool;
+      kv_wiring = std::make_unique<KvSchedulerWiring>(
+          kv_config,
+          std::make_shared<GovernorPublicationAdapter>(
+              pressure_governor.get()),
           [pool](mem::PressureRung rung, Clock::time_point now,
                  bool /*escalation*/) {
             KvShedExecution out;

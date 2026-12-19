@@ -180,12 +180,11 @@ constexpr std::uint64_t kMinStallTimeoutMs = 60000;
 // Bounded pause-wait on the governed path (MC4 Gate 0, W8 sections
 // 6-7): when the ONE memory budget knob is configured and the
 // operator did not give --memory-pause-max-wait-ms, the effective
-// pause bound defaults to this value. It mirrors
-// MemoryGovernorConfig::max_state_wait_ms (W8 section 7 table); at
-// M4 integration, read it from that struct instead of this mirror.
-// When the knob is unset the bound stays 0 (disabled) and serve
-// behaves exactly as before the governor.
-constexpr std::uint64_t kMemoryPauseMaxWaitGovernedDefaultMs = 30000;
+// pause bound defaults to MemoryGovernorConfig::max_state_wait_ms
+// (30000 ms by default), read from the canonical config struct at
+// the pause-default site in RunLlm (MC10-R2 convergence). When the
+// knob is unset the bound stays 0 (disabled) and serve behaves
+// exactly as before the governor.
 
 // A lost GPU context cannot recover in-process. Leave through the SIGTERM
 // shutdown path so a supervisor restarts the server, and bound that teardown:
@@ -279,10 +278,21 @@ void AddCacheRamOption(gufo::cli::ArgParser& parser,
 // config before parsing by ApplyMemoryEnv, so CLI > env > default.
 void AddMemoryOptions(gufo::cli::ArgParser& parser,
                       gufo::mem::MemoryGovernorConfig* target) {
-  parser.AddOption("", "--memory-budget-bytes", "N",
-                   "Memory budget C in bytes; 0 = unset = no budget imposed "
-                   "(default: 0). R/T/S derive from C inside the governor",
-                   "Memory", &target->memory_budget_bytes);
+  parser.AddCustomOption(
+      "", "--memory-budget-bytes", "N|P%",
+      "Memory budget C: a byte count, or a percent of the GTT total "
+      "such as 80%, resolved once at startup; 0 = unset = no budget "
+      "imposed (default: 0). R/T/S derive from C inside the governor",
+      "Memory",
+      [target](std::string_view, std::string_view value, std::string* error) {
+        std::uint64_t gtt_total_bytes = 0;
+        if (const auto gtt = diagnostics::LinuxSysfs().QueryGtt())
+          gtt_total_bytes = gtt->total_bytes;
+        const auto parsed =
+            server::ParseMemoryBudgetOption(value, gtt_total_bytes, error);
+        if (parsed) target->memory_budget_bytes = parsed->cap_bytes;
+        return parsed.has_value();
+      });
   parser.AddOption("", "--memory-dtype-q8-at", "FRAC",
                    "KV dtype: usage fraction of T at or above which new "
                    "admissions stamp q8_0 (default: 0.80)",
@@ -882,7 +892,6 @@ void PrintServeHelp(std::string_view program_name,
         server::kDefaultMaxBufferedOutputBytesTotal;
     gufo::mem::MemoryGovernorConfig memory_config_help;
     server::TextRunnerRamCacheOptions cache_ram;
-    server::MemoryBudgetOptions memory_budget;
     std::filesystem::path cache_disk_directory;
     std::size_t cache_disk_bytes =
         server::TextRunnerDiskCacheOptions::kDefaultCapacityBytes;
@@ -1698,7 +1707,7 @@ int RunServe(std::span<const char* const> args) {
                   << "\n";
         return 2;
       }
-      memory_budget = *parsed;
+      memory_config.memory_budget_bytes = parsed->cap_bytes;
     }
 
     gufo::cli::ArgParser llm_parser(
@@ -1871,6 +1880,14 @@ int RunServe(std::span<const char* const> args) {
         return 2;
       }
     }
+    // MC10-R2 convergence: the ONE knob lives in the canonical
+    // MemoryGovernorConfig (flag + env both land in
+    // memory_config.memory_budget_bytes above); the runner pool's
+    // MemoryBudgetOptions is DERIVED from it here, so the direct
+    // --memory-budget-bytes flag path counts as configured exactly
+    // like the env path (MC4R-B's open integration item, closed).
+    memory_budget.set = memory_config.memory_budget_bytes != 0;
+    memory_budget.cap_bytes = memory_config.memory_budget_bytes;
     if (!llm_parser.WasSupplied("--max-pending-per-client")) {
       max_pending_requests_per_client = max_pending_requests;
     }
@@ -1891,21 +1908,16 @@ int RunServe(std::span<const char* const> args) {
     // before. An explicit --memory-pause-max-wait-ms always wins,
     // including an explicit 0. Only when the ONE memory budget knob
     // is configured does the bound default to
-    // kMemoryPauseMaxWaitGovernedDefaultMs. In this branch the
-    // knob's configured signal is its env twin
-    // GUFO_MEMORY_BUDGET_BYTES: the resident supervisor forwards
-    // the knob through the environment, and the knob branch's serve
-    // code seeds from the same variable before parsing and exits
-    // on a malformed value before this point runs at integration.
-    // INTEGRATION (MC10): also OR the --memory-budget-bytes flag's
-    // MemoryBudgetOptions::set into memory_budget_configured.
+    // MemoryGovernorConfig::max_state_wait_ms. MC10-R2 convergence:
+    // memory_budget.set was derived above from the canonical config,
+    // so it covers BOTH the direct --memory-budget-bytes flag path
+    // and the GUFO_MEMORY_BUDGET_BYTES env path (the resident
+    // supervisor forwards the knob through the environment) --
+    // MC4R-B's open integration item, closed here.
     if (!llm_parser.WasSupplied("--memory-pause-max-wait-ms")) {
-      const char* env_budget = std::getenv("GUFO_MEMORY_BUDGET_BYTES");
-      const bool memory_budget_configured =
-          env_budget != nullptr && *env_budget != '\0';
+      const bool memory_budget_configured = memory_budget.set;
       if (memory_budget_configured)
-        memory_pause_max_wait_ms =
-            kMemoryPauseMaxWaitGovernedDefaultMs;
+        memory_pause_max_wait_ms = memory_config.max_state_wait_ms;
     }
     if (!prepare_server_options()) {
       return 2;

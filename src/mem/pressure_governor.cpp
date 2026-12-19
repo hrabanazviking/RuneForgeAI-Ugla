@@ -126,7 +126,7 @@ PressureRung PressureGovernor::Evaluate(const HeadroomSnapshot& snapshot_in, Clo
     if (snapshot_in.sampled_at < latest_.sampled_at) return rung_;
     if (snapshot_in.sequence != 0 && snapshot_in.sequence <= latest_.sequence) return rung_;
   }
-  if (snapshot_in.sampled_at != Clock::time_point{} && now - snapshot_in.sampled_at > config_.snapshot_stale) return rung_;
+  if (snapshot_in.sampled_at != Clock::time_point{} && now - snapshot_in.sampled_at > std::chrono::milliseconds(config_.snapshot_stale_ms)) return rung_;
   HeadroomSnapshot snapshot = snapshot_in;
   // One governing usage formula (W8 section 1): when T and usage_bytes are
   // both known the fraction is usage_bytes / T, NEVER clamped (W19-B2).
@@ -155,7 +155,7 @@ PressureRung PressureGovernor::Evaluate(const HeadroomSnapshot& snapshot_in, Clo
 void PressureGovernor::RefreshIfDue(Clock::time_point now) noexcept {
   try {
     if (!source_) { DrainTripwires(now); return; }
-    if (have_sample_ && now - last_refresh_ < config_.refresh_interval) return;
+    if (have_sample_ && now - last_refresh_ < std::chrono::milliseconds(config_.governor_refresh_interval_ms)) return;
     last_refresh_ = now;
     Evaluate(source_(), now);
   } catch (...) {

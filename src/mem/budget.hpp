@@ -7,6 +7,7 @@
 #include <limits>
 #include <optional>
 
+#include "src/mem/memory_governor_config.hpp"
 #include "src/mem/pressure_contract.hpp"
 
 namespace gufo::mem {

@@ -87,12 +87,12 @@ void TripwireConditioner::ObserveRestoreRate(
   if (qualifies) {
     // A gap over thrash_max_gap since the last qualifying sample restarts
     // the sustain window (W8 section 5).
-    if (!thrash_timing_ || at - thrash_last_ > config_.thrash_max_gap) {
+    if (!thrash_timing_ || at - thrash_last_ > std::chrono::milliseconds(config_.thrash_max_gap_ms)) {
       thrash_timing_ = true;
       thrash_since_ = at;
     }
     thrash_last_ = at;
-    if (at - thrash_since_ >= config_.thrash_sustain) thrash_active_ = true;
+    if (at - thrash_since_ >= std::chrono::milliseconds(config_.thrash_sustain_ms)) thrash_active_ = true;
   } else {
     thrash_timing_ = false;
     thrash_active_ = false;
@@ -106,7 +106,7 @@ void TripwireConditioner::ObserveEvictFaults(
 
 bool TripwireConditioner::ThrashActive(std::chrono::steady_clock::time_point now) {
   // A silent feed expires the level (W8 section 8).
-  if (thrash_active_ && now - thrash_last_ > config_.thrash_max_gap) {
+  if (thrash_active_ && now - thrash_last_ > std::chrono::milliseconds(config_.thrash_max_gap_ms)) {
     thrash_active_ = false;
     thrash_timing_ = false;
   }
@@ -115,7 +115,7 @@ bool TripwireConditioner::ThrashActive(std::chrono::steady_clock::time_point now
 
 std::size_t TripwireConditioner::EvictCount(std::chrono::steady_clock::time_point now) {
   while (!evict_faults_.empty() &&
-         now - evict_faults_.front() > config_.evict_fault_window)
+         now - evict_faults_.front() > std::chrono::milliseconds(config_.evict_fault_window_ms))
     evict_faults_.pop_front();
   return evict_faults_.size();
 }
@@ -140,7 +140,7 @@ LadderStepResult LadderEvaluator::Emit(const HeadroomSnapshot& snapshot,
   result.output.admission_hold = rung_ == PressureRung::kShed2;
   result.output.sample_rate_request =
       rung_ == PressureRung::kWatch
-          ? std::optional<std::chrono::milliseconds>(config_.refresh_interval)
+          ? std::optional<std::chrono::milliseconds>(config_.governor_refresh_interval_ms)
           : std::nullopt;
   result.output.evaluated_at = now;
   result.snapshot_rejected = rejected;
@@ -183,7 +183,7 @@ LadderStepResult LadderEvaluator::Core(const HeadroomSnapshot& snapshot,
   // stuck rung instead.)
   const bool stale =
       snapshot.sampled_at != std::chrono::steady_clock::time_point{} &&
-      now - snapshot.sampled_at > config_.snapshot_stale;
+      now - snapshot.sampled_at > std::chrono::milliseconds(config_.snapshot_stale_ms);
   if (snapshot.sequence == 0 || stale ||
       (has_evaluated_ && snapshot.sequence <= last_sequence_)) {
     return Emit(snapshot, now, /*rejected=*/true);
@@ -215,7 +215,7 @@ LadderStepResult LadderEvaluator::Core(const HeadroomSnapshot& snapshot,
       exit_pending_ = false;  // held by a tripwire: does not exit
     } else if (frac < ExitFracFor(config_, usage_rung_)) {
       if (!exit_pending_) { exit_pending_ = true; exit_since_ = now; }
-      if (now - exit_since_ >= config_.exit_dwell) {
+      if (now - exit_since_ >= std::chrono::milliseconds(config_.hysteresis_dwell_ms)) {
         usage_rung_ = RungOfRank(Rank(usage_rung_) - 1);
         exit_pending_ = false;
       }
@@ -277,7 +277,7 @@ LadderStepResult LadderEvaluator::Core(const HeadroomSnapshot& snapshot,
   result.output.admission_hold = rung_ == PressureRung::kShed2;
   result.output.sample_rate_request =
       rung_ == PressureRung::kWatch
-          ? std::optional<std::chrono::milliseconds>(config_.refresh_interval)
+          ? std::optional<std::chrono::milliseconds>(config_.governor_refresh_interval_ms)
           : std::nullopt;
   result.output.usage_fraction_of_t = frac;
   result.output.snapshot_sequence = snapshot.sequence;

@@ -14,14 +14,18 @@
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/platform/prefault.hpp>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
 #include "src/models/inkling2/hip/fast.hpp"
 #include "src/models/inkling2/hip/kernels.hpp"
+#include "src/mem/ledger.hpp"
+#include "src/mem/promise_cap_guard.hpp"
 
 namespace gufo::models::inkling2 {
 namespace {
@@ -37,6 +41,39 @@ constexpr int kConvChannels = 1024 + 1024 + 2304 + 2304;
 constexpr int kConvOffK = 0, kConvOffV = 1024, kConvOffAttn = 2048,
               kConvOffFfn = 2048 + 2304;
 constexpr int kLogitChunk = 64;
+
+std::string DescribeBudgetBytes(std::size_t bytes) {
+  std::ostringstream text;
+  text << bytes << " bytes (" << std::fixed << std::setprecision(1)
+       << static_cast<double>(bytes) / static_cast<double>(1ULL << 30)
+       << " GiB)";
+  return text.str();
+}
+
+bool StateBudgetAdmits(std::size_t requested, std::size_t budget,
+                       std::size_t charged) noexcept {
+  return charged <= budget && requested <= budget - charged;
+}
+
+// MC3 / Proposal P3 admission refusal (design W7 §5.2): names the
+// predicted session size, the configured budget, what is already charged,
+// and the remedy, mirroring serve's kRefused message shape.
+std::string StateBudgetRefusal(std::size_t requested, std::uint32_t context,
+                               std::size_t budget, std::size_t charged) {
+  const std::size_t remaining = budget > charged ? budget - charged : 0;
+  std::ostringstream message;
+  message << "session state exceeds the configured state budget: this "
+             "session needs "
+          << DescribeBudgetBytes(requested) << " of state at " << context
+          << "-token context, but only " << DescribeBudgetBytes(remaining)
+          << " of the " << DescribeBudgetBytes(budget)
+          << " budget remain uncharged (charged: "
+          << DescribeBudgetBytes(charged)
+          << "). Reduce the context, run fewer concurrent sessions, or "
+             "raise the state budget (--state-budget-bytes / "
+             "GUFO_STATE_BUDGET_BYTES).";
+  return message.str();
+}
 
 }  // namespace
 
@@ -2538,7 +2575,7 @@ Engine::~Engine() = default;
 
 std::unique_ptr<Engine> Engine::Create(
     std::shared_ptr<const core::GgufReader> reader, std::uint32_t max_context,
-    std::string* error) {
+    std::string* error, std::optional<std::size_t> state_budget_bytes) {
   try {
     auto e = std::unique_ptr<Engine>(new Engine());
     std::string why;
@@ -2551,6 +2588,30 @@ std::unique_ptr<Engine> Engine::Create(
     e->weights_ = std::move(*bound);
     e->reader_ = std::move(reader);
     e->max_context_ = max_context;
+    e->state_budget_bytes_ = state_budget_bytes;
+    if (state_budget_bytes.has_value()) {
+      if (*state_budget_bytes == 0) {
+        if (error)
+          *error =
+              "inkling2: state budget must be positive: 0 bytes at the "
+              "ledger layer means uncapped, so it cannot be a configured "
+              "budget; leave the budget unset for no budget";
+        return nullptr;
+      }
+      e->state_budget_guard_ =
+          std::make_unique<mem::PromiseCapGuard>(*state_budget_bytes);
+      if (e->state_budget_guard_->status() ==
+          mem::PromiseCapGuard::Status::kAlreadyCapped) {
+        if (error)
+          *error =
+              "inkling2: a session state promise cap of " +
+              DescribeBudgetBytes(mem::StateLedger::Process().PromiseCap()) +
+              " is already installed in this process; refusing to "
+              "replace it with the configured state budget of " +
+              DescribeBudgetBytes(*state_budget_bytes);
+        return nullptr;
+      }
+    }
     int dev = 0;
     Check(hipGetDevice(&dev), "device");
     hipDeviceProp_t prop{};
@@ -2663,6 +2724,18 @@ std::size_t Engine::demand_mapped_bytes() const {
 }
 
 std::unique_ptr<Session> Engine::NewSession() {
+  if (state_budget_bytes_.has_value()) {
+    // Admission on the PREDICTED session size (session_bytes()), not on
+    // create-time RSS (demand-mapped state; W3). NewSession's existing
+    // failure idiom is std::runtime_error, so the refusal rides it.
+    const std::size_t requested = session_bytes();
+    const std::size_t budget = *state_budget_bytes_;
+    const std::size_t charged = mem::StateLedger::Process().ChargedBytes();
+    if (!StateBudgetAdmits(requested, budget, charged))
+      throw std::runtime_error(
+          "inkling2: " +
+          StateBudgetRefusal(requested, max_context_, budget, charged));
+  }
   std::unique_ptr<Session> s(new Session());
   const StateLayout layout = DeclareState();
   std::string error;

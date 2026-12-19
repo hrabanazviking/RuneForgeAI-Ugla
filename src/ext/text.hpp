@@ -185,6 +185,13 @@ struct TextRunnerRamCacheOptions {
 [[nodiscard]] std::optional<TextRunnerRamCacheOptions> ParseRamCacheOption(
     std::string_view text, std::string* error);
 
+/// Parses a --state-budget-bytes value: a bare positive byte count.
+/// Zero is rejected: at the ledger layer 0 already means "uncapped", so
+/// a configured 0 would silently mean the opposite of what was written;
+/// "no budget" is expressed by not configuring one (P3 design, W7 §3).
+[[nodiscard]] std::optional<std::size_t> ParseStateBudgetOption(
+    std::string_view text, std::string* error);
+
 struct TextRunnerDiskCacheOptions {
   static constexpr std::size_t kDefaultCapacityBytes =
       std::size_t{8} * 1024U * 1024U * 1024U;
@@ -1003,6 +1010,10 @@ struct TextRunnerOptions {
   std::string vision_model_path{};
   TextDiskCacheConfig disk_cache{};
   TextRunnerRamCacheOptions ram_cache{};
+  /// P3 state budget for engine-direct consumers: the process-wide
+  /// StateLedger promise cap to install for this runner, in bytes.
+  /// 0 = no budget configured (guard inert, behaviour unchanged).
+  std::size_t state_budget_bytes{0};
   bool enable_yarn{false};
   /// Explicit command-line values of the options the selected provider
   /// declares for this command (see `ext::FindOption`). An option that was not
@@ -1033,6 +1044,9 @@ struct TextBenchOptions {
   }()};
   bool enable_yarn{false};
   bool verbose{false};
+  /// P3 state budget (--state-budget-bytes / GUFO_STATE_BUDGET_BYTES):
+  /// the StateLedger promise cap for this bench run, in bytes. 0 = unset.
+  std::size_t state_budget_bytes{0};
   /// F16-004 depth-stated baseline protocol: pre-fill to the protocol
   /// depths (0 / 512 / 2048 / 8192 / 24576) before timing decode. See
   /// docs/internal/depth-stated-baseline-protocol.md.
@@ -1063,6 +1077,10 @@ struct TextPromptOptions {
   bool display_prompt{true};
   bool use_chat_template{true};
   bool verbose{false};
+  /// P3 state budget (--state-budget-bytes / GUFO_STATE_BUDGET_BYTES):
+  /// the StateLedger promise cap for this prompt/chat run, in bytes.
+  /// 0 = unset.
+  std::size_t state_budget_bytes{0};
   bool force_cpu{false};
   std::string speculative_backend;
   std::string mtp_model_path;

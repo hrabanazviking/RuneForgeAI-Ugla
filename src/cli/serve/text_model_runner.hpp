@@ -22,6 +22,8 @@
 #include "src/cli/serve/text_generation_backend.hpp"
 #include "src/cli/serve/text_publication_wait.hpp"
 #include "src/ext/host_budget.hpp"
+#include "src/mem/kv_dtype_policy.hpp"
+#include "src/mem/memory_governor_config.hpp"
 #include "src/mem/account.hpp"
 
 namespace gufo::server {
@@ -210,6 +212,11 @@ public:
   struct StateTicket {
     std::size_t tokens{0};
     mem::StateReservation reservation;
+    /// The KV dtype decision for the session this ticket admits
+    /// (KV-03): taken in ReserveState at the admission instant from
+    /// the latest governor publication and carried by the ticket, so
+    /// the session is created at exactly the stamped dtype.
+    mem::AdmissionDecision kv_decision;
   };
   /// Runs a restore's copies, possibly on another thread, told how long they
   /// would stop the calling thread; see cache::RestoreCopyRunner.
@@ -261,6 +268,20 @@ public:
   [[nodiscard]] std::optional<StateTicket> ReserveState(
       std::size_t tokens, std::span<const TextRunnerToken> prompt,
       const TextPromptContext* context);
+  /// KV-03 governor seam: the runner creation support probe (W07
+  /// section 5.2) and the governor config the dtype decision reads.
+  /// Defaults are the shipped config values and the fp16-only probe
+  /// until the engine/serve wiring supplies the real ones.
+  void SetKvDtypeSupport(mem::KvDtypeSupport support);
+  void SetKvGovernorConfig(mem::MemoryGovernorConfig config);
+  /// Publishes the governor's latest snapshot for admission decisions
+  /// (MC4's PressureGovernor via the scheduler wiring). Until the
+  /// first publication, ReserveState decides fp16: no governor is
+  /// installed, which is the pre-M4 behaviour bit-for-bit (Gate 0:
+  /// knob unset = no governor). A publication that has gone stale is
+  /// NOT a default: AdmissionDtype refuses it as a value.
+  void PublishGovernorSnapshot(mem::HeadroomSnapshot snapshot,
+                               mem::PressureRung rung, bool admission_hold);
   /// Raises a running request's claim to `tokens`, reclaiming idle
   /// sessions' state when short. False when it does not fit now.
   [[nodiscard]] bool ExtendState(Request& request, std::size_t tokens);

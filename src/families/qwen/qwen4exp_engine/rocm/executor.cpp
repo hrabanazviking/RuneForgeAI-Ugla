@@ -434,7 +434,7 @@ std::unique_ptr<PrefillCheckpoint> Executor::MakePrefillCheckpoint(
           ? std::min(prefix - previous, options_.max_speculative)
           : 0;
   checkpoint->logits.resize(c.vocab_size);
-  checkpoint->state.reset(new Session);
+  checkpoint->state.reset(new Session(source.kv_dtype()));
   auto& view = *checkpoint->state;
   view.owner_ = this;
   view.max_context_ = source.max_context_;
@@ -1320,10 +1320,42 @@ bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
   return true;
 }
 
+gufo::mem::KvDtypeSupport Executor::ProbeKvDtypeSupport() const {
+  // Filled from this build's kernel table (W07 section 5.2): every
+  // attention read/write path in kernels_attention.hip.cpp consumes
+  // fp16 KV, and no quantized-KV kernel is registered, so q8_0/q4_0
+  // are unsupported until the KQ kernel program lands. A dtype also
+  // counts as supported only where its rows are representable for
+  // this model's KV dimension.
+  const std::size_t kv_dim = model_->trunk_heads().AttentionKvDim();
+  return {.fp16 = gufo::mem::KvRowBytes(gufo::mem::KvDtype::kFp16, kv_dim) != 0,
+          .q8_0 = false,
+          .q4_0 = false};
+}
+
 std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
                                                  std::uint32_t max_context,
+                                                 gufo::mem::KvDtype kv_dtype,
                                                  std::string* error_msg) const {
-  std::unique_ptr<Session> s(new Session());
+  // The stamp is validated before any state exists: an unrepresentable
+  // or unsupported dtype fails creation outright -- no session, and
+  // never a session silently created at a different dtype (W07 5.3).
+  if (!gufo::mem::IsKvDtype(kv_dtype) ||
+      gufo::mem::KvRowBytes(kv_dtype,
+                             model_->trunk_heads().AttentionKvDim()) == 0 ||
+      gufo::mem::KvRowBytes(kv_dtype,
+                             model_->draft_heads().AttentionKvDim()) == 0) {
+    AssignError(error_msg,
+                "KV dtype cannot represent this model's KV rows");
+    return nullptr;
+  }
+  if (!gufo::mem::Supports(ProbeKvDtypeSupport(), kv_dtype)) {
+    AssignError(error_msg,
+                "KV dtype is not supported by this build's attention "
+                "kernels");
+    return nullptr;
+  }
+  std::unique_ptr<Session> s(new Session(kv_dtype));
   s->owner_ = this;
   s->mtp_enabled_ = mode == core::SessionMode::kSpeculative && has_mtp();
   if (mode == core::SessionMode::kSpeculative && !speculative()) {
@@ -1348,7 +1380,8 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
   // shared state budget (#715), and its margin covers the tile EnsureKv
   // backs past the frontier. Pooled keys are regions backed whole, so
   // checkpoints share their pages like the K/V's.
-  const SessionStateLayout layout = DeclareSessionState(mode, max_context);
+  const SessionStateLayout layout =
+      DeclareSessionState(mode, max_context, kv_dtype);
   s->state_ = gufo::mem::SessionState::Create(layout.state, error_msg);
   if (!s->state_)
     return nullptr;
@@ -1807,12 +1840,17 @@ bool Executor::UnshareKv(Session& session, bool draft, std::uint32_t first,
 }
 
 Executor::SessionStateLayout Executor::DeclareSessionState(
-    core::SessionMode mode, std::uint32_t max_context) const {
+    core::SessionMode mode, std::uint32_t max_context,
+    gufo::mem::KvDtype kv_dtype) const {
   const Config& c = config();
   const MixerHeads& heads = model_->trunk_heads();
   SessionStateLayout layout(kKvTileRows);
   auto& state = layout.state;
-  const std::size_t kv_row = heads.AttentionKvDim() * sizeof(__half);
+  // One stamp for trunk + draft KV (W07 section 3.3b): the row bytes
+  // come from the policy core's block arithmetic, never a local
+  // sizeof literal. Callers validate KvRowBytes != 0 before this.
+  const std::size_t kv_row =
+      gufo::mem::KvRowBytes(kv_dtype, heads.AttentionKvDim());
   const std::size_t index_bytes =
       std::size_t{IndexerCapacity(c, options_.max_batch, max_context)} *
       c.indexer_head_dim * sizeof(float);
@@ -1853,8 +1891,8 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
     layout.mtp_target_hidden = state.Fixed(
         std::size_t{std::max(options_.max_speculative, max_copy_rows())} *
         c.HcDim() * sizeof(float));
-    layout.mtp =
-        attention(model_->draft_heads().AttentionKvDim() * sizeof(__half));
+    layout.mtp = attention(gufo::mem::KvRowBytes(
+        kv_dtype, model_->draft_heads().AttentionKvDim()));
     layout.mtp_h = state.Fixed(std::size_t{c.HcDim()} * sizeof(float));
     if (!model_->draft_output().empty()) {
       layout.mtp_draft_rows = state.Fixed(
@@ -1888,20 +1926,34 @@ std::size_t Executor::RollbackBytes(std::uint32_t depth) const noexcept {
 }
 
 std::size_t Executor::DemandMappedBytes(core::SessionMode mode,
-                                        std::uint32_t max_context) const {
+                                        std::uint32_t max_context,
+                                        gufo::mem::KvDtype kv_dtype) const {
   if (!gufo::mem::DemandMapped())
     return 0;
-  return DeclareSessionState(mode, max_context)
+  return DeclareSessionState(mode, max_context, kv_dtype)
       .state.ContextBytes(gufo::mem::StateBytes::kPages);
+}
+
+std::size_t Executor::DemandMappedBytes(core::SessionMode mode,
+                                        std::uint32_t max_context) const {
+  return DemandMappedBytes(mode, max_context, gufo::mem::KvDtype::kFp16);
+}
+
+std::size_t Executor::SessionBytes(core::SessionMode mode,
+                                   std::uint32_t max_context,
+                                   std::uint32_t rollback_depth,
+                                   gufo::mem::KvDtype kv_dtype) const {
+  const auto count = gufo::mem::DemandMapped() ? gufo::mem::StateBytes::kPages
+                                               : gufo::mem::StateBytes::kSize;
+  return DeclareSessionState(mode, max_context, kv_dtype).state.Bytes(count) +
+         RollbackBytes(rollback_depth);
 }
 
 std::size_t Executor::SessionBytes(core::SessionMode mode,
                                    std::uint32_t max_context,
                                    std::uint32_t rollback_depth) const {
-  const auto count = gufo::mem::DemandMapped() ? gufo::mem::StateBytes::kPages
-                                               : gufo::mem::StateBytes::kSize;
-  return DeclareSessionState(mode, max_context).state.Bytes(count) +
-         RollbackBytes(rollback_depth);
+  return SessionBytes(mode, max_context, rollback_depth,
+                      gufo::mem::KvDtype::kFp16);
 }
 
 std::size_t Executor::DeferredScratchBytes() const {

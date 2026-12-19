@@ -18,6 +18,7 @@
 #include "src/cli/serve/text_publication_wait.hpp"
 #include "src/ext/host_budget.hpp"
 #include "src/mem/account.hpp"
+#include "src/mem/kv_dtype_policy.hpp"
 
 namespace gufo::server {
 using ext::TextModelRunner;
@@ -149,6 +150,17 @@ public:
   // Bytes a session that holds nothing would charge for `tokens`; zero
   // without shared state.
   [[nodiscard]] std::size_t StateBytesFor(std::size_t tokens) const;
+  // The same price for a session stamped `kv_dtype` (KV-03). Exact for
+  // the dtype the cache's live sessions are stamped with -- their
+  // accounts were built from that dtype's layout, so the account price
+  // IS the stamped price. For any other dtype no live account can
+  // price it, and the overload returns SIZE_MAX (never fits): a
+  // reservation is never under-priced at a dtype no session here
+  // carries. Callers gate on kernel support before pricing (the
+  // ReserveState road does), so in M4 v1 -- fp16-only support -- the
+  // admitted path always prices exactly.
+  [[nodiscard]] std::size_t StateBytesFor(std::size_t tokens,
+                                          mem::KvDtype kv_dtype) const;
   // Frees state pages of sessions until `bytes` can be charged to the
   // shared budget: first pages mapped past each session's need (no state
   // lost), then the live frontiers of idle sessions, the cheapest to lose

@@ -6,6 +6,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/continuation_layout.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/mem/kv_dtype_policy.hpp"
 
 namespace gufo::mem {
 class PagePark;
@@ -20,8 +21,14 @@ namespace gufo::models::qwen4exp {
 // serving.
 class ContinuationAdapter final : public cache::Adapter {
 public:
+  /// `kv_dtype` is the slot pool's admission stamp (KV-03, F1): every
+  /// slot this adapter creates is born with it, its layout prices K/V
+  /// at it, and it is folded into the compatibility identity, so a
+  /// checkpoint captured at another dtype can never restore here.
   ContinuationAdapter(std::shared_ptr<Model>, core::SessionMode,
-                      std::uint32_t context, cache::Identity);
+                      std::uint32_t context, cache::Identity,
+                      mem::KvDtype kv_dtype);
+  [[nodiscard]] mem::KvDtype kv_dtype() const noexcept { return kv_dtype_; }
   ~ContinuationAdapter() override;
   [[nodiscard]] Session& GetSession(cache::Slot&);
   // Capture synchronously while the coherent boundary is exposed; settle
@@ -108,6 +115,7 @@ private:
   std::shared_ptr<Model> model_;
   core::SessionMode mode_;
   std::uint32_t context_;
+  mem::KvDtype kv_dtype_{mem::KvDtype::kFp16};
   ContinuationLayout layout_;
   std::vector<cache::ComponentDescriptor> descriptors_;
   cache::Identity identity_;

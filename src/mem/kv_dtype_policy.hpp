@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 #include "src/mem/memory_governor_config.hpp"
 #include "src/mem/pressure_contract.hpp"
@@ -124,6 +125,49 @@ struct AdmissionDecision {
     out.dtype = KvDtype::kFp16;
   out.dtype_supported = Supports(support, out.dtype);
   return out;
+}
+
+/// Log spelling of a stamp (the Gate 0 event vocabulary).
+[[nodiscard]] constexpr std::string_view KvDtypeLogName(KvDtype type) noexcept {
+  switch (type) {
+    case KvDtype::kFp16: return "f16";
+    case KvDtype::kQ8_0: return "q8_0";
+    case KvDtype::kQ4_0: return "q4_0";
+  }
+  return "unknown";
+}
+
+/// Log spelling of a ladder rung (the Gate 0 event vocabulary).
+[[nodiscard]] constexpr std::string_view PressureRungLogName(
+    PressureRung rung) noexcept {
+  switch (rung) {
+    case PressureRung::kNormal: return "kNormal";
+    case PressureRung::kWatch: return "kWatch";
+    case PressureRung::kShed1: return "kShed1";
+    case PressureRung::kShed2: return "kShed2";
+  }
+  return "unknown";
+}
+
+/// What the admission path does with a finished decision (KV-03,
+/// W07 section 5.3). A decision the ladder refused (status !=
+/// kAdmitted) stays refused. An admitted decision whose dtype the
+/// support probe cannot execute follows the config's unsupported
+/// action -- kRefuse (retryable refusal now) or kQueue (the request
+/// waits and the decision is RE-TAKEN from the fresh publication at
+/// each re-evaluation, bounded by max_state_wait). Substitution of a
+/// different dtype is forbidden in both directions and has no
+/// enumerator here by construction.
+enum class UnsupportedGate { kAdmit, kRefuseUnsupported, kQueueUnsupported };
+
+[[nodiscard]] constexpr UnsupportedGate GateUnsupportedDecision(
+    const AdmissionDecision& decision,
+    const MemoryGovernorConfig& cfg) noexcept {
+  if (decision.status != AdmissionStatus::kAdmitted || decision.dtype_supported)
+    return UnsupportedGate::kAdmit;
+  return cfg.kv_unsupported_action == KvUnsupportedAction::kQueue
+             ? UnsupportedGate::kQueueUnsupported
+             : UnsupportedGate::kRefuseUnsupported;
 }
 
 }  // namespace gufo::mem

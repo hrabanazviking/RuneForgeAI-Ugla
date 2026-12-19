@@ -15,6 +15,8 @@
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/session_mode.hpp>
+
+#include "src/mem/kv_dtype_policy.hpp"
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -133,6 +135,12 @@ public:
   Session& operator=(const Session&) = delete;
 
   [[nodiscard]] bool mtp_enabled() const noexcept { return mtp_enabled_; }
+  /// The KV storage dtype stamped at admission (KV-03). Const by
+  /// construction: set by the Session(KvDtype) constructor CreateSession
+  /// uses, exposed read-only, no setter anywhere.
+  [[nodiscard]] gufo::mem::KvDtype kv_dtype() const noexcept {
+    return kv_dtype_;
+  }
   [[nodiscard]] std::uint32_t position() const noexcept { return position_; }
   [[nodiscard]] std::uint32_t max_context() const noexcept {
     return max_context_;
@@ -179,7 +187,8 @@ private:
   friend class gufo::models::qwen4exp::Session;
   friend struct ext::qwen::qwen4exp::AttentionArgs;
   friend struct ext::qwen::qwen4exp::LinearAttentionArgs;
-  Session() = default;
+  Session() : Session(gufo::mem::KvDtype::kFp16) {}
+  explicit Session(gufo::mem::KvDtype kv_dtype) : kv_dtype_(kv_dtype) {}
 
   struct LinearState {
     float* conv_state{nullptr};    ///< [kernel-1][channels]
@@ -230,6 +239,7 @@ private:
 
   mutable bool cancelled_{false};
   std::uint64_t mutation_epoch_{0};
+  const gufo::mem::KvDtype kv_dtype_;
   const Executor* owner_{nullptr};
   /// The request adapter plan of this session's target passes (null:
   /// stock), and the plan it replaced, kept until that plan's work ends.
@@ -454,20 +464,40 @@ public:
       const DeviceModel& model, NgramTable* ngram, Options options,
       std::string* error_msg = nullptr);
 
+  /// Creates a session stamped with `kv_dtype` for its whole life
+  /// (KV-03). The parameter is required, with no default: no caller can
+  /// stamp fp16 by forgetting to ask. Creation fails -- no session --
+  /// when the dtype is not a KV dtype, its rows are unrepresentable, or
+  /// this build's kernels cannot execute it (ProbeKvDtypeSupport); a
+  /// different dtype is never substituted.
   [[nodiscard]] std::unique_ptr<Session> CreateSession(
       core::SessionMode mode, std::uint32_t max_context,
-      std::string* error_msg = nullptr) const;
+      gufo::mem::KvDtype kv_dtype, std::string* error_msg = nullptr) const;
   [[nodiscard]] bool EnsureRollback(Session& session, std::uint32_t depth,
                                     std::string* error_msg) const;
-  /// Bytes one session's state takes: its declared state
-  /// (DeclareSessionState) plus `rollback_depth` rollback rows.
+  /// Which KV dtypes this build's attention kernels can execute
+  /// (W07 section 5.2), probed from the kernel table: today fp16 only,
+  /// and only where KvRowBytes can represent the model's rows.
+  [[nodiscard]] gufo::mem::KvDtypeSupport ProbeKvDtypeSupport() const;
+  /// Bytes one session's state takes at `kv_dtype`: its declared state
+  /// (DeclareSessionState) plus `rollback_depth` rollback rows. The
+  /// no-dtype overload delegates with kFp16, so every existing figure
+  /// stays an fp16 number.
+  [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
+                                         std::uint32_t max_context,
+                                         std::uint32_t rollback_depth,
+                                         gufo::mem::KvDtype kv_dtype) const;
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t max_context,
                                          std::uint32_t rollback_depth) const;
   /// Bytes of `depth` rollback rows of a session (EnsureRollback).
   [[nodiscard]] std::size_t RollbackBytes(std::uint32_t depth) const noexcept;
   /// The part of SessionBytes() a session maps only as it writes it: its
-  /// K/V regions, zero without demand mapping.
+  /// K/V regions, zero without demand mapping. The no-dtype overload
+  /// delegates with kFp16.
+  [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
+                                              std::uint32_t max_context,
+                                              gufo::mem::KvDtype kv_dtype) const;
   [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
                                               std::uint32_t max_context) const;
   [[nodiscard]] std::size_t DeferredScratchBytes() const;
@@ -838,7 +868,8 @@ private:
   /// The state CreateSession() allocates and SessionBytes() and
   /// DemandMappedBytes() count.
   [[nodiscard]] SessionStateLayout DeclareSessionState(
-      core::SessionMode mode, std::uint32_t max_context) const;
+      core::SessionMode mode, std::uint32_t max_context,
+      gufo::mem::KvDtype kv_dtype) const;
 
   /// Visits every device region of a snapshot in payload order with
   /// (device pointer or null when sizing, payload offset, bytes, name).

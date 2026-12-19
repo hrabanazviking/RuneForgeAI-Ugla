@@ -92,7 +92,7 @@ int main() {
     auto fresh_session = [&]() {
       std::string serr;
       auto s = model->CreateSession(gufo::core::SessionMode::kSpeculative,
-                                    8192, &serr);
+                                    8192, gufo::mem::KvDtype::kFp16, &serr);
       Require(s != nullptr, "CreateSession: " + serr);
       return s;
     };

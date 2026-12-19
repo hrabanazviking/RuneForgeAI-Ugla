@@ -110,10 +110,10 @@ int main() {
     auto fresh = [&](std::uint32_t ctx) {
       std::string serr;
       auto s = model->CreateSession(gufo::core::SessionMode::kSpeculative,
-                                    ctx, &serr);
+                                    ctx, gufo::mem::KvDtype::kFp16, &serr);
       if (s == nullptr)
         s = model->CreateSession(gufo::core::SessionMode::kAutoregressive,
-                                 ctx, &serr);
+                                 ctx, gufo::mem::KvDtype::kFp16, &serr);
       Require(s != nullptr, "CreateSession: " + serr);
       return s;
     };

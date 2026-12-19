@@ -27,6 +27,7 @@
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
+#include "src/mem/kv_dtype_policy.hpp"
 #include "src/families/qwen/vision/encoder.hpp"
 #include "src/families/qwen/vision/prompt.hpp"
 
@@ -122,9 +123,17 @@ public:
     return *options_.traits;
   }
 
+  /// Creates a session stamped with `kv_dtype` (KV-03): required, no
+  /// default -- see rocm::Executor::CreateSession for the validation
+  /// and support rules. Every successful creation is logged through
+  /// the Logger (event=kv_dtype_admitted), engine-direct callers
+  /// included, so a soak record always shows the dtype it ran at.
   [[nodiscard]] std::unique_ptr<Session> CreateSession(
       core::SessionMode mode, std::uint32_t max_context,
-      std::string* error_msg = nullptr);
+      mem::KvDtype kv_dtype, std::string* error_msg = nullptr);
+  /// Which KV dtypes this build's attention kernels can execute
+  /// (the executor's probe, W07 section 5.2).
+  [[nodiscard]] mem::KvDtypeSupport ProbeKvDtypeSupport() const;
 
   [[nodiscard]] std::vector<std::int32_t> Tokenize(std::string_view text) const;
   [[nodiscard]] std::string Decode(std::span<const std::int32_t> tokens) const;
@@ -200,11 +209,20 @@ public:
   [[nodiscard]] const hip::DeviceLoraModel& LoraModel() const noexcept {
     return *lora_model_;
   }
-  /// Worst-case private device state, including the configured rollback cap.
+  /// Worst-case private device state, including the configured rollback
+  /// cap, with the KV regions priced at `kv_dtype`. The no-dtype
+  /// overload delegates with kFp16, so every existing figure stays an
+  /// fp16 number (W07 section 4.1).
+  [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
+                                         std::uint32_t context,
+                                         mem::KvDtype kv_dtype) const;
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t context) const;
   /// The part of SessionBytes() a session maps only as it writes it (K/V
-  /// regions); zero without demand mapping.
+  /// regions); zero without demand mapping. Dtype overload as above.
+  [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
+                                              std::uint32_t context,
+                                              mem::KvDtype kv_dtype) const;
   [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
                                               std::uint32_t context) const;
   [[nodiscard]] std::size_t DeferredScratchBytes() const;
@@ -413,6 +431,10 @@ public:
   [[nodiscard]] const SpeculativeStats& Statistics() const noexcept {
     return stats_;
   }
+  /// The KV storage dtype stamped at admission (KV-03): the native
+  /// session's const stamp, read-only. Defined in engine.cpp, where
+  /// the native session type is complete.
+  [[nodiscard]] mem::KvDtype kv_dtype() const noexcept;
   /// PLE rows gathered by this execution slot since creation; zero without
   /// a PLE table.
   [[nodiscard]] NgramTotals NgramRowTotals() const noexcept;

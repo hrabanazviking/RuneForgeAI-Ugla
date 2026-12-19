@@ -321,6 +321,27 @@ target_link_libraries(qwen4exp_rope_scaling_test PRIVATE gufo_qwen_qwen4exp_engi
 add_test(NAME qwen4exp.rope_scaling COMMAND qwen4exp_rope_scaling_test)
 set_tests_properties(qwen4exp.rope_scaling PROPERTIES LABELS "qwen4exp;families;qwen;cpu")
 
+# KV-03 (MC6 M4): the F1 restore-refusal battery in CPU form -- layout
+# descriptors priced at the stamp, the checkpoint-header dtype gate
+# (RAM path), and the compatibility-identity marker (disk + shared
+# remap paths).
+add_executable(qwen4exp_kv_dtype_stamp_test kv_dtype_stamp_test.cpp)
+target_include_directories(qwen4exp_kv_dtype_stamp_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_dtype_stamp_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.kv_dtype_stamp COMMAND qwen4exp_kv_dtype_stamp_test)
+set_tests_properties(qwen4exp.kv_dtype_stamp PROPERTIES LABELS "qwen4exp;families;qwen;cpu")
+
+# KV-03 (MC6 M4): W07 section 7 fit-interaction cases on the real GGUF
+# (env GUFO_QWEN4_GGUF) -- SessionBytes ordering, no-dtype overload
+# identity, the support gate at CreateSession, and the session stamp.
+add_executable(qwen4exp_kv_dtype_bytes_test kv_dtype_bytes_test.cpp)
+target_include_directories(qwen4exp_kv_dtype_bytes_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_dtype_bytes_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.kv_dtype_bytes COMMAND qwen4exp_kv_dtype_bytes_test)
+set_tests_properties(qwen4exp.kv_dtype_bytes PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-043: DFlash2 width policy, upstream test at 3a21d3c3 (verbatim).
 add_executable(qwen4exp_dflash2_policy_test dflash2_policy_test.cpp)
 target_include_directories(qwen4exp_dflash2_policy_test PRIVATE ${PROJECT_SOURCE_DIR})

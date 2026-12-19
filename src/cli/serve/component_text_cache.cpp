@@ -3869,11 +3869,23 @@ bool ComponentTextCache::shared_state() const noexcept {
 }
 
 std::size_t ComponentTextCache::StateBytesFor(std::size_t tokens) const {
+  return StateBytesFor(tokens, mem::KvDtype::kFp16);
+}
+
+std::size_t ComponentTextCache::StateBytesFor(std::size_t tokens,
+                                              mem::KvDtype kv_dtype) const {
   if (!shared_state())
     return 0;
   for (const auto& entry : impl_->entries)
-    if (entry->account)
+    if (entry->account) {
+      // Live accounts are priced at the stamp their sessions were
+      // created with; in v1 every pool session is fp16 (the support
+      // probe admits nothing else), so the fp16 price is exact and any
+      // other dtype is unpriceable from live state.
+      if (kv_dtype != mem::KvDtype::kFp16)
+        return std::numeric_limits<std::size_t>::max();
       return entry->account->BytesFor(tokens);
+    }
   return 0;
 }
 

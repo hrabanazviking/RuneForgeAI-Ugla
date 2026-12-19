@@ -16,6 +16,7 @@
 #include <gufo/ext/state.hpp>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <span>
 #include <stdexcept>
@@ -26,6 +27,7 @@ namespace gufo::mem {
 class Region;
 class SessionState;
 class StateAccount;
+class PromiseCapGuard;
 }  // namespace gufo::mem
 
 #include "src/models/inkling2/config.hpp"
@@ -164,9 +166,19 @@ class Engine {
 public:
   /// Binds and uploads the weights of `reader` (must stay alive as long as the
   /// Engine).
+  /// `state_budget_bytes` (MC3 / Proposal P3, engine-direct budget
+  /// guard): when set, Create installs a mem::PromiseCapGuard for the
+  /// engine's lifetime and NewSession refuses, before any state is
+  /// charged, a session whose predicted session_bytes() would pass
+  /// this budget. Nullopt (the default) leaves the process uncapped:
+  /// behaviour is byte-identical to before P3. Zero is not a budget
+  /// (the ledger reads 0 as "uncapped") and Create rejects it. This
+  /// engine has no ModelOptions, so the carriage is this defaulted
+  /// parameter; existing callers are unchanged.
   [[nodiscard]] static std::unique_ptr<Engine> Create(
       std::shared_ptr<const core::GgufReader> reader, std::uint32_t max_context,
-      std::string* error);
+      std::string* error,
+      std::optional<std::size_t> state_budget_bytes = std::nullopt);
   ~Engine();
 
   [[nodiscard]] const Inkling2Config& config() const { return weights_.config; }
@@ -379,6 +391,11 @@ private:
   /// keeps it only then.
   void CalibrateDecodePrefetch();
   struct Impl;
+  /// Declared before impl_ so it is destroyed last: the promise cap it
+  /// installed (when Create was given a state budget) must outlive all
+  /// session state charges. Null when no budget is configured.
+  std::unique_ptr<mem::PromiseCapGuard> state_budget_guard_;
+  std::optional<std::size_t> state_budget_bytes_;
   std::unique_ptr<Impl> impl_;
   Inkling2Weights weights_;
   std::shared_ptr<const core::GgufReader> reader_;

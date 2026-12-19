@@ -52,7 +52,7 @@ std::string StateBudgetRefusal(std::size_t requested, std::uint32_t context,
           << " budget remain uncharged (charged: "
           << DescribeBudgetBytes(charged)
           << "). Reduce the context, run fewer concurrent sessions, or "
-             "raise the state budget (--state-budget / "
+             "raise the state budget (--state-budget-bytes / "
              "GUFO_STATE_BUDGET_BYTES).";
   return message.str();
 }

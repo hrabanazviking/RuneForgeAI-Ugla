@@ -281,7 +281,7 @@ if (ENGINE_ENABLE_HIP)
     src/core/hip/state_lendable_range.cpp src/core/hip/state_region.cpp
     src/core/hip/state_shared_page.cpp src/core/hip/address_space.cpp src/core/hip/scratch_arena.cpp
     src/core/hip/session_state.cpp src/core/hip/remap_barrier_device.cpp)
-  target_link_libraries(gufo_mem_hip PUBLIC gufo_mem hip::host Threads::Threads)
+  target_link_libraries(gufo_mem_hip PUBLIC gufo_mem gufo_logging hip::host Threads::Threads)
   # SessionState places fixed buffers like other session state
   # (src/core/hip/managed_alloc.hpp, HIP builds only).
   target_compile_definitions(gufo_mem_hip PRIVATE ENGINE_ENABLE_HIP=1)
@@ -1048,6 +1048,11 @@ endfunction()
   target_link_libraries(heap_placement_test PRIVATE gufo_core)
   add_test(NAME heap_placement_test COMMAND heap_placement_test)
   set_tests_properties(heap_placement_test PROPERTIES LABELS "cpu;hip;core")
+
+  add_executable(managed_budget_test tests/core/managed_budget_test.cpp)
+  target_link_libraries(managed_budget_test PRIVATE gufo_core)
+  add_test(NAME managed_budget_test COMMAND managed_budget_test)
+  set_tests_properties(managed_budget_test PROPERTIES LABELS "cpu;hip;core")
 
   add_executable(admission_memory_test tests/core/admission_memory_test.cpp)
   target_link_libraries(admission_memory_test PRIVATE gufo_core)
@@ -2089,7 +2094,7 @@ endfunction()
 
     add_executable(hip_memory_visibility_test
       tests/core/hip_memory_visibility_test.hip)
-    target_link_libraries(hip_memory_visibility_test PRIVATE gufo_core hip::host)
+    target_link_libraries(hip_memory_visibility_test PRIVATE gufo_core gufo_logging hip::host)
     add_test(NAME hip_memory_visibility_test COMMAND hip_memory_visibility_test)
     add_test(NAME hip_memory_visibility_restricted_test
       COMMAND hip_memory_visibility_test --deny-long-term-pins)

@@ -52,9 +52,17 @@ int main(int argc, char** argv) {
       gufo::hip::HostAllocations host;
       void* memory{};
       switch (kind) {
-        case 0:
+        case 0: {
+          const auto placement_before = gufo::hip::ManagedPlacementBytes();
+          const auto fallback_before = gufo::hip::ManagedFallbackBytes();
           Check(gufo::hip::AllocateManaged(&memory, bytes));
+          Require(
+              gufo::hip::ManagedPlacementBytes() - placement_before == bytes,
+              "direct managed allocation not charged to placement");
+          Require(gufo::hip::ManagedFallbackBytes() == fallback_before,
+                  "direct managed allocation charged to fallback");
           break;
+        }
         case 1:
           Check(hipHostMalloc(&memory, bytes));
           break;

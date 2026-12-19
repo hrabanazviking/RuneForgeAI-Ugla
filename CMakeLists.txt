@@ -1355,6 +1355,13 @@ endfunction()
       SKIP_RETURN_CODE 77)
   endif()
 
+  add_executable(kv_shed_test tests/cli/kv_shed_test.cpp)
+  target_link_libraries(kv_shed_test PRIVATE gufo_cache_fake gufo_serving)
+  target_compile_options(kv_shed_test PRIVATE -UNDEBUG)
+  add_test(NAME kv_shed_test COMMAND kv_shed_test)
+  set_tests_properties(kv_shed_test PROPERTIES
+    LABELS "cpu;server;cache;state" TIMEOUT 30)
+
   add_executable(component_text_cache_test
     tests/cli/component_text_cache_test.cpp)
   target_link_libraries(component_text_cache_test PRIVATE gufo_cache_fake

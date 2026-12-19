@@ -324,6 +324,11 @@ struct ComponentTextCache::Impl {
     std::vector<std::size_t> reply_starts, reply_ends;
     // Acquisition order; cold assignment replaces the oldest live frontier.
     std::uint64_t used{};
+    // W08 section 3.1 stamp gap: the creating request's admission id,
+    // set at frontier capture. The cache is never told request ids
+    // today, so this stays 0 (unstamped) and the KV shedder walks
+    // ColdRank order, logging order=coldrank_fallback.
+    std::uint64_t admission_id{};
     bool busy{};
     bool frontier_active{};
     std::thread frontier_worker;
@@ -3954,6 +3959,31 @@ std::size_t ComponentTextCache::RelieveHostPressure(
                      " " + ext::DescribeHostMemory(sample));
   }
   return released;
+}
+
+std::vector<ShedVictim> ComponentTextCache::CollectShedVictims() {
+  std::vector<ShedVictim> victims;
+  std::vector<Impl::Entry*> order;
+  {
+    const std::lock_guard lock(impl_->mutex);
+    for (auto& entry : impl_->entries)
+      if (entry->account && (entry->busy || entry->live))
+        order.push_back(entry.get());
+    std::ranges::sort(order, [&](Impl::Entry* a, Impl::Entry* b) {
+      return impl_->ColdRank(*a) < impl_->ColdRank(*b);
+    });
+    for (Impl::Entry* entry : order) {
+      ShedVictim victim;
+      victim.admission_id = entry->admission_id;
+      victim.has_admission_id = entry->admission_id != 0;
+      victim.account = entry->account;
+      victim.observed_written_tokens = Impl::ObservedWrites(*entry).tokens;
+      victim.busy = entry->busy;
+      victim.keep_excluded = false;  // no incoming prompt at the shed seam
+      victims.push_back(std::move(victim));
+    }
+  }
+  return victims;
 }
 
 bool ComponentTextCache::ReclaimState(std::size_t bytes,

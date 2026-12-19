@@ -14,6 +14,7 @@
 #include "src/cache/component_resources.hpp"
 #include "src/cache/streaming.hpp"
 #include "src/cli/serve/component_cache_metrics.hpp"
+#include "src/cli/serve/kv_shed.hpp"
 #include "src/cli/serve/continuation_types.hpp"
 #include "src/cli/serve/text_publication_wait.hpp"
 #include "src/ext/host_budget.hpp"
@@ -172,6 +173,13 @@ public:
   // while the write is younger than `write_wait`: dropping it would fail
   // the write. Admission waits for such writes (kStateWriteWait); a running
   // request's decode does not wait.
+  // KV-05/KV-06 shedder victim source (W08 section 3): presents every
+  // entry with a charged account and a live frontier or in-flight work
+  // (ReclaimState phase 1's population) as a ShedVictim, in ColdRank
+  // order. Entries carry no admission id today (the W08 section 3.1
+  // gap): admission_id stays 0/unset and the shedder falls back to
+  // this order, logging order=coldrank_fallback.
+  [[nodiscard]] std::vector<ShedVictim> CollectShedVictims();
   [[nodiscard]] bool ReclaimState(std::size_t bytes,
                                   std::span<const ContinuationToken> prompt,
                                   const TextPromptContext* context,

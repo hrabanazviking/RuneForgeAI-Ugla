@@ -641,6 +641,7 @@ struct TextRunnerPool::Impl {
   mem::PressureRung kv_rung{mem::PressureRung::kNormal};
   bool kv_admission_hold{false};
   std::uint64_t kv_last_queued_sequence{0};
+  std::uint64_t kv_last_refused_sequence{0};
   // KV-08: the pool's fixed-step shedder (created by SetKvGovernorConfig
   // from the same config the dtype decision reads; null = knob unset =
   // no shedder ever runs) and the dtype-in-force publication (KV-07
@@ -2289,21 +2290,35 @@ std::optional<TextRunnerPool::StateTicket> TextRunnerPool::ReserveState(
     }
     if (kv_decision.status != mem::AdmissionStatus::kAdmitted)
       return std::nullopt;  // ladder refusal (stale / hard stop / held)
-    // The support gate (W07 section 5.3): an unsupported decided dtype
-    // refuses or queues per config. Substitution is forbidden.
+    // The support gate, residual case only (M5 second-blocker
+    // ruling): AdmissionDtype has already capability-gated the demand
+    // to the highest servable dtype, so this switch fires only when
+    // NO servable dtype exists (fp16 unsupported -- the build cannot
+    // serve at all). A gated admission falls through to kAdmit below
+    // and its rung-skip is logged once, at the admission line.
     switch (mem::GateUnsupportedDecision(kv_decision, impl_->kv_config)) {
       case mem::UnsupportedGate::kRefuseUnsupported: {
         const auto& snap = *impl_->kv_snapshot;
-        Logger::Warn(
-            "memory",
-            "event=kv_dtype_refused dtype=" +
-                std::string(mem::KvDtypeLogName(kv_decision.dtype)) +
-                " usage_frac=" +
-                std::to_string(snap.usage_fraction_of_t) +
-                " rung=" + std::string(mem::PressureRungLogName(impl_->kv_rung)) +
-                " reason=unsupported remedy=use_fp16_or_a_build_with_"
-                "quantized_kv_kernels "
-                "usage_series=memgetinfo_prospective");
+        // Once per snapshot sequence, never per scheduler turn: this
+        // branch is the F11 livelock's flood site (416,724 lines in
+        // the 128k sweep leg). The refusal itself is unchanged -- the
+        // request waits in the scheduler's FIFO and the decision is
+        // re-taken from the next publication -- but its log is now as
+        // bounded as the queue branch's.
+        if (snap.sequence != impl_->kv_last_refused_sequence) {
+          impl_->kv_last_refused_sequence = snap.sequence;
+          Logger::Warn(
+              "memory",
+              "event=kv_dtype_refused dtype=" +
+                  std::string(mem::KvDtypeLogName(kv_decision.dtype)) +
+                  " usage_frac=" +
+                  std::to_string(snap.usage_fraction_of_t) +
+                  " rung=" +
+                  std::string(mem::PressureRungLogName(impl_->kv_rung)) +
+                  " reason=unsupported remedy=use_fp16_or_a_build_with_"
+                  "quantized_kv_kernels "
+                  "usage_series=memgetinfo_prospective");
+        }
         return std::nullopt;
       }
       case mem::UnsupportedGate::kQueueUnsupported: {
@@ -2353,6 +2368,25 @@ std::optional<TextRunnerPool::StateTicket> TextRunnerPool::ReserveState(
     const std::lock_guard lock(impl_->kv_mutex);
     if (impl_->kv_snapshot) {
       impl_->kv_dtype_in_force = kv_decision.dtype;  // KV-08 seam
+      if (kv_decision.capability_gated) {
+        // The rung-skip, once per admission (this block runs only on
+        // the call that issues the ticket): the ladder demanded a
+        // dtype the kernels cannot serve and the session was admitted
+        // at the highest servable dtype instead. Named, counted by
+        // admissions, never per scheduler turn.
+        Logger::Info(
+            "memory",
+            "event=kv_dtype_rung_skipped demanded=" +
+                std::string(mem::KvDtypeLogName(kv_decision.demanded_dtype)) +
+                " admitted=" +
+                std::string(mem::KvDtypeLogName(kv_decision.dtype)) +
+                " usage_frac=" +
+                std::to_string(impl_->kv_snapshot->usage_fraction_of_t) +
+                " rung=" +
+                std::string(mem::PressureRungLogName(impl_->kv_rung)) +
+                " reason=unsupported "
+                "usage_series=memgetinfo_prospective");
+      }
       Logger::Info(
           "memory",
           "event=kv_dtype_admitted dtype=" +

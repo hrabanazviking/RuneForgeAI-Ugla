@@ -1,18 +1,29 @@
 // KV-03 (MC6 M4): the admission support gate over the banked KV-02
-// policy core -- W07 section 5.3 / section 7 case 5, CPU form.
+// policy core -- CPU form. REVISED by the M5 second-blocker slice
+// (founder-directed, MC9-R2 verdict 2026-12-19): the original W07
+// section 5.3 refuse/queue semantics for an unsupported DEMAND
+// livelocked the 128k sweep leg (416,724 refusals, zero completed
+// requests); the demand is now capability-gated inside Admission-
+// Dtype and the refuse/queue gate survives only for the residue.
 //
 // Policy clauses under test, stated before the first run:
-//  1. fp16-only support probe + a q8_0 decision under kRefuse gates to
-//     kRefuseUnsupported (the ReserveState road returns no ticket, so
-//     no session is ever created at a substituted dtype).
-//  2. The same decision under kQueue gates to kQueueUnsupported, and
-//     the decision is RE-TAKEN at each re-evaluation: a later
-//     publication at 0.50*T decides fp16, which the gate admits.
+//  1. fp16-only support probe + a q8_0 demand: the capability gate
+//     admits fp16 (demanded_dtype=q8_0, capability_gated set) and
+//     GateUnsupportedDecision returns kAdmit under BOTH configs --
+//     the ReserveState road issues a ticket at fp16, priced fp16,
+//     with the rung-skip logged once per admission. No refusal.
+//  2. Partial support (q8_0 servable, q4_0 not): a q4_0 demand
+//     admits q8_0, the highest servable dtype at or below it.
 //  3. A supported decision (fp16 at low usage, any config) gates to
-//     kAdmit with the decided dtype unchanged -- the gate never
-//     substitutes a dtype in either direction.
-//  4. The SHED_2 override decision (q4_0 at 0.50*T) is unsupported
-//     under the fp16-only probe and gates exactly like case 1/2.
+//     kAdmit with the decided dtype unchanged and no gate step:
+//     demanded_dtype == dtype, capability_gated false.
+//  4. The SHED_2 override demand (q4_0 at 0.50*T) is capability-
+//     gated exactly like a usage demand (fp16 under the fp16-only
+//     probe, q8_0 under the q8-only probe).
+//  5. Residual: a probe supporting NOTHING leaves dtype_supported
+//     false, and the config action still governs -- kRefuse gates
+//     to kRefuseUnsupported, kQueue to kQueueUnsupported. The only
+//     surviving refuse/queue case.
 // Fixture: synthetic HeadroomSnapshots against the shipped
 // MemoryGovernorConfig defaults (q8 at 0.80*T, q4 at 0.88*T, refuse
 // default), T = 75,591,424,410 B and S = 82,463,372,084 B (Gate 0
@@ -57,48 +68,73 @@ int main() {
   queue_cfg.kv_unsupported_action = KvUnsupportedAction::kQueue;
   const KvDtypeSupport fp16_only{true, false, false};
 
-  // Case 1: q8_0 decision at 0.85*T, fp16-only probe, kRefuse.
+  // Case 1: q8_0 demand at 0.85*T, fp16-only probe: the capability
+  // gate admits fp16 and records the demand; the gate admits under
+  // both configs (the F11 livelock shape, now a ticket at fp16).
   const auto d_q8 = AdmissionDtype(Snap(0.85), PressureRung::kShed1, false,
                                    refuse_cfg, fp16_only, kNow);
   Check(d_q8.status == AdmissionStatus::kAdmitted &&
-            d_q8.dtype == KvDtype::kQ8_0 && !d_q8.dtype_supported,
-        "0.85*T decides q8_0, recorded unsupported");
-  Check(GateUnsupportedDecision(d_q8, refuse_cfg) ==
-            UnsupportedGate::kRefuseUnsupported,
-        "case 1: refuse gate -- no ticket, no session, no substitution");
+            d_q8.demanded_dtype == KvDtype::kQ8_0 &&
+            d_q8.dtype == KvDtype::kFp16 && d_q8.dtype_supported &&
+            d_q8.capability_gated,
+        "case 1: 0.85*T demands q8_0, capability gate admits fp16");
+  Check(GateUnsupportedDecision(d_q8, refuse_cfg) == UnsupportedGate::kAdmit,
+        "case 1: gated decision admitted under kRefuse config");
+  Check(GateUnsupportedDecision(d_q8, queue_cfg) == UnsupportedGate::kAdmit,
+        "case 1: gated decision admitted under kQueue config");
 
-  // Case 2: same decision under kQueue gates to queue; a later
-  // publication at 0.50*T re-decides fp16 and the gate admits it.
-  Check(GateUnsupportedDecision(d_q8, queue_cfg) ==
-            UnsupportedGate::kQueueUnsupported,
-        "case 2: queue gate for the unsupported q8_0 decision");
-  const auto d_later = AdmissionDtype(Snap(0.50), PressureRung::kNormal,
-                                      false, queue_cfg, fp16_only, kNow);
-  Check(d_later.status == AdmissionStatus::kAdmitted &&
-            d_later.dtype == KvDtype::kFp16 && d_later.dtype_supported,
-        "case 2: re-decision at 0.50*T decides fp16");
-  Check(GateUnsupportedDecision(d_later, queue_cfg) == UnsupportedGate::kAdmit,
-        "case 2: the re-taken fp16 decision is admitted");
+  // Case 2: partial support -- q4_0 demand at 0.90*T admits q8_0.
+  const KvDtypeSupport q8_only{true, true, false};
+  const auto d_part = AdmissionDtype(Snap(0.90), PressureRung::kShed1, false,
+                                     refuse_cfg, q8_only, kNow);
+  Check(d_part.demanded_dtype == KvDtype::kQ4_0 &&
+            d_part.dtype == KvDtype::kQ8_0 && d_part.dtype_supported &&
+            d_part.capability_gated,
+        "case 2: q4_0 demand admits q8_0 under q8-only probe");
+  Check(GateUnsupportedDecision(d_part, refuse_cfg) == UnsupportedGate::kAdmit,
+        "case 2: partially gated decision admitted");
 
   // Case 3: supported decisions pass the gate with the dtype unchanged.
   const auto d_fp16 = AdmissionDtype(Snap(0.50), PressureRung::kNormal, false,
                                      refuse_cfg, fp16_only, kNow);
+  Check(d_fp16.demanded_dtype == KvDtype::kFp16 &&
+            d_fp16.dtype == KvDtype::kFp16 && !d_fp16.capability_gated,
+        "case 3: fp16 decision carries no gate step");
   Check(GateUnsupportedDecision(d_fp16, refuse_cfg) == UnsupportedGate::kAdmit,
         "case 3: fp16 decision admitted under kRefuse config");
   Check(GateUnsupportedDecision(d_fp16, queue_cfg) == UnsupportedGate::kAdmit,
         "case 3: fp16 decision admitted under kQueue config");
 
-  // Case 4: SHED_2 override decides q4_0 at 0.50*T; unsupported here.
+  // Case 4: SHED_2 override demands q4_0 at 0.50*T; the capability
+  // gate applies to the override exactly as to a usage demand.
   const auto d_shed2 = AdmissionDtype(Snap(0.50), PressureRung::kShed2, false,
                                       refuse_cfg, fp16_only, kNow);
-  Check(d_shed2.dtype == KvDtype::kQ4_0 && !d_shed2.dtype_supported,
-        "case 4: SHED_2 override decides q4_0 regardless of usage");
-  Check(GateUnsupportedDecision(d_shed2, refuse_cfg) ==
+  Check(d_shed2.demanded_dtype == KvDtype::kQ4_0 &&
+            d_shed2.dtype == KvDtype::kFp16 && d_shed2.capability_gated,
+        "case 4: SHED_2 q4_0 demand gated to fp16 (fp16-only probe)");
+  Check(GateUnsupportedDecision(d_shed2, refuse_cfg) == UnsupportedGate::kAdmit,
+        "case 4: gated SHED_2 decision admitted under kRefuse");
+  const auto d_shed2_q8 = AdmissionDtype(Snap(0.50), PressureRung::kShed2,
+                                         false, refuse_cfg, q8_only, kNow);
+  Check(d_shed2_q8.demanded_dtype == KvDtype::kQ4_0 &&
+            d_shed2_q8.dtype == KvDtype::kQ8_0 &&
+            d_shed2_q8.capability_gated,
+        "case 4: SHED_2 q4_0 demand gated to q8_0 (q8-only probe)");
+
+  // Case 5: residual -- a probe supporting nothing. The decision
+  // keeps dtype_supported=false and the config action still governs.
+  const KvDtypeSupport none{false, false, false};
+  const auto d_dead = AdmissionDtype(Snap(0.85), PressureRung::kShed1, false,
+                                     refuse_cfg, none, kNow);
+  Check(d_dead.status == AdmissionStatus::kAdmitted &&
+            !d_dead.dtype_supported,
+        "case 5: no servable dtype keeps dtype_supported=false");
+  Check(GateUnsupportedDecision(d_dead, refuse_cfg) ==
             UnsupportedGate::kRefuseUnsupported,
-        "case 4: SHED_2 q4_0 refuses under kRefuse (F11 semantics)");
-  Check(GateUnsupportedDecision(d_shed2, queue_cfg) ==
+        "case 5: residue refuses under kRefuse");
+  Check(GateUnsupportedDecision(d_dead, queue_cfg) ==
             UnsupportedGate::kQueueUnsupported,
-        "case 4: SHED_2 q4_0 queues under kQueue");
+        "case 5: residue queues under kQueue");
 
   // A ladder refusal is not the gate's business and stays a refusal
   // value: the gate admits nothing on its behalf.

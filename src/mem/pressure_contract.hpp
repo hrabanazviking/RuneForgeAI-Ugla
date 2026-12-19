@@ -107,6 +107,20 @@ struct MemoryGovernorConfig {
   /// EVICT_FAULT: this many faults inside the window forces SHED_2.
   std::size_t evict_fault_count = 3;
   std::chrono::milliseconds evict_fault_window{10000};
+  /// Budget-model fractions (Vince s2.1; carried W11 knob code consumes
+  /// these -- MC4R-C2 convergence adaptation: B1's struct is the config
+  /// the governor/ladder compile against, per MC4-R ruling 2 of
+  /// 2026-12-19 02:03 EST, and these fields keep their W11 defaults so
+  /// src/mem/budget.hpp and the pool's cap refresh compile against this
+  /// ONE struct; no second config home is created).
+  double reserve_fraction = 0.12;
+  std::uint64_t reserve_floor_bytes = std::uint64_t{6} << 30;
+  double hard_stop_headroom_fraction = 0.04;
+  /// Promise-cap re-issue quieting (MC4-W19 S6): refreshed caps are
+  /// rounded down to this grid; a raise is re-issued only once it clears
+  /// promise_cap_raise_quanta quanta (consumed by TextRunnerPool).
+  std::uint64_t promise_cap_quantum_bytes = std::uint64_t{64} << 20;
+  std::uint32_t promise_cap_raise_quanta = 4;
   /// Ladder cap baselines and floors (W8 section 4): pass width halved
   /// once per upward entry into >= SHED_1 (floor 128), micro-batch
   /// halved once per upward entry into SHED_2 (floor 1), cumulative,

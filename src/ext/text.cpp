@@ -42,6 +42,46 @@ std::optional<std::size_t> ParseStateBudgetOption(std::string_view text,
     return std::nullopt;
   }
   return bytes;
+std::optional<MemoryBudgetOptions> ParseMemoryBudgetOption(
+    std::string_view text, std::size_t gtt_total_bytes, std::string* error) {
+  const auto fail = [error](const std::string& message) {
+    if (error)
+      *error = message;
+    return std::nullopt;
+  };
+  if (!text.empty() && text.back() == '%') {
+    const std::string_view digits = text.substr(0, text.size() - 1);
+    std::uint64_t percent = 0;
+    const auto end = digits.data() + digits.size();
+    const auto parsed = std::from_chars(digits.data(), end, percent);
+    if (digits.empty() || parsed.ec != std::errc{} || parsed.ptr != end)
+      return fail("--memory-budget-bytes must be a byte count or a "
+                  "percent of the GTT total such as '80%', not '" +
+                  std::string(text) + "'");
+    if (percent < 1 || percent > 100)
+      return fail("--memory-budget-bytes percent must be between 1 and "
+                  "100, not '" +
+                  std::string(text) + "'");
+    if (gtt_total_bytes == 0)
+      return fail("--memory-budget-bytes percent '" + std::string(text) +
+                  "' cannot be resolved: no GTT total is available on "
+                  "this machine; give a byte count instead");
+    return MemoryBudgetOptions{
+        .set = true,
+        .cap_bytes = gtt_total_bytes / 100 * percent +
+                     (gtt_total_bytes % 100) * percent / 100};
+  }
+  std::size_t bytes = 0;
+  const auto end = text.data() + text.size();
+  const auto parsed = std::from_chars(text.data(), end, bytes);
+  if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != end)
+    return fail("--memory-budget-bytes must be a byte count or a percent "
+                "of the GTT total such as '80%', not '" +
+                std::string(text) + "'");
+  if (bytes == 0)
+    return fail("--memory-budget-bytes must not be '0': leave the flag "
+                "unset for no budget");
+  return MemoryBudgetOptions{.set = true, .cap_bytes = bytes};
 }
 
 void TextModelRunner::AdvanceBatch(

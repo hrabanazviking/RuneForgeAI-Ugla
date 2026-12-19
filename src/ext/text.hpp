@@ -191,6 +191,27 @@ struct TextRunnerRamCacheOptions {
 /// "no budget" is expressed by not configuring one (P3 design, W7 §3).
 [[nodiscard]] std::optional<std::size_t> ParseStateBudgetOption(
     std::string_view text, std::string* error);
+/// The ONE operator memory budget for the runtime pressure governor
+/// (mem::MemoryBudget, src/mem/budget.hpp). `set` is false when the knob
+/// was not supplied at all -- the unset knob, which preserves the
+/// pre-governor behaviour exactly. `cap_bytes` is the configured
+/// capacity C the budget model derives its reserve, target and hard
+/// stop from. An explicitly supplied zero is rejected by the parser
+/// (below): unset is expressed by absence, never by 0.
+struct MemoryBudgetOptions {
+  bool set{false};
+  std::size_t cap_bytes{0};
+};
+
+/// Parses --memory-budget-bytes: a byte count, or a percent of the GTT
+/// total written with a '%' suffix (for example "80%"), resolved against
+/// `gtt_total_bytes` here so the rest of the serve path only ever sees
+/// bytes. A percent needs a GTT total; without one it is an error naming
+/// the flag, never a silent fallback. Percent must be within 1..100 and
+/// an explicit 0 (bytes or percent) is rejected: leave the flag unset
+/// for no budget.
+[[nodiscard]] std::optional<MemoryBudgetOptions> ParseMemoryBudgetOption(
+    std::string_view text, std::size_t gtt_total_bytes, std::string* error);
 
 struct TextRunnerDiskCacheOptions {
   static constexpr std::size_t kDefaultCapacityBytes =

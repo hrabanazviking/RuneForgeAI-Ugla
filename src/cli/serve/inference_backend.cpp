@@ -216,7 +216,8 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
                             std::string* error, std::size_t session_count,
                             TextSchedulerPolicy scheduler_policy,
                             const TextDiskCacheConfig& disk_cache_config,
-                            TextRunnerRamCacheOptions ram_cache_config) {
+                            TextRunnerRamCacheOptions ram_cache_config,
+                            MemoryBudgetOptions memory_budget_config) {
   if (runner == nullptr) {
     if (error && error->empty()) {
       SetError(error, "Runner must not be null");
@@ -256,7 +257,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
                  "event=load_phase phase=sessions " + Logger::MemoryStatus());
     auto runner_pool = std::make_shared<TextRunnerPool>(
         std::move(runner), session_count, std::move(runner_disk_cache),
-        ram_cache_config);
+        ram_cache_config, memory_budget_config);
     new_state->scheduler = std::make_shared<TextGenerationScheduler>(
         std::move(runner_pool), scheduler_policy);
     {
@@ -282,6 +283,7 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
                             const TextDiskCacheConfig& disk_cache_config,
                             const std::string& vision_model_path,
                             TextRunnerRamCacheOptions ram_cache_config,
+                            MemoryBudgetOptions memory_budget_config,
                             bool enable_yarn,
                             const PrepareRunnerOptions& prepare_runner_options,
                             const LoadProgress& on_progress) {
@@ -338,13 +340,14 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
   }
   report(0.9, "Preparing sessions and cache");
   return load(std::move(runner), error, session_count, scheduler_policy,
-              disk_cache_config, ram_cache_config);
+              disk_cache_config, ram_cache_config, memory_budget_config);
 }
 #else
 bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner>,
                             std::string* error, std::size_t,
                             TextSchedulerPolicy, const TextDiskCacheConfig&,
-                            TextRunnerRamCacheOptions) {
+                            TextRunnerRamCacheOptions,
+                            MemoryBudgetOptions) {
   SetError(error, "HIP engine is disabled");
   return false;
 }
@@ -353,7 +356,8 @@ bool InferenceBackend::load(const std::string&, std::string* error,
                             std::uint32_t, std::size_t, TextSchedulerPolicy,
                             const TextSpeculativeConfig&,
                             const TextDiskCacheConfig&, const std::string&,
-                            TextRunnerRamCacheOptions, bool,
+                            TextRunnerRamCacheOptions,
+                            MemoryBudgetOptions, bool,
                             const PrepareRunnerOptions&, const LoadProgress&) {
   SetError(error, "HIP engine is disabled");
   return false;

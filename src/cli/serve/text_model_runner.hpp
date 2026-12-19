@@ -23,6 +23,7 @@
 #include "src/cli/serve/text_publication_wait.hpp"
 #include "src/ext/host_budget.hpp"
 #include "src/mem/account.hpp"
+#include "src/mem/budget.hpp"
 
 namespace gufo::server {
 
@@ -36,6 +37,8 @@ using ext::InitialOutputState;
 using ext::kHostSnapshotHeadroomBytes;
 using ext::MeminfoAvailableBytes;
 using ext::ParseRamCacheOption;
+using ext::ParseMemoryBudgetOption;
+using ext::MemoryBudgetOptions;
 using ext::PrefillYield;
 using ext::ReasoningMarkup;
 using ext::TextDecodeSelection;
@@ -167,7 +170,8 @@ public:
   TextRunnerPool(
       std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
       std::optional<TextRunnerDiskCacheOptions> disk_cache = std::nullopt,
-      TextRunnerRamCacheOptions ram_cache = {});
+      TextRunnerRamCacheOptions ram_cache = {},
+      MemoryBudgetOptions memory_budget = {});
   ~TextRunnerPool();
 
   TextRunnerPool(const TextRunnerPool&) = delete;
@@ -196,6 +200,22 @@ public:
       ext::kHostSnapshotHeadroomBytes / 2;
   /// Replaces the live host sample (ext::SampleHostMemory), for tests.
   void SetHostSampler(std::function<ext::HostMemorySample()> sampler);
+  /// The configured memory budget (mem::MemoryBudget), derived from the
+  /// --memory-budget-bytes knob; unconfigured when the knob is unset.
+  [[nodiscard]] mem::MemoryBudget memory_budget() const noexcept;
+  /// Recomputes the state ledger's promise cap from the configured
+  /// budget and the caller's fresh live device-free reading (bytes, a
+  /// MemGetInfo-style figure net of outstanding promises), and re-issues
+  /// StateLedger::SetPromiseCap through this pool -- the pool's Impl is
+  /// the cap's single writer, as it is for the startup SharedStateCap.
+  /// Installs a cap even when the startup fit needed none (kFits) if
+  /// headroom has shrunk. Lowering the cap below current charges only
+  /// blocks new claims; existing charges are never revoked. Returns the
+  /// cap now in force, or std::nullopt when the knob is unset or no cap
+  /// should be written (the previous cap then stands). Driven by the
+  /// pressure governor's cadence (RefreshIfDue), never on a decode path.
+  std::optional<std::size_t> RefreshMemoryBudgetCap(
+      std::uint64_t live_free_bytes) const;
   [[nodiscard]] std::size_t capacity() const noexcept;
   /// Validated resource claim, including host prompt-state admission inputs.
   [[nodiscard]] const TextRunnerResourceClaim& resource_claim() const noexcept;

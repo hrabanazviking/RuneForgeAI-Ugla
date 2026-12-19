@@ -17,6 +17,7 @@
 #include "src/cli/serve/logging.hpp"
 #include "src/core/json.hpp"
 #include "src/mem/account.hpp"
+#include "src/mem/budget.hpp"
 #include "src/mem/ledger.hpp"
 #if defined(ENGINE_ENABLE_HIP)
 #include "src/core/hip/expert_stream/store.hpp"
@@ -175,7 +176,8 @@ std::optional<std::size_t> PerStateReservationBytes(
 }
 
 ValidatedRunner ValidateRunner(std::shared_ptr<TextModelRunner> runner,
-                               std::size_t state_count) {
+                               std::size_t state_count,
+                               std::size_t memory_budget_bytes) {
   if (runner == nullptr) {
     throw std::invalid_argument("text model runner must not be null");
   }
@@ -211,7 +213,16 @@ ValidatedRunner ValidateRunner(std::shared_ptr<TextModelRunner> runner,
   if (resources.state_capacity_bytes.has_value() &&
       per_state_reservation.has_value()) {
     const std::size_t per_request = *per_state_reservation;
-    const std::size_t capacity = *resources.state_capacity_bytes;
+    std::size_t capacity = *resources.state_capacity_bytes;
+    if (memory_budget_bytes != 0) {
+      // The ONE budget knob bounds the capacity the fit sees by the
+      // budget model's governing target T (src/mem/budget.hpp), so the
+      // startup fit -- and the promise cap it may install -- never
+      // promise past the operator's budget.
+      const auto budget = mem::ComputeMemoryBudget(memory_budget_bytes);
+      capacity = std::min(capacity,
+                          static_cast<std::size_t>(budget.target_bytes));
+    }
     const auto fit = mem::FitSessions(
         state_count, per_request,
         resources.demand_mapped_state_bytes.value_or(0), capacity);
@@ -318,15 +329,78 @@ private:
   bool active_{false};
 };
 
+/// Owns the promise cap the memory budget installs when the startup fit
+/// needed none (kFits): the configured budget still bounds what sessions
+/// may promise, so the refresh installs a cap as headroom shrinks -- and
+/// the first install must stand before the component cache binds its
+/// session accounts (accounts bind only while a cap stands), which is
+/// why this guard is constructed, like SharedStateCap, before the cache.
+/// When the fit did install a cap (kShared), this guard stays inactive:
+/// SharedStateCap owns that cap and the refresh only adjusts its value.
+class BudgetPromiseCap {
+public:
+  BudgetPromiseCap(const mem::MemoryBudget& budget,
+                   const std::optional<mem::SessionFit>& fit,
+                   const std::optional<std::size_t>& state_capacity_bytes) {
+    if (!budget.configured || fit.has_value() || !state_capacity_bytes)
+      return;
+    auto& ledger = mem::StateLedger::Process();
+    const auto cap = mem::RefreshedPromiseCap(budget, *state_capacity_bytes,
+                                              ledger.ChargedBytes());
+    if (!cap)
+      return;
+    if (ledger.PromiseCap() != 0)
+      throw std::logic_error(
+          "only one text model may set the state promise cap per process");
+    ledger.SetPromiseCap(*cap);
+    active_ = true;
+    Logger::Info("memory",
+                 "event=budget_cap_refreshed budget_bytes=" +
+                     std::to_string(budget.capacity_bytes) +
+                     " target_bytes=" + std::to_string(budget.target_bytes) +
+                     " promise_cap_bytes=" + std::to_string(*cap));
+  }
+  ~BudgetPromiseCap() {
+    if (active_)
+      mem::StateLedger::Process().SetPromiseCap(0);
+  }
+  BudgetPromiseCap(const BudgetPromiseCap&) = delete;
+  BudgetPromiseCap& operator=(const BudgetPromiseCap&) = delete;
+
+  /// The refresh installed a cap after construction (no startup capacity
+  /// sample was available to the constructor): take ownership of it, so
+  /// it is cleared with the pool like a constructor-installed cap.
+  void Arm() noexcept { active_ = true; }
+
+private:
+  bool active_{false};
+};
+
 }  // namespace
 
 struct TextRunnerPool::Impl {
   Impl(std::shared_ptr<TextModelRunner> model_runner, std::size_t state_count,
        std::optional<TextRunnerDiskCacheOptions> disk_cache_options,
-       TextRunnerRamCacheOptions ram_cache_options)
-      : validated(ValidateRunner(std::move(model_runner), state_count)),
+       TextRunnerRamCacheOptions ram_cache_options,
+       MemoryBudgetOptions memory_budget_options)
+      : validated(ValidateRunner(std::move(model_runner), state_count,
+                                 memory_budget_options.cap_bytes)),
         shared_state_cap(validated.shared_state, state_count,
-                         validated.descriptor.max_context) {
+                         validated.descriptor.max_context),
+        memory_budget(
+            mem::ComputeMemoryBudget(memory_budget_options.cap_bytes)),
+        budget_cap(memory_budget, validated.shared_state,
+                   validated.resources.state_capacity_bytes) {
+    if (memory_budget.configured)
+      Logger::Info("memory",
+                   "event=governor_config_applied budget_bytes=" +
+                       std::to_string(memory_budget.capacity_bytes) +
+                       " reserve_bytes=" +
+                       std::to_string(memory_budget.reserve_bytes) +
+                       " target_bytes=" +
+                       std::to_string(memory_budget.target_bytes) +
+                       " hard_stop_bytes=" +
+                       std::to_string(memory_budget.hard_stop_bytes));
     {
       const auto resources = validated.runner->ResourceClaim();
       // State sessions were promised but have not written can hold cache
@@ -391,6 +465,62 @@ struct TextRunnerPool::Impl {
             disk_cache_options->shared_prefix_max_boundaries;
       }
     }
+  }
+
+  // The live promise-cap refresh (P2): recomputes the cap from the
+  // configured budget and the caller's fresh device-free reading and
+  // re-issues it through this Impl, the cap's single writer. See
+  // TextRunnerPool::RefreshMemoryBudgetCap for the contract.
+  //
+  // Quieting (MC4-W19 S6): the raw value moves with every wobble of the
+  // live free reading, so the re-issued cap is quantised DOWN to
+  // the config quantum (promise_cap_quantum_bytes) and written (and logged) only when it
+  // moves by at least one quantum; a raise must clear
+  // promise_cap_raise_quanta quanta, so the cap cannot oscillate around a
+  // grid boundary. One log line per actual re-issue, none otherwise.
+  std::optional<std::size_t> RefreshMemoryBudgetCap(
+      std::uint64_t live_free_bytes) {
+    if (!memory_budget.configured || memory_budget.target_bytes == 0)
+      return std::nullopt;
+    auto& ledger = mem::StateLedger::Process();
+    auto desired = mem::RefreshedPromiseCap(memory_budget, live_free_bytes,
+                                            ledger.ChargedBytes());
+    if (!desired)
+      return std::nullopt;
+    if (validated.shared_state)
+      // The fit's cap is a hard ceiling for the refresh, by design: it
+      // is the bound the startup fit validated these sessions against
+      // (their account binding and full-session count derive from it),
+      // so the refresh may tighten it as headroom shrinks but may never
+      // raise the promise past what the fit granted.
+      *desired = std::min(*desired, validated.shared_state->cap_bytes);
+    const std::uint64_t kQuantum = governor_config.promise_cap_quantum_bytes;
+    const std::uint64_t quantised =
+        static_cast<std::uint64_t>(*desired) / kQuantum * kQuantum;
+    const std::uint64_t current = ledger.PromiseCap();
+    if (quantised == 0)
+      return current == 0 ? std::nullopt
+                          : std::optional<std::size_t>(
+                                static_cast<std::size_t>(current));
+    if (current != 0) {
+      if (quantised == current)
+        return desired;
+      if (quantised > current &&
+          quantised - current < governor_config.promise_cap_raise_quanta * kQuantum)
+        return desired;  // raise too small to re-issue yet
+    }
+    const bool installs = current == 0;
+    ledger.SetPromiseCap(static_cast<std::size_t>(quantised));
+    if (installs && !validated.shared_state)
+      budget_cap.Arm();
+    Logger::Info("memory",
+                 "event=budget_cap_refreshed budget_bytes=" +
+                     std::to_string(memory_budget.capacity_bytes) +
+                     " target_bytes=" +
+                     std::to_string(memory_budget.target_bytes) +
+                     " live_free_bytes=" + std::to_string(live_free_bytes) +
+                     " promise_cap_bytes=" + std::to_string(quantised));
+    return static_cast<std::size_t>(quantised);
   }
 
   ext::HostMemorySample HostSample() const {
@@ -490,6 +620,13 @@ struct TextRunnerPool::Impl {
   ValidatedRunner validated;
   // Declared before the cache: the cap outlives the sessions' regions.
   SharedStateCap shared_state_cap;
+  mem::MemoryBudget memory_budget;
+  // The one governor config (W8 section 7); default-constructed until
+  // the governor wiring supplies a configured one.
+  mem::MemoryGovernorConfig governor_config;
+  // Declared before the cache for the same reason as the shared cap: a
+  // budget cap installed here must stand before the cache binds accounts.
+  BudgetPromiseCap budget_cap;
   std::unique_ptr<ComponentTextCache> component_cache;
   // Publish a live checkpoint before another admission can fall back to the
   // older prompt snapshot. Decode/prefill work never holds this mutex.
@@ -1730,11 +1867,22 @@ void TextRunnerPool::Request::Invalidate() noexcept {
 TextRunnerPool::TextRunnerPool(
     std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
     std::optional<TextRunnerDiskCacheOptions> disk_cache,
-    TextRunnerRamCacheOptions ram_cache)
+    TextRunnerRamCacheOptions ram_cache,
+    MemoryBudgetOptions memory_budget)
     : impl_(std::make_unique<Impl>(std::move(runner), state_count,
-                                   std::move(disk_cache), ram_cache)) {}
+                                   std::move(disk_cache), ram_cache,
+                                   memory_budget)) {}
 
 TextRunnerPool::~TextRunnerPool() = default;
+
+mem::MemoryBudget TextRunnerPool::memory_budget() const noexcept {
+  return impl_->memory_budget;
+}
+
+std::optional<std::size_t> TextRunnerPool::RefreshMemoryBudgetCap(
+    std::uint64_t live_free_bytes) const {
+  return impl_->RefreshMemoryBudgetCap(live_free_bytes);
+}
 
 const TextModelRunner& TextRunnerPool::runner() const noexcept {
   return *impl_->validated.runner;

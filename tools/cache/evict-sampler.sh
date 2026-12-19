@@ -57,7 +57,7 @@ HEADER="ts,mem_info_gtt_used,mem_info_vis_used,mem_info_gtt_total,mem_info_vis_t
 # The engine binary's comm is exactly "gufo". Never select by
 # the comm "python3": that is the resident supervisor and other
 # unrelated supervisors, and it is never a target.
-TARGET_NAMES=("gufo" "ugla")
+TARGET_NAMES=("gufo")
 
 OUTFILE=""
 PIN_PID=""
@@ -230,20 +230,24 @@ read_starttime() {
 
 detect_target() {
     TARGET_PID=""; TARGET_STARTTIME=""
-    local name="" pid="" first=""
-    for name in "${TARGET_NAMES[@]}"; do
-        first=""
-        while IFS= read -r pid; do
-            if [[ "$pid" =~ ^[0-9]+$ ]]; then first="$pid"; break; fi
-        done < <(pgrep -x "$name" 2>/dev/null)
-        if [[ -n "$first" ]]; then
-            TARGET_PID="$first"
-            read_starttime "$TARGET_PID"
-            TARGET_STARTTIME="$STAT_STARTTIME"
-            printf '%s\n' "# evict-sampler: target pid $TARGET_PID ($name)" >&2
-            return 0
+    local entry="" pid="" comm_name="" best_pid=""
+    for entry in "$ROOT"/proc/[0-9]*/comm; do
+        comm_name=""
+        IFS= read -r comm_name 2>/dev/null < "$entry" || continue
+        [[ "$comm_name" == "${TARGET_NAMES[0]}" ]] || continue
+        pid="${entry#"$ROOT"/proc/}"
+        pid="${pid%/comm}"
+        [[ "$pid" == *[!0-9]* ]] && continue
+        if [[ -z "$best_pid" ]] || (( 10#$pid < 10#$best_pid )); then
+            best_pid="$pid"
         fi
     done
+    if [[ -n "$best_pid" ]]; then
+        TARGET_PID="$best_pid"
+        read_starttime "$TARGET_PID"
+        TARGET_STARTTIME="$STAT_STARTTIME"
+        printf '%s\n' "# evict-sampler: target pid $TARGET_PID (${TARGET_NAMES[0]})" >&2
+    fi
     return 0
 }
 

@@ -8,6 +8,8 @@
 #include <optional>
 #include <string_view>
 
+#include "src/mem/pressure_contract.hpp"
+
 namespace gufo::mem {
 
 /// One physical page of demand-mapped state. A single size keeps the pool
@@ -243,6 +245,48 @@ private:
 /// instantiation out of memory with 18 MB of heap left).
 [[nodiscard]] bool HeapCoversHost(std::uint64_t heap_total_bytes,
                                   std::uint64_t host_total_bytes) noexcept;
+
+
+/// ---- Pressure Stall Information (PSI) ----
+///
+/// The kernel's stall accounting from /proc/pressure/<resource>: the share
+/// of wall-clock time tasks spent stalled on a resource. Byte counts say
+/// how close the host is to the wall; PSI says whether it is already being
+/// hit, and how hard. The PsiSnapshot / PsiResource / PsiAvailability types
+/// live in the shared contract header (src/mem/pressure_contract.hpp,
+/// MC4-W8 joint design section 2). PSI is an advisory signal only: a
+/// missing file (no CONFIG_PSI, a non-Linux target), a failed read, or an
+/// unparseable line degrades the affected sample to
+/// PsiAvailability::kUnavailable and never fails, throws, or fabricates a
+/// zero in place of "no data" (design: MC4-W5 PSI design,
+/// hidden_files/mc4-recon/W5-psi-design.md).
+
+/// Longest interval a PSI rate may span. A delta averaged over a longer
+/// blind interval hides the spike the governor exists to catch, so a wider
+/// gap re-bases instead of producing a rate (W5 design section 4.2).
+inline constexpr std::uint64_t kPsiRateMaxGapUs = std::uint64_t{5} * 1000 * 1000;
+
+/// Parses the text of one /proc/pressure/<resource> file. Keys are matched
+/// by name, never by position; unknown keys and unrecognised lines are
+/// ignored. The result's availability is kOk when at least one line parsed;
+/// sampled_at_mono_us is left for the caller (or ReadPressure) to stamp.
+[[nodiscard]] PsiSnapshot ParsePressure(std::string_view text,
+                                        PsiResource resource);
+
+/// Live-reads /proc/pressure/<resource> and stamps the sample with the
+/// steady clock. Any failure returns a snapshot whose availability is
+/// kUnavailable; this never throws and never blocks.
+[[nodiscard]] PsiSnapshot ReadPressure(PsiResource resource);
+
+/// ReadPressure(PsiResource::kMemory): the governor's PSI source.
+[[nodiscard]] PsiSnapshot ReadPressureMemory();
+
+/// Derives `current`'s stall rates from the totals delta against
+/// `previous` (W5 design section 4.2): unsigned wrap-safe subtraction,
+/// a rate above 100% (an accounting anomaly) clamps to 10000, and no rate
+/// is produced across a resource change, a non-advancing clock, or a gap
+/// wider than kPsiRateMaxGapUs.
+void DerivePsiRate(PsiSnapshot* current, const PsiSnapshot& previous) noexcept;
 
 }  // namespace gufo::mem
 

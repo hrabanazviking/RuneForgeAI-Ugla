@@ -27,6 +27,7 @@
 #include "gufo/ext/registry.hpp"
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/model_env.hpp"
+#include "src/cli/memory_env.hpp"
 #include "src/cli/provider_options.hpp"
 #include "src/core/hip/detail/dispatch_telemetry.hpp"
 #include "src/cli/sampling_options.hpp"
@@ -260,6 +261,88 @@ void AddCacheRamOption(gufo::cli::ArgParser& parser,
           *target = *parsed;
         return parsed.has_value();
       });
+}
+
+// M4 memory-governor knobs (KV-01): one flag family in the
+// AddCacheRamOption shape, group "Memory", writing the ONE
+// MemoryGovernorConfig. Env twins (GUFO_MEMORY_*) are applied to the
+// config before parsing by ApplyMemoryEnv, so CLI > env > default.
+void AddMemoryOptions(gufo::cli::ArgParser& parser,
+                      gufo::mem::MemoryGovernorConfig* target) {
+  parser.AddOption("", "--memory-budget-bytes", "N",
+                   "Memory budget C in bytes; 0 = unset = no budget imposed "
+                   "(default: 0). R/T/S derive from C inside the governor",
+                   "Memory", &target->memory_budget_bytes);
+  parser.AddOption("", "--memory-dtype-q8-at", "FRAC",
+                   "KV dtype: usage fraction of T at or above which new "
+                   "admissions stamp q8_0 (default: 0.80)",
+                   "Memory", &target->dtype_q8_fraction);
+  parser.AddOption("", "--memory-dtype-q4-at", "FRAC",
+                   "KV dtype: usage fraction of T at or above which new "
+                   "admissions stamp q4_0 (default: 0.88)",
+                   "Memory", &target->dtype_q4_fraction);
+  parser.AddCustomOption(
+      "", "--memory-kv-unsupported", "refuse|queue",
+      "Admission action when the decided KV dtype has no kernel support: "
+      "refuse (default) or queue; never a silent substitution", "Memory",
+      [target](std::string_view flag, std::string_view value,
+               std::string* error) {
+        if (value == "refuse") {
+          target->kv_unsupported_action =
+              gufo::mem::KvUnsupportedAction::kRefuse;
+          return true;
+        }
+        if (value == "queue") {
+          target->kv_unsupported_action =
+              gufo::mem::KvUnsupportedAction::kQueue;
+          return true;
+        }
+        *error = std::string(flag) + " must be refuse or queue";
+        return false;
+      });
+  parser.AddOption("", "--memory-shed-quantum-bytes", "N",
+                   "Fixed KV shed step in bytes; a page multiple, at most "
+                   "T/4 (default: 1073741824)",
+                   "Memory", &target->shed_quantum_bytes);
+  parser.AddOption("", "--memory-shed-reevaluate-ms", "MS",
+                   "Minimum interval between KV shed steps (default: 5000)",
+                   "Memory", &target->shed_reevaluate_ms);
+  parser.AddCustomOption(
+      "", "--memory-trim-overage-fraction", "NUM/DEN",
+      "Context-trim decision size as an exact rational of the overage "
+      "above T (default: 1/3)", "Memory",
+      [target](std::string_view flag, std::string_view value,
+               std::string* error) {
+        const auto slash = value.find('/');
+        std::uint64_t n = 0, d = 0;
+        auto parse_u = [](std::string_view t, std::uint64_t* out) {
+          if (t.empty()) return false;
+          const auto r = std::from_chars(t.data(), t.data() + t.size(), *out);
+          return r.ec == std::errc() && r.ptr == t.data() + t.size();
+        };
+        if (slash == std::string_view::npos ||
+            !parse_u(value.substr(0, slash), &n) ||
+            !parse_u(value.substr(slash + 1), &d) || n > 0xffffffffULL ||
+            d > 0xffffffffULL) {
+          *error = std::string(flag) + " must be NUM/DEN, e.g. 1/3";
+          return false;
+        }
+        target->trim_overage_num = static_cast<std::uint32_t>(n);
+        target->trim_overage_den = static_cast<std::uint32_t>(d);
+        return true;
+      });
+  parser.AddOption("", "--memory-min-trim-tokens", "N",
+                   "Minimum trim size in tokens; below it a trim decision "
+                   "refuses (default: 256)",
+                   "Memory", &target->min_trim_tokens);
+  parser.AddOption("", "--memory-working-set-min-tokens", "N",
+                   "Working-set floor: minimum live tokens a session keeps "
+                   "(default: 8192)",
+                   "Memory", &target->working_set_min_tokens);
+  parser.AddOption("", "--memory-working-set-decode-lead-tokens", "N",
+                   "Working-set floor: extra tokens kept while a session "
+                   "is decoding (default: 1024)",
+                   "Memory", &target->working_set_decode_lead_tokens);
 }
 
 void AddServerOptions(gufo::cli::ArgParser& parser, std::string* host,
@@ -786,6 +869,7 @@ void PrintServeHelp(std::string_view program_name,
         server::kDefaultMaxBufferedOutputBytes;
     std::size_t max_buffered_output_bytes_total =
         server::kDefaultMaxBufferedOutputBytesTotal;
+    gufo::mem::MemoryGovernorConfig memory_config_help;
     server::TextRunnerRamCacheOptions cache_ram;
     std::filesystem::path cache_disk_directory;
     std::size_t cache_disk_bytes =
@@ -901,6 +985,7 @@ void PrintServeHelp(std::string_view program_name,
         "Maximum queued stream bytes across requests (default: 262144)",
         "Scheduling", &max_buffered_output_bytes_total);
     AddCacheRamOption(parser, &cache_ram);
+    AddMemoryOptions(parser, &memory_config_help);
     parser.AddOption("", "--cache-disk", "DIR",
                      "Opt-in restart-safe continuation cache directory "
                      "(Flash-Next: owned by one process)",
@@ -1556,6 +1641,14 @@ int RunServe(std::span<const char* const> args) {
         server::kDefaultMaxBufferedOutputBytes;
     std::size_t max_buffered_output_bytes_total =
         server::kDefaultMaxBufferedOutputBytesTotal;
+    gufo::mem::MemoryGovernorConfig memory_config;
+    {
+      std::string memory_env_error;
+      if (!gufo::cli::ApplyMemoryEnv(&memory_config, &memory_env_error)) {
+        std::cerr << "Error: " << memory_env_error << "\n";
+        return 2;
+      }
+    }
     server::TextRunnerRamCacheOptions cache_ram;
     std::filesystem::path cache_disk_directory;
     std::size_t cache_disk_bytes =
@@ -1683,6 +1776,7 @@ int RunServe(std::span<const char* const> args) {
         "Maximum queued stream bytes across requests (default: 262144)",
         "Scheduling", &max_buffered_output_bytes_total);
     AddCacheRamOption(llm_parser, &cache_ram);
+    AddMemoryOptions(llm_parser, &memory_config);
     llm_parser.AddOption("", "--cache-disk", "DIR",
                          "Opt-in restart-safe continuation cache directory "
                          "(Flash-Next: owned by one process)",
@@ -1716,6 +1810,15 @@ int RunServe(std::span<const char* const> args) {
     if (llm_parser.IsHelpRequested()) {
       PrintServeHelp("gufo", "llm");
       return 0;
+    }
+    {
+      std::string memory_config_error;
+      if (!gufo::mem::ValidateMemoryGovernorConfig(
+              memory_config, memory_config.memory_budget_bytes,
+              &memory_config_error)) {
+        std::cerr << "Error: " << memory_config_error << "\n";
+        return 2;
+      }
     }
     if (!llm_parser.WasSupplied("--max-pending-per-client")) {
       max_pending_requests_per_client = max_pending_requests;

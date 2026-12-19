@@ -149,8 +149,10 @@ void RestoreOnDestruction() {
 // SetPromiseCap standing in for serve's SharedStateCap), the guard
 // reports kAlreadyCapped, does not overwrite the cap, charges are
 // governed by the pre-existing cap, and the guard's destruction does
-// NOT clear it. A second Install on a guard that already installed
-// stands down the same way and leaves its own cap in force.
+// NOT clear it. A repeated Install on that same stood-down guard
+// still returns kAlreadyCapped: it never became active, so the S4
+// same-guard no-op (W10R, commit 1236c153) does not apply to it.
+// The own-guard case is split out in OwnGuardReinstallIsNoOp below.
 void StandsDownWhenCapped() {
   AssertClean();
   auto& ledger = StateLedger::Process();
@@ -171,17 +173,36 @@ void StandsDownWhenCapped() {
     }
     assert(ledger.ChargedBytes() == 0);
     assert(ledger.PromiseCap() == kServeCap);
+    // A repeated Install on this stood-down guard still stands down:
+    // it never became active, so the S4 same-guard no-op (which only
+    // covers a guard that itself installed) does not apply here.
+    assert(guard.Install(8 * kPageBytes) == Status::kAlreadyCapped);
+    assert(!guard.active());
+    assert(ledger.PromiseCap() == kServeCap);  // still not overwritten
   }  // The stood-down guard's destructor must not clear serve's cap.
   assert(ledger.PromiseCap() == kServeCap);
   ledger.SetPromiseCap(0);
   AssertClean();
+}
+
+// (4b) Own live guard (S4 reconciliation, W10R commit 1236c153): a
+// second Install() on a guard that ITSELF already installed is a
+// no-op returning kInstalled -- returning kAlreadyCapped while
+// active() is true would misreport ownership and contradict
+// status(). The cap value is unchanged, and destruction restores
+// PromiseCap() to 0.
+void OwnGuardReinstallIsNoOp() {
+  AssertClean();
+  auto& ledger = StateLedger::Process();
   {
     PromiseCapGuard guard;
     assert(guard.Install(40 * kPageBytes) == Status::kInstalled);
-    assert(guard.Install(8 * kPageBytes) == Status::kAlreadyCapped);
+    assert(guard.Install(8 * kPageBytes) == Status::kInstalled);
+    assert(guard.status() == Status::kInstalled);
     assert(guard.active());
-    assert(ledger.PromiseCap() == 40 * kPageBytes);  // first cap stands
-  }
+    assert(guard.budget_bytes() == 40 * kPageBytes);  // unchanged
+    assert(ledger.PromiseCap() == 40 * kPageBytes);   // first cap stands
+  }  // Guard destroyed: its own cap is restored to 0.
   AssertClean();
 }
 
@@ -330,6 +351,7 @@ int main() {
   InstallChargeBoundary();
   RestoreOnDestruction();
   StandsDownWhenCapped();
+  OwnGuardReinstallIsNoOp();
   Parser();
   EnvChannel();
   RefusalNumbers();

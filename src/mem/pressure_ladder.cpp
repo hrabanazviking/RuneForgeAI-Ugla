@@ -83,7 +83,7 @@ TripwireConditioner::TripwireConditioner(const MemoryGovernorConfig& config) noe
 void TripwireConditioner::ObserveRestoreRate(
     std::optional<double> events_per_sec, std::chrono::steady_clock::time_point at) {
   const bool qualifies =
-      events_per_sec.has_value() && *events_per_sec >= config_.thrash_rate_per_sec;
+      events_per_sec.has_value() && *events_per_sec >= config_.thrash_rate_per_s;
   if (qualifies) {
     // A gap over thrash_max_gap since the last qualifying sample restarts
     // the sustain window (W8 section 5).

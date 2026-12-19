@@ -27,6 +27,23 @@ std::optional<TextRunnerRamCacheOptions> ParseRamCacheOption(
   return TextRunnerRamCacheOptions{.capacity_bytes = bytes};
 }
 
+std::optional<std::size_t> ParseStateBudgetOption(std::string_view text,
+                                                  std::string* error) {
+  std::size_t bytes = 0;
+  const auto end = text.data() + text.size();
+  const auto parsed = std::from_chars(text.data(), end, bytes);
+  if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != end ||
+      bytes == 0) {
+    if (error)
+      *error =
+          "--state-budget-bytes must be a positive byte count (omit the "
+          "flag for no budget), not '" +
+          std::string(text) + "'";
+    return std::nullopt;
+  }
+  return bytes;
+}
+
 void TextModelRunner::AdvanceBatch(
     std::span<const TextRunnerAdvance> advances) const {
   for (const auto& advance : advances) {

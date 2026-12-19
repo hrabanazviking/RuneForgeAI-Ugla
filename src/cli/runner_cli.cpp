@@ -27,6 +27,7 @@ bool PrepareFor(const Options& command, const ext::TextProvider& provider,
                 ext::TextRunnerOptions* options, std::string* error) {
   try {
     options->provider_options = command.provider_options;
+    options->state_budget_bytes = command.state_budget_bytes;
     options->speculative = SpeculativeConfigFor(
         command.speculative_backend, command.mtp_model_path,
         command.dflash_model_path, command.dspark_model_path);
@@ -67,6 +68,11 @@ bool LoadBackend(server::InferenceBackend* backend, const Options& opt,
                  const std::string& vision_model,
                  std::chrono::steady_clock::time_point start) {
   std::string error;
+  // The P3 state budget has no backend->load parameter at this base; it
+  // travels with the prepare lambda below: PrepareFor copies
+  // opt.state_budget_bytes into TextRunnerOptions, which is the aggregate
+  // load() hands to the provider's runner factory. The {} ram_cache
+  // argument is a different budget (RAM checkpoint cache) and stays {}.
   const bool loaded = backend->load(
       opt.model_path, &error, 0, 1, {}, {}, {}, vision_model, {}, false,
       [&](const ext::TextProvider& provider, const core::GgufReader*,

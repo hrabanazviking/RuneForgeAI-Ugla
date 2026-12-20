@@ -83,12 +83,37 @@ std::size_t StateAccount::RowsFor(std::size_t tokens,
 }
 
 std::size_t StateAccount::BytesForLocked(std::size_t tokens) const {
+  return BytesForLocked(tokens, nullptr, 0, 0);
+}
+
+std::size_t StateAccount::BytesForLocked(std::size_t tokens,
+                                         const KvDtype* kv_dtype,
+                                         std::size_t kv_dim,
+                                         std::size_t kv_row_bytes) const {
+  // The fp16 KV row for this geometry, checked: kv_dim * 2 must not
+  // wrap, or a wrapped value could alias an unrelated region's row.
+  const std::size_t kv_fp16_row =
+      kv_dtype && kv_dim <= std::numeric_limits<std::size_t>::max() / 2
+          ? kv_dim * 2
+          : 0;
   std::size_t bytes = 0;
-  for (const auto& member : members_)
+  for (const auto& member : members_) {
+    RegionShape shape = member.shape;
+    if (kv_dtype && kv_fp16_row != 0 && shape.row_bytes == kv_fp16_row)
+      shape.row_bytes = kv_row_bytes;
     bytes += RegionPageBytes(
-        member.shape,
-        RowsFor(tokens, member.tokens_per_row, member.shape.rows));
+        shape, RowsFor(tokens, member.tokens_per_row, member.shape.rows));
+  }
   return bytes;
+}
+
+std::size_t StateAccount::BytesForKvDtype(std::size_t tokens, KvDtype dtype,
+                                          std::size_t kv_dim) const {
+  const std::size_t row = KvRowBytes(dtype, kv_dim);
+  if (row == 0)
+    return std::numeric_limits<std::size_t>::max();
+  std::lock_guard lock(mutex_);
+  return BytesForLocked(tokens, &dtype, kv_dim, row);
 }
 
 std::size_t StateAccount::BytesFor(std::size_t tokens) const {

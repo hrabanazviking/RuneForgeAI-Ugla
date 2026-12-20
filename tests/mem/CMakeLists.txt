@@ -135,3 +135,10 @@ target_link_libraries(mem_kv_admission_stamp_test PRIVATE gufo_mem)
 target_compile_options(mem_kv_admission_stamp_test PRIVATE -UNDEBUG)
 add_test(NAME mem_kv_admission_stamp_test COMMAND mem_kv_admission_stamp_test)
 set_tests_properties(mem_kv_admission_stamp_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)
+
+# KQ-3: the CPU q8_0 oracle (F-VE3 reference quantizer) battery.
+add_executable(mem_kv_q8_oracle_test kv_q8_oracle_test.cpp)
+target_link_libraries(mem_kv_q8_oracle_test PRIVATE gufo_mem)
+target_compile_options(mem_kv_q8_oracle_test PRIVATE -UNDEBUG)
+add_test(NAME mem_kv_q8_oracle_test COMMAND mem_kv_q8_oracle_test)
+set_tests_properties(mem_kv_q8_oracle_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)

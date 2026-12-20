@@ -1316,8 +1316,17 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
               std::uint64_t{h.ple_elems} * sizeof(float), "PLE history")) {
     return 0;
   }
-  const std::uint64_t kv_bytes =
-      std::uint64_t{h.position} * h.kv_row * sizeof(__half);
+  // KQ-5 (KQ-0 ADAPT): K/V rows are priced at the session dtype, not
+  // uniformly as fp16 rows. Every WalkSnapshot caller passes its
+  // session, so the sizing walks and the real walks price identically
+  // for the same header; a null session (no caller today) keeps the
+  // fp16 price it always had. block_k and index_k pricing below is
+  // unchanged: pooled keys stay fp16, raw indexer rows stay fp32.
+  const std::uint64_t kv_row_bytes =
+      session != nullptr ? static_cast<std::uint64_t>(gufo::mem::KvRowBytes(
+                               session->kv_dtype(), h.kv_row))
+                         : std::uint64_t{h.kv_row} * sizeof(__half);
+  const std::uint64_t kv_bytes = std::uint64_t{h.position} * kv_row_bytes;
   const std::uint64_t index_row_bytes =
       std::uint64_t{h.indexer_head_dim} * sizeof(float);
   const std::uint32_t index_begin = h.blocks * h.compress_ratio;
@@ -1328,9 +1337,9 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
     if (((il + 1) % h.full_attention_interval) == 0) {
       const auto* at = attention(il);
       if (!region(at != nullptr ? at->k_cache : nullptr, kv_bytes, "K cache",
-                  std::uint64_t{h.kv_row} * sizeof(__half)) ||
+                  kv_row_bytes) ||
           !region(at != nullptr ? at->v_cache : nullptr, kv_bytes, "V cache",
-                  std::uint64_t{h.kv_row} * sizeof(__half))) {
+                  kv_row_bytes)) {
         return 0;
       }
       // Serialize only unpooled rows, in chronological order. The physical
@@ -1378,13 +1387,11 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
             std::uint64_t{h.indexer_head_dim} * sizeof(__half), true, true))
       return 0;
     const std::uint64_t mtp_kv_bytes =
-        std::uint64_t{h.mtp_position} * h.kv_row * sizeof(__half);
+        std::uint64_t{h.mtp_position} * kv_row_bytes;
     if (!region(mtp != nullptr ? mtp->k_cache : nullptr, mtp_kv_bytes,
-                "draft K cache", std::uint64_t{h.kv_row} * sizeof(__half),
-                true) ||
+                "draft K cache", kv_row_bytes, true) ||
         !region(mtp != nullptr ? mtp->v_cache : nullptr, mtp_kv_bytes,
-                "draft V cache", std::uint64_t{h.kv_row} * sizeof(__half),
-                true) ||
+                "draft V cache", kv_row_bytes, true) ||
         !region(
             mtp != nullptr ? mtp->h : nullptr,
             h.mtp_residual_valid ? std::uint64_t{h.hc_dim} * sizeof(float) : 0,
@@ -1408,7 +1415,7 @@ std::uint64_t Executor::SnapshotBytes(const Session& session,
   h.mtp_position = session.mtp_.position;
   h.mtp_residual_valid = session.mtp_.residual_valid;
   h.hidden_rows = hidden_rows;
-  return WalkSnapshot(h, nullptr,
+  return WalkSnapshot(h, &session,
                       [](void*, std::uint64_t, std::uint64_t, const char*,
                          std::uint64_t, bool, bool) { return true; });
 }
@@ -1465,7 +1472,7 @@ bool Executor::SaveSnapshot(const Session& session, std::uint32_t hidden_rows,
     pending->storage_ = std::move(storage);
     pending->payload_ = payload.data();
     std::uint64_t mutable_prefix = sizeof(SnapshotHeader);
-    (void)WalkSnapshot(h, nullptr,
+    (void)WalkSnapshot(h, &session,
                        [&](void*, std::uint64_t offset, std::uint64_t bytes,
                            const char*, std::uint64_t row_bytes, bool, bool) {
                          if (row_bytes != 0)
@@ -1474,7 +1481,7 @@ bool Executor::SaveSnapshot(const Session& session, std::uint32_t hidden_rows,
                          return true;
                        });
     std::uint64_t extra_bytes = 0;
-    (void)WalkSnapshot(h, nullptr,
+    (void)WalkSnapshot(h, &session,
                        [&](void*, std::uint64_t offset, std::uint64_t bytes,
                            const char*, std::uint64_t row_bytes, bool, bool) {
                          if (row_bytes == 0 && offset >= mutable_prefix)
@@ -1583,7 +1590,7 @@ std::uint64_t Executor::PrefillCheckpointBytes(const Session& session,
     h.hidden_rows =
         std::min(position - session.position_, options_.max_speculative);
   }
-  return WalkSnapshot(h, nullptr,
+  return WalkSnapshot(h, &session,
                       [](void*, std::uint64_t, std::uint64_t, const char*,
                          std::uint64_t, bool, bool) { return true; });
 }
@@ -1639,7 +1646,7 @@ bool Executor::RestoreSnapshot(Session& session,
     return false;
   }
   if (h.payload_bytes != payload.size() ||
-      WalkSnapshot(h, nullptr,
+      WalkSnapshot(h, &session,
                    [](void*, std::uint64_t, std::uint64_t, const char*,
                       std::uint64_t, bool, bool) { return true; }) !=
           payload.size()) {

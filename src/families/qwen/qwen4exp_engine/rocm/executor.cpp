@@ -1,6 +1,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/core/platform/module.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
@@ -1369,6 +1370,11 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
     return nullptr;
   }
   s->max_context_ = max_context;
+  // KQ-4/KQ-5 positional stamp: admitted at the construction-time
+  // factor and rotation epoch 0, carried beside the kv_dtype stamp so
+  // the Option D guard compares against the admitted factor.
+  s->admitted_yarn_factor_ = s->yarn_factor_;
+  s->rotation_epoch_ = 0;
   // Before sparse attention starts, pooling can lag by indexer_top_k
   // rows. Afterwards only an incomplete block precedes the current batch.
   // Completed block keys remain in block_k; their raw rows are dead.
@@ -2049,6 +2055,32 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
   if (!dynamic_yarn_ || factor == s.yarn_factor_) {
     return true;
   }
+  // KQ-4 Option D guard (wired by KQ-5, no light-up): a post-RoPE q8_0
+  // K row has no addressable fp16 pair, so re-rotating stored rows is
+  // undefined as an operation. A factor change against a session that
+  // already holds stored K is refused by name and leaves the stored K
+  // untouched; the pooled block_k legs below are fp16 indexer state,
+  // not KV, and are never the reason for a refusal. An empty q8_0
+  // session has nothing to transform: the change is an admission
+  // re-negotiation and re-stamps the admitted factor instead.
+  const bool has_stored_k = s.position_ != 0 || s.mtp_.position != 0;
+  if (s.kv_dtype() == gufo::mem::KvDtype::kQ8_0 && has_stored_k &&
+      factor != s.admitted_yarn_factor_) {
+    const std::string refusal =
+        "KV_ROPE_TRANSITION_UNSUPPORTED: session K is post-RoPE q8_0 "
+        "(rotation_epoch=" +
+        std::to_string(s.rotation_epoch_) +
+        ", admitted yarn factor=" +
+        std::to_string(s.admitted_yarn_factor_) +
+        "); requested yarn factor change to " + std::to_string(factor) +
+        " would re-rotate stored K; alternatives: continue under the "
+        "admitted factor, rebuild the session with a fresh "
+        "memory-budget decision, or admit a new session in a "
+        "supported format (fp16)";
+    gufo::server::Logger::Warn("memory", refusal);
+    AssignError(error_msg, refusal);
+    return false;
+  }
   const Config& c = config();
   YarnRope to{};
   if (factor != 1.0F) {
@@ -2096,6 +2128,8 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
     (void)hipGraphExecDestroy(exec);
   s.graphs_.clear();
   s.yarn_factor_ = factor;
+  if (s.kv_dtype() == gufo::mem::KvDtype::kQ8_0 && !has_stored_k)
+    s.admitted_yarn_factor_ = factor;  // empty-session re-negotiation
   s.yarn_rope_ = to;
   UseYarn(s);
   return true;
@@ -2132,6 +2166,10 @@ void Executor::AdoptYarnFactor(Session& s, float factor) {
     s.graphs_.clear();
   }
   s.yarn_factor_ = factor;
+  // Adoption rewrites no data and fires only on an identity match
+  // (a mismatch is refused by the restore identity checks, KQ-11):
+  // the adopted factor becomes the admitted factor of this session.
+  s.admitted_yarn_factor_ = factor;
   s.yarn_rope_ = rope;
   UseYarn(s);
 }

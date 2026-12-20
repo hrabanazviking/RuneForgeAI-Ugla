@@ -6,6 +6,8 @@
 #include <mutex>
 #include <vector>
 
+#include "src/mem/kv_dtype_policy.hpp"
+
 namespace gufo::mem {
 
 /// Rows of state laid out in `segments` equal runs, each starting
@@ -99,6 +101,16 @@ public:
   /// Page bytes of every region for its first `tokens` tokens and the
   /// margin; zero for no tokens.
   [[nodiscard]] std::size_t BytesFor(std::size_t tokens) const;
+  /// KQ-2: BytesFor with every KV-shaped region re-priced as `dtype`.
+  /// A region is KV-shaped for geometry `kv_dim` when its row_bytes is
+  /// the fp16 KV row kv_dim * 2; such regions are priced with
+  /// row_bytes = KvRowBytes(dtype, kv_dim) through the same
+  /// RowsFor/RegionPageBytes path, all other regions unchanged.
+  /// SIZE_MAX when KvRowBytes refuses the geometry (a quantized dtype
+  /// with kv_dim not divisible by 32). Pricing only: no region,
+  /// stamp or admission state changes.
+  [[nodiscard]] std::size_t BytesForKvDtype(std::size_t tokens, KvDtype dtype,
+                                            std::size_t kv_dim) const;
   /// Rows of a region with `tokens_per_row` that `tokens` need, margin
   /// included, clamped to `rows`.
   [[nodiscard]] std::size_t RowsFor(std::size_t tokens,
@@ -148,6 +160,14 @@ private:
     std::function<void(std::size_t)> trim;
   };
   [[nodiscard]] std::size_t BytesForLocked(std::size_t tokens) const;
+  // BytesForLocked with an optional KV substitution: when kv_dtype is
+  // set, regions whose row_bytes equals kv_dim * 2 (checked) are priced
+  // at *kv_row_bytes instead. kv_row_bytes == 0 is the caller's
+  // refusal case and is handled before this helper runs.
+  [[nodiscard]] std::size_t BytesForLocked(std::size_t tokens,
+                                           const KvDtype* kv_dtype,
+                                           std::size_t kv_dim,
+                                           std::size_t kv_row_bytes) const;
   [[nodiscard]] std::size_t ChargeLocked() const;
   /// Moves the budget's charge from `before` to the current charge.
   [[nodiscard]] bool Recharge(std::size_t before,

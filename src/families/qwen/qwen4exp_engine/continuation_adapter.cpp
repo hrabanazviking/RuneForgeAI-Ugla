@@ -366,6 +366,11 @@ std::optional<cache::CostEstimate> ContinuationAdapter::Cost() const {
              ? cache::CostEstimate{0.000591766466, 0.000067029640, 96e9, 3.3e9}
              : cache::CostEstimate{0.000573457239, 0.000058015348, 96e9, 3.3e9};
 }
+std::size_t ContinuationAdapter::KvDim() const {
+  // The same value ContinuationLayout prices K/V with
+  // (continuation_layout.cpp): the trunk config's AttentionKvDim.
+  return model_ ? model_->config().AttentionKvDim() : 0;
+}
 cache::Capabilities ContinuationAdapter::GetCapabilities() const {
   return {.continuation = true,
           .persistent_encoding = true,

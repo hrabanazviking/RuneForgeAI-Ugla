@@ -43,6 +43,9 @@ public:
     return layout_.BackingPlan(ram_bytes, model_->DecodeConcurrency());
   }
   [[nodiscard]] std::optional<cache::CostEstimate> Cost() const override;
+  // The trunk geometry ContinuationLayout prices K/V with:
+  // model_->config().AttentionKvDim().
+  [[nodiscard]] std::size_t KvDim() const override;
   [[nodiscard]] cache::Capabilities GetCapabilities() const override;
   [[nodiscard]] std::span<const cache::ComponentDescriptor> Components()
       const override;

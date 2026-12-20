@@ -94,6 +94,12 @@ public:
   // long a cold acquire waits for in-place disk writes (CostEstimate), and
   // without one it does not wait.
   [[nodiscard]] virtual std::optional<CostEstimate> Cost() const { return {}; }
+  // The KV row width in elements (AttentionKvDim) this adapter's
+  // sessions price K/V at: the geometry a caller needs to re-price a
+  // session's KV-shaped state regions at another KV dtype (see
+  // mem::StateAccount::BytesForKvDtype). Zero means the adapter does
+  // not publish its KV geometry, so no such re-pricing is possible.
+  [[nodiscard]] virtual std::size_t KvDim() const { return 0; }
   [[nodiscard]] virtual Capabilities GetCapabilities() const = 0;
   // Descriptors are stable for the adapter lifetime; each ID is unique.
   //

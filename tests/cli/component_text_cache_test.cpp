@@ -5977,9 +5977,108 @@ void RamBudgetBelowContextWarns() {
         std::to_string(per_token) + " needed_bytes=" + std::to_string(needed)));
   }
 }
+
+// KQ-5: StateBytesFor(tokens, kv_dtype) re-prices a non-fp16 dtype
+// from the live account at the adapter's published KV geometry
+// (cache::Adapter::KvDim, captured at cache construction), while the
+// fp16 price stays the live account's BytesFor, byte-identical. An
+// adapter that publishes no geometry (KvDim() == 0) leaves non-fp16
+// unpriceable: SIZE_MAX, as before the rewire. Fixture pattern:
+// FakeAdapter subclass (as ShedAdapter/SharingAdapter above) plus a
+// real mem::StateAccount per slot (as SharedRunner above).
+void StateBytesForRepricingUsesAdapterKvDim() {
+  constexpr std::size_t kKvDim = 512;
+  constexpr std::size_t kPage = mem::kPageBytes;
+  struct KvAdapter final : FakeAdapter {
+    using FakeAdapter::FakeAdapter;
+    std::size_t kv_dim{};
+    [[nodiscard]] std::size_t KvDim() const override { return kv_dim; }
+  };
+  struct KvRunner final : Runner {
+    std::size_t kv_dim{};
+    mutable std::mutex mutex;
+    mutable std::map<const cache::Slot*, std::shared_ptr<mem::StateAccount>>
+        accounts;
+    TextRunnerDescriptor Descriptor() const override {
+      auto descriptor = Runner::Descriptor();
+      descriptor.max_context = 8192;
+      return descriptor;
+    }
+    std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
+        cache::ResourceLedger& ledger, std::size_t ram) const override {
+      auto owned = std::make_unique<KvAdapter>(rows_per_chunk);
+      owned->kv_dim = kv_dim;
+      adapter = owned.get();
+      this->ledger = &ledger;
+      return server::testing::MakeFakeCacheResources(
+          ledger, std::move(owned),
+          {.private_blocks = private_blocks,
+           .row_backing_bytes = row_backing_bytes,
+           .total_row_bytes = total_row_bytes,
+           .defer_idle = &defer_idle,
+           .captures = &captures,
+           .check_capacity = check_capacity});
+    }
+    std::unique_ptr<TextRunnerState> BindComponentState(
+        cache::Adapter& adapter, cache::Slot& slot) const override {
+      auto state = Runner::BindComponentState(adapter, slot);
+      const std::lock_guard lock(mutex);
+      auto& account = accounts[&slot];
+      if (!account) {
+        account = std::make_shared<mem::StateAccount>();
+        // One KV-shaped region (fp16 row = kv_dim * 2 = 1024) and one
+        // non-KV region re-pricing must leave alone.
+        account->AddRegion(
+            {.row_bytes = kKvDim * 2, .rows = 8192, .segments = 1}, 1,
+            [](std::size_t) {});
+        account->AddRegion(
+            {.row_bytes = 8192, .rows = 8192, .segments = 1}, 1,
+            [](std::size_t) {});
+      }
+      dynamic_cast<State&>(*state).account = account;
+      return state;
+    }
+  };
+  auto& ledger = mem::StateLedger::Process();
+  assert(ledger.ChargedBytes() == 0 && ledger.PromiseCap() == 0);
+  ledger.SetPromiseCap(64 * kPage);
+  {
+    auto runner = std::make_shared<KvRunner>();
+    runner->kv_dim = kKvDim;
+    ComponentTextCache cache(runner, 1, 1 << 24, {});
+    assert(cache.shared_state());
+    assert(runner->accounts.size() == 1);
+    const auto account = runner->accounts.begin()->second;
+    // fp16: the live account price, through both overloads.
+    assert(cache.StateBytesFor(8192) == account->BytesFor(8192));
+    assert(cache.StateBytesFor(8192, mem::KvDtype::kFp16) ==
+           account->BytesFor(8192));
+    assert(cache.StateBytesFor(8192) == 36 * kPage);
+    // q8_0 at kv_dim 512: the account's re-priced figure (hand-checked
+    // in tests/mem/kv_dtype_pricing_test.cpp: 35 pages).
+    assert(cache.StateBytesFor(8192, mem::KvDtype::kQ8_0) ==
+           account->BytesForKvDtype(8192, mem::KvDtype::kQ8_0, kKvDim));
+    assert(cache.StateBytesFor(8192, mem::KvDtype::kQ8_0) == 35 * kPage);
+    assert(cache.StateBytesFor(8192, mem::KvDtype::kQ4_0) == 34 * kPage);
+  }
+  {
+    // No published geometry: non-fp16 stays SIZE_MAX, fp16 unchanged.
+    auto runner = std::make_shared<KvRunner>();
+    ComponentTextCache cache(runner, 1, 1 << 24, {});
+    assert(cache.shared_state());
+    const auto account = runner->accounts.begin()->second;
+    assert(cache.StateBytesFor(8192, mem::KvDtype::kQ8_0) ==
+           std::numeric_limits<std::size_t>::max());
+    assert(cache.StateBytesFor(8192, mem::KvDtype::kFp16) ==
+           account->BytesFor(8192));
+  }
+  assert(ledger.ChargedBytes() == 0);
+  ledger.SetPromiseCap(0);
+}
 int main() {
   TransferProviderCompatibility();
   SharedStateReclaimWaitsForDiskWrites();
+  StateBytesForRepricingUsesAdapterKvDim();
   ConcurrentBoundedTransfers();
   BoundedTransferDiskProgress();
   RamCacheOffAllowsLargeDiskIndexMetadata();

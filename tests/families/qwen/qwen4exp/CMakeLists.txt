@@ -430,3 +430,15 @@ add_executable(qwen4exp_dflash2_gemv_bench EXCLUDE_FROM_ALL dflash2_gemv_bench.c
 target_include_directories(qwen4exp_dflash2_gemv_bench PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_dflash2_gemv_bench PRIVATE
   gufo_qwen_qwen4exp_engine qwen4exp_test_ops hip::host)
+
+# KQ-10: full q8_0 integration -- mixed-dtype concurrent sessions
+# (interleaved == solo bitwise), both-q8 prefill->decode continuation
+# vs reference-decoded, and the live co-resident fixture with
+# session-level decode steps on the real GGUF.
+add_executable(qwen4exp_kv_q8_integration_test kv_q8_integration_test.cpp)
+target_include_directories(qwen4exp_kv_q8_integration_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_q8_integration_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.kv_q8_integration COMMAND qwen4exp_kv_q8_integration_test)
+set_tests_properties(qwen4exp.kv_q8_integration PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

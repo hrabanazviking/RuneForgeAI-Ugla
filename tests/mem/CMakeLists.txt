@@ -160,3 +160,10 @@ target_compile_options(mem_kv_q8_oracle_test PRIVATE -UNDEBUG)
 add_test(NAME mem_kv_q8_oracle_test COMMAND mem_kv_q8_oracle_test)
 set_tests_properties(mem_kv_q8_oracle_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)
 
+
+# KQ-10: governor rung table keyed on the (K,V) pair + pair pricing.
+add_executable(mem_kv_q8_governor_pair_test kv_q8_governor_pair_test.cpp)
+target_link_libraries(mem_kv_q8_governor_pair_test PRIVATE gufo_mem)
+target_compile_options(mem_kv_q8_governor_pair_test PRIVATE -UNDEBUG)
+add_test(NAME mem_kv_q8_governor_pair_test COMMAND mem_kv_q8_governor_pair_test)
+set_tests_properties(mem_kv_q8_governor_pair_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)

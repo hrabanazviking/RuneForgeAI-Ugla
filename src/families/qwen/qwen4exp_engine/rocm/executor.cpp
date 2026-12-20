@@ -1406,6 +1406,7 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
       at.v_cache = state.data<__half>(ids.v);
       at.index_k = state.data<float>(ids.index_k);
       at.block_k = state.data<__half>(ids.block_k);
+      at.kv_dtype = kv_dtype;
       s->kv_regions_.push_back(state.region(ids.k));
       s->kv_regions_.push_back(state.region(ids.v));
       s->pooled_regions_.push_back(state.region(ids.block_k));
@@ -1421,6 +1422,7 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
     s->mtp_.v_cache = state.data<__half>(ids.v);
     s->mtp_.index_k = state.data<float>(ids.index_k);
     s->mtp_.block_k = state.data<__half>(ids.block_k);
+    s->mtp_.kv_dtype = kv_dtype;
     s->mtp_.h = state.data<float>(layout.mtp_h);
     s->mtp_kv_regions_.push_back(state.region(ids.k));
     s->mtp_kv_regions_.push_back(state.region(ids.v));

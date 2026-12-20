@@ -137,6 +137,146 @@ __global__ void PrepareAttentionKernel(
   }
 }
 
+// KQ-6 helpers (defined with StoreKvQ8Kernel below): forward-declared
+// here because the templated prepare kernel names them.
+__device__ __forceinline__ void QuantizeStagedHeadQ8(
+    const float* stage_row, std::uint8_t* cache, std::size_t row_index,
+    std::uint32_t head, std::uint32_t d, std::uint32_t tid,
+    std::uint32_t blocks_per_row);
+
+// KQ-6: the PrepareAttention write path for q8_0 sessions. Identical
+// arithmetic to PrepareAttentionKernel up to the cache writes: QK-norm in
+// float, RoPE/YaRN rotation in float under the session's admitted fixed
+// positional configuration, THEN quantize -- rotate-then-quantize is
+// binding (KQ-4 s1.1); a store that quantized pre-RoPE K would fail the
+// slice gate regardless of error numbers. V is never rotated: it is
+// quantized from its raw (post-projection) row exactly as the fp16 kernel
+// writes it, staged before K rotation overwrites the staging buffer.
+template<std::uint32_t kHeadsPerBlock, bool kYarn>
+__global__ void PrepareAttentionQ8Kernel(
+    const float* __restrict__ packed, std::uint32_t stride,
+    const float* __restrict__ q_gamma, const float* __restrict__ k_gamma,
+    float* __restrict__ q, float* __restrict__ gate,
+    std::uint8_t* __restrict__ k_cache, std::uint8_t* __restrict__ v_cache,
+    std::uint32_t heads, std::uint32_t kv_heads, std::uint32_t d,
+    std::uint32_t rotary, const std::uint32_t* start_pos, float theta,
+    float eps, const qwen::vision::DeviceRope* rope,
+    [[maybe_unused]] YarnRope yarn) {
+  __shared__ float partial[kHeadsPerBlock][8];
+  __shared__ float norm[kHeadsPerBlock][256];
+  __shared__ float stage[kHeadsPerBlock][256];
+  const std::uint32_t t = blockIdx.x, first = blockIdx.y * kHeadsPerBlock,
+                      tid = threadIdx.x;
+  const std::uint32_t lane = tid % 32, wave = tid / 32;
+  const std::uint32_t live = min(kHeadsPerBlock, heads + kv_heads - first);
+  const std::size_t width = std::size_t(heads) * d,
+                    kv_width = std::size_t(kv_heads) * d;
+  const std::uint32_t blocks_per_row =
+      static_cast<std::uint32_t>(kv_width / 32);
+  const float* row = packed + std::size_t(t) * stride;
+  float values[kHeadsPerBlock];
+#pragma unroll
+  for (std::uint32_t j = 0; j < kHeadsPerBlock; ++j) {
+    const std::uint32_t h = first + j;
+    const bool query = h < heads;
+    const std::uint32_t head = query ? h : h - heads;
+    values[j] = j < live && tid < d
+                    ? row[(query ? head * 2 * d : 2 * width + head * d) + tid]
+                    : 0.0f;
+    float ss = values[j] * values[j];
+    asm volatile("" : "+v"(ss));
+    ss = WaveSum(ss);
+    if (lane == 0)
+      partial[j][wave] = ss;
+  }
+  __syncthreads();
+#pragma unroll
+  for (std::uint32_t j = 0; j < kHeadsPerBlock; ++j) {
+    if (j >= live)
+      continue;
+    const std::uint32_t h = first + j;
+    const bool query = h < heads;
+    const std::uint32_t head = query ? h : h - heads;
+    float total = 0.0f;
+    for (int w = 0; w < static_cast<int>(blockDim.x / warpSize); ++w)
+      total += partial[j][w];
+    const float scale = rsqrtf(total / static_cast<float>(d) + eps);
+    const float* gamma = query ? q_gamma : k_gamma;
+    if (tid < d) {
+      norm[j][tid] = values[j] * scale * (gamma != nullptr ? gamma[tid] : 1.0f);
+      if (query)
+        gate[std::size_t(t) * width + head * d + tid] =
+            row[head * 2 * d + d + tid];
+      else
+        stage[j][tid] = row[2 * width + kv_width + head * d + tid];
+    }
+  }
+  __syncthreads();
+  // V first: quantized after its (identity) norm only -- V never rotates.
+#pragma unroll
+  for (std::uint32_t j = 0; j < kHeadsPerBlock; ++j) {
+    if (j >= live)
+      continue;
+    const std::uint32_t h = first + j;
+    if (h < heads)
+      continue;
+    QuantizeStagedHeadQ8(stage[j], v_cache, *start_pos + t, h - heads, d, tid,
+                         blocks_per_row);
+  }
+  __syncthreads();
+  const std::uint32_t half = rotary / 2;
+  float sine = 0.0f, cosine = 0.0f;
+  if (tid < half) {
+    float freq = powf(
+        theta, -2.0f * static_cast<float>(tid) / static_cast<float>(rotary));
+    if constexpr (kYarn)
+      freq = YarnFrequency(freq, tid, yarn);
+    qwen::vision::RopeSinCos(
+        qwen::vision::RopePosition(rope, *start_pos + t, tid) * freq, &sine,
+        &cosine);
+    if constexpr (kYarn)
+      YarnScale(sine, cosine, yarn);
+  }
+#pragma unroll
+  for (std::uint32_t j = 0; j < kHeadsPerBlock; ++j) {
+    if (j >= live)
+      continue;
+    const std::uint32_t h = first + j;
+    const bool query = h < heads;
+    const std::uint32_t head = query ? h : h - heads;
+    if (tid < half) {
+      const float a = norm[j][tid], b = norm[j][tid + half];
+      const float lo = __fmaf_rn(a, cosine, -__fmul_rn(b, sine)),
+                  hi = __fmaf_rn(a, sine, __fmul_rn(b, cosine));
+      if (query) {
+        q[std::size_t(t) * width + head * d + tid] = lo;
+        q[std::size_t(t) * width + head * d + tid + half] = hi;
+      } else {
+        stage[j][tid] = lo;
+        stage[j][tid + half] = hi;
+      }
+    }
+    if (tid >= rotary && tid < d) {
+      if (query)
+        q[std::size_t(t) * width + head * d + tid] = norm[j][tid];
+      else
+        stage[j][tid] = norm[j][tid];
+    }
+  }
+  __syncthreads();
+  // K last: the staged row is post-RoPE; quantize it as stored.
+#pragma unroll
+  for (std::uint32_t j = 0; j < kHeadsPerBlock; ++j) {
+    if (j >= live)
+      continue;
+    const std::uint32_t h = first + j;
+    if (h < heads)
+      continue;
+    QuantizeStagedHeadQ8(stage[j], k_cache, *start_pos + t, h - heads, d, tid,
+                         blocks_per_row);
+  }
+}
+
 template<bool kYarn>
 __global__ void RopeKernel(float* x, std::uint32_t heads, std::uint32_t d,
                            std::uint32_t rotary_dim,
@@ -171,6 +311,80 @@ __global__ void RopeKernel(float* x, std::uint32_t heads, std::uint32_t d,
       v[i + half] = a * s + b * c;
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// KQ-6: q8_0 quantize-on-write store (KQ-1 frozen contract, split-plane v2;
+// KQ-4 ordering). One wave owns one 32-value block: amax in fp32,
+// scale = amax / 127 stored fp16, code = clamp(roundf(x / scale), -127, 127)
+// -- division by the fp32 scale, exactly the KQ-3 CPU oracle's arithmetic
+// (src/mem/kv_q8_oracle.hpp), not a reciprocal multiply, so no
+// tie-adjacent divergence is expected; the oracle governs. Zero-group
+// rule: amax == 0 stores scale 0 and codes 0, and no division by the scale
+// occurs. Row layout is the descriptor's (KQ-1 s3.2): payload plane
+// block*32 + lane, scale plane at blocks*32 + block*2 within the row of
+// blocks*34 bytes. Inputs are executor-produced finite activations; the
+// nonfinite refusal is the host/oracle contract (the kernel has no error
+// channel, as with every kernel in this file).
+__device__ __forceinline__ float WaveMaxQ8(float v) {
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1)
+    v = fmaxf(v, XorLane(v, offset));
+  return v;
+}
+
+__device__ __forceinline__ std::uint8_t QuantizeQ8Byte(float value,
+                                                       float scale) {
+  if (scale == 0.0f)
+    return 0;
+  float q = roundf(value / scale);
+  q = fminf(127.0f, fmaxf(-127.0f, q));
+  return static_cast<std::uint8_t>(static_cast<std::int8_t>(q));
+}
+
+__device__ __forceinline__ void WriteQ8Scale(std::uint8_t* rowp,
+                                             std::uint32_t blocks,
+                                             std::uint32_t block,
+                                             float scale) {
+  __half* scales = reinterpret_cast<__half*>(rowp + blocks * 32);
+  scales[block] = __float2half(scale);
+}
+
+// grid: (n_tokens, row_dim / 32), block: 32 lanes, one per block value.
+// `src` rows are already in their stored order: for K that is post-RoPE
+// (the caller rotated in float first -- KQ-4 rotate-then-quantize); for V
+// it is the post-norm row. This kernel never rotates.
+// Quantizes one staged head row (d floats, d % 32 == 0 enforced by the
+// host wrapper) into a split-plane v2 q8_0 cache row. Thread tid owns
+// value tid; its wave is exactly one 32-value block.
+__device__ __forceinline__ void QuantizeStagedHeadQ8(
+    const float* stage_row, std::uint8_t* cache, std::size_t row_index,
+    std::uint32_t head, std::uint32_t d, std::uint32_t tid,
+    std::uint32_t blocks_per_row) {
+  if (tid >= d)
+    return;
+  const float value = stage_row[tid];
+  const float scale = WaveMaxQ8(fabsf(value)) / 127.0f;
+  const std::uint32_t block = head * (d / 32) + tid / 32;
+  std::uint8_t* rowp = cache + row_index * blocks_per_row * 34;
+  rowp[block * 32 + tid % 32] = QuantizeQ8Byte(value, scale);
+  if (tid % 32 == 0)
+    WriteQ8Scale(rowp, blocks_per_row, block, scale);
+}
+
+__global__ void StoreKvQ8Kernel(const float* src, std::uint8_t* cache,
+                                std::uint32_t row_dim,
+                                const std::uint32_t* start_pos) {
+  const std::uint32_t t = blockIdx.x, block = blockIdx.y, lane = threadIdx.x;
+  const std::uint32_t blocks = row_dim / 32;
+  const float value =
+      src[static_cast<std::size_t>(t) * row_dim + block * 32 + lane];
+  const float scale = WaveMaxQ8(fabsf(value)) / 127.0f;
+  std::uint8_t* rowp =
+      cache + static_cast<std::size_t>(*start_pos + t) * blocks * 34;
+  rowp[block * 32 + lane] = QuantizeQ8Byte(value, scale);
+  if (lane == 0)
+    WriteQ8Scale(rowp, blocks, block, scale);
 }
 
 __global__ void StoreKvKernel(const float* src, __half* cache,
@@ -2390,6 +2604,71 @@ void Rope(float* x, std::uint32_t n_tokens, std::uint32_t heads,
     hipLaunchKernelGGL(RopeKernel<false>, dim3(n_tokens), dim3(kThreads), 0,
                        stream, x, heads, d, rotary_dim, start_pos, theta, rope,
                        yarn);
+}
+
+bool PrepareAttentionQ8(const float* packed, std::uint32_t stride,
+                        const float* q_gamma, const float* k_gamma, float* q,
+                        float* gate, std::uint8_t* k_cache,
+                        std::uint8_t* v_cache, std::uint32_t n_tokens,
+                        std::uint32_t heads, std::uint32_t kv_heads,
+                        std::uint32_t d, std::uint32_t rotary_dim,
+                        const std::uint32_t* start_pos, float theta, float eps,
+                        hipStream_t stream,
+                        const qwen::vision::DeviceRope* rope, bool prefill,
+                        const YarnRope& yarn) {
+  // Same validation as PrepareAttention, plus the KQ-1 group-32 rule in
+  // its per-head form: this kernel quantizes per head segment, so a head
+  // width not divisible by 32 is refused here and the caller's fallback
+  // (Rope in float + StoreKvQ8, whose blocks are row-global) serves it.
+  if (d == 0 || d > 256 || d % 32 != 0 || rotary_dim == 0 ||
+      rotary_dim > d || rotary_dim % 2 != 0 || kv_heads == 0 ||
+      stride < static_cast<std::size_t>(2) * (heads + kv_heads) * d) {
+    return false;
+  }
+  if (n_tokens == 0)
+    return true;
+  if (yarn.enabled != 0) {
+    if (!prefill && n_tokens < 32) {
+      hipLaunchKernelGGL((PrepareAttentionQ8Kernel<1, true>),
+                         dim3(n_tokens, heads + kv_heads), dim3(kThreads), 0,
+                         stream, packed, stride, q_gamma, k_gamma, q, gate,
+                         k_cache, v_cache, heads, kv_heads, d, rotary_dim,
+                         start_pos, theta, eps, rope, yarn);
+    } else {
+      hipLaunchKernelGGL((PrepareAttentionQ8Kernel<4, true>),
+                         dim3(n_tokens, (heads + kv_heads + 3) / 4),
+                         dim3(kThreads), 0, stream, packed, stride, q_gamma,
+                         k_gamma, q, gate, k_cache, v_cache, heads, kv_heads,
+                         d, rotary_dim, start_pos, theta, eps, rope, yarn);
+    }
+  } else {
+    if (!prefill && n_tokens < 32) {
+      hipLaunchKernelGGL((PrepareAttentionQ8Kernel<1, false>),
+                         dim3(n_tokens, heads + kv_heads), dim3(kThreads), 0,
+                         stream, packed, stride, q_gamma, k_gamma, q, gate,
+                         k_cache, v_cache, heads, kv_heads, d, rotary_dim,
+                         start_pos, theta, eps, rope, yarn);
+    } else {
+      hipLaunchKernelGGL((PrepareAttentionQ8Kernel<4, false>),
+                         dim3(n_tokens, (heads + kv_heads + 3) / 4),
+                         dim3(kThreads), 0, stream, packed, stride, q_gamma,
+                         k_gamma, q, gate, k_cache, v_cache, heads, kv_heads,
+                         d, rotary_dim, start_pos, theta, eps, rope, yarn);
+    }
+  }
+  return true;
+}
+
+bool StoreKvQ8(const float* src, std::uint8_t* cache, std::uint32_t n_tokens,
+               std::uint32_t row_dim, const std::uint32_t* start_pos,
+               hipStream_t stream) {
+  if (row_dim == 0 || row_dim % 32 != 0)
+    return false;
+  if (n_tokens == 0)
+    return true;
+  hipLaunchKernelGGL(StoreKvQ8Kernel, dim3(n_tokens, row_dim / 32), dim3(32),
+                     0, stream, src, cache, row_dim, start_pos);
+  return true;
 }
 
 void StoreKv(const float* src, __half* cache, std::uint32_t n_tokens,

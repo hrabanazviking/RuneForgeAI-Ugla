@@ -306,6 +306,15 @@ add_test(NAME qwen4exp.select_ops COMMAND qwen4exp_select_ops_test)
 set_tests_properties(qwen4exp.select_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# KQ-6: q8_0 quantize-on-write store parity vs the KQ-3 CPU oracle.
+add_executable(qwen4exp_kv_q8_store_test kv_q8_store_test.cpp)
+target_include_directories(qwen4exp_kv_q8_store_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_q8_store_test PRIVATE
+  gufo_qwen_qwen4exp_engine hip::host)
+add_test(NAME qwen4exp.kv_q8_store COMMAND qwen4exp_kv_q8_store_test)
+set_tests_properties(qwen4exp.kv_q8_store PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-027: full attention and YaRN gates from upstream 3a21d3c3.
 add_executable(qwen4exp_attention_ops_test attention_ops_test.cpp)
 target_include_directories(qwen4exp_attention_ops_test PRIVATE ${PROJECT_SOURCE_DIR})

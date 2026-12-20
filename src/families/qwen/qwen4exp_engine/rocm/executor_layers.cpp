@@ -1261,12 +1261,17 @@ bool Executor::DefaultAttention(
   const Config& c = config();
   const MixerHeads& heads = l.heads;
   const std::uint32_t kv_row = heads.AttentionKvDim();
+  // KQ-6: a q8_0 session's caches hold split-plane v2 byte rows; the
+  // store dispatch below is the only dtype branch in this slice (the
+  // read paths stay fp16 until KQ-8/KQ-9, and q8_0 stays inadmissible
+  // until KQ-15, so this branch is exercised through tests/fixtures).
+  const bool kv_q8 = s.kv_dtype == gufo::mem::KvDtype::kQ8_0;
   const std::uint32_t index_capacity =
       IndexerCapacity(c, options_.max_batch, max_context);
   bool prepared = false;
   if (!l.attn_qkv.empty()) {
     const bool fused_projection =
-        !projections_ready && WideProjections(n_tokens) &&
+        !kv_q8 && !projections_ready && WideProjections(n_tokens) &&
         n_tokens <= options_.max_batch && DenseF16Route(l.attn_qkv, n_tokens) &&
         l.attn_qkv.rows == (2 * heads.attn + 4) * 256 &&
         l.attn_qkv.cols == c.hidden_size && c.MatchGeometry().has_value() &&
@@ -1288,11 +1293,21 @@ bool Executor::DefaultAttention(
           !Dense(l.attn_qkv, x, s_.qg, n_tokens, error_msg)) {
         return false;
       }
-      prepared = PrepareAttention(
-          s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(), l.attn_k_norm.f32(),
-          s_.q, s_.attn_gate, s.k_cache, s.v_cache, n_tokens, heads.attn,
-          heads.attn_kv, heads.attn_dim, c.rotary_dim, pos, c.rope_theta,
-          c.rms_eps, stream_, s.rope, prefill_phase, yarn_);
+      prepared = kv_q8
+                     ? PrepareAttentionQ8(
+                           s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(),
+                           l.attn_k_norm.f32(), s_.q, s_.attn_gate,
+                           reinterpret_cast<std::uint8_t*>(s.k_cache),
+                           reinterpret_cast<std::uint8_t*>(s.v_cache),
+                           n_tokens, heads.attn, heads.attn_kv,
+                           heads.attn_dim, c.rotary_dim, pos, c.rope_theta,
+                           c.rms_eps, stream_, s.rope, prefill_phase, yarn_)
+                     : PrepareAttention(
+                           s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(),
+                           l.attn_k_norm.f32(), s_.q, s_.attn_gate, s.k_cache,
+                           s.v_cache, n_tokens, heads.attn, heads.attn_kv,
+                           heads.attn_dim, c.rotary_dim, pos, c.rope_theta,
+                           c.rms_eps, stream_, s.rope, prefill_phase, yarn_);
       if (!prepared) {
         UnpackQGate(s_.qg, l.attn_qkv.rows, s_.q, s_.attn_gate, s_.k, s_.v,
                     n_tokens, heads.attn, heads.attn_dim, kv_row, stream_);
@@ -1333,8 +1348,17 @@ bool Executor::DefaultAttention(
          c.rope_theta, stream_, s.rope, yarn_);
     Rope(s_.k, n_tokens, heads.attn_kv, heads.attn_dim, c.rotary_dim, pos,
          c.rope_theta, stream_, s.rope, yarn_);
-    StoreKv(s_.k, s.k_cache, n_tokens, kv_row, pos, stream_);
-    StoreKv(s_.v, s.v_cache, n_tokens, kv_row, pos, stream_);
+    if (kv_q8) {
+      // s_.k is already post-RoPE (Rope above ran in float) and s_.v is
+      // post-norm: quantize-on-write preserves the KQ-4 ordering.
+      StoreKvQ8(s_.k, reinterpret_cast<std::uint8_t*>(s.k_cache), n_tokens,
+                kv_row, pos, stream_);
+      StoreKvQ8(s_.v, reinterpret_cast<std::uint8_t*>(s.v_cache), n_tokens,
+                kv_row, pos, stream_);
+    } else {
+      StoreKv(s_.k, s.k_cache, n_tokens, kv_row, pos, stream_);
+      StoreKv(s_.v, s.v_cache, n_tokens, kv_row, pos, stream_);
+    }
   }
 
   // A sparse decode pass runs its whole indexer in one launch (see

@@ -613,6 +613,26 @@ bool PrepareAttention(const float* packed, std::uint32_t stride,
                       const qwen::vision::DeviceRope* rope = nullptr,
                       bool prefill = false, const YarnRope& yarn = {});
 
+/// KQ-6: PrepareAttention for q8_0 sessions -- same norm/rotation
+/// arithmetic, but the K/V caches are split-plane v2 q8_0 byte rows
+/// (KQ-1 descriptor offsets) written quantize-on-write: K quantized
+/// post-RoPE under the admitted fixed positional configuration
+/// (KQ-4 rotate-then-quantize), V quantized unrotated. Returns false
+/// for a head width not divisible by 32 (the caller falls back to
+/// Rope + StoreKvQ8, whose blocks are row-global). Exercised through
+/// tests/fixtures only until KQ-15 light-up: the probe still reports
+/// q8_0 unsupported, so no live session reaches this path yet.
+bool PrepareAttentionQ8(const float* packed, std::uint32_t stride,
+                        const float* q_gamma, const float* k_gamma,
+                        float* q, float* gate, std::uint8_t* k_cache,
+                        std::uint8_t* v_cache, std::uint32_t n_tokens,
+                        std::uint32_t heads, std::uint32_t kv_heads,
+                        std::uint32_t d, std::uint32_t rotary_dim,
+                        const std::uint32_t* start_pos, float theta,
+                        float eps, hipStream_t stream,
+                        const qwen::vision::DeviceRope* rope = nullptr,
+                        bool prefill = false, const YarnRope& yarn = {});
+
 /// NEOX partial rotary on x [t][heads][d] at positions start_pos + t.
 /// Positions are read from device memory (`start_pos` points at the
 /// session's control block) so a captured decode graph replays at any
@@ -629,6 +649,13 @@ void Rope(float* x, std::uint32_t n_tokens, std::uint32_t heads,
 void StoreKv(const float* src, __half* cache, std::uint32_t n_tokens,
              std::uint32_t row_dim, const std::uint32_t* start_pos,
              hipStream_t stream);
+/// KQ-6: quantize-on-write q8_0 store of f32 rows (already in stored
+/// order -- post-RoPE for K, post-norm for V) into split-plane v2 byte
+/// rows at positions start_pos + t. False when row_dim is not a
+/// multiple of 32 (KQ-1 refusal geometry).
+bool StoreKvQ8(const float* src, std::uint8_t* cache, std::uint32_t n_tokens,
+               std::uint32_t row_dim, const std::uint32_t* start_pos,
+               hipStream_t stream);
 /// Stores raw indexer rows in a power-of-two ring of `capacity` rows.
 void StoreRows(const float* src, float* dst, std::uint32_t n_tokens,
                std::uint32_t row_dim, const std::uint32_t* start_pos,

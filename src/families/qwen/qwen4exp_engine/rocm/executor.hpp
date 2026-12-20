@@ -216,6 +216,11 @@ private:
     __half* v_cache{nullptr};  ///< [max_context][kv_heads*d]
     float* index_k{nullptr};   ///< [index_capacity_][indexer_dim] raw ring
     __half* block_k{nullptr};  ///< [max_context/ratio][indexer_dim]
+    /// KQ-6: the format k_cache/v_cache rows are stored in (the session's
+    /// stamp, copied at CreateSession). q8_0 rows are split-plane v2
+    /// bytes behind the __half* (region-priced); only the store dispatch
+    /// reads this field in this slice -- readers are KQ-8/KQ-9.
+    gufo::mem::KvDtype kv_dtype{gufo::mem::KvDtype::kFp16};
   };
   /// Per-launch values the kernels read from device memory, so a captured
   /// graph replays at any position.
@@ -231,6 +236,7 @@ private:
   struct MtpState {
     __half* k_cache{nullptr};
     __half* v_cache{nullptr};
+    gufo::mem::KvDtype kv_dtype{gufo::mem::KvDtype::kFp16};  ///< KQ-6
     float* index_k{nullptr};
     __half* block_k{nullptr};
     std::uint32_t blocks{0};

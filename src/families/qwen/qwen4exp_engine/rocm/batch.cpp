@@ -407,12 +407,28 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
         const auto n = static_cast<std::uint32_t>(items[i].tokens.size());
         const auto capacity = session.index_capacity_;
         UseYarn(session);
-        if (!PrepareAttention(
-                base.qg + std::size_t{offsets[i]} * kv.rows, kv.rows, nullptr,
-                l.attn_k_norm.f32(), nullptr, nullptr, session.mtp_.k_cache,
-                session.mtp_.v_cache, n, 0, heads.attn_kv, heads.attn_dim,
-                c.rotary_dim, &session.control_->mtp_position, c.rope_theta,
-                c.rms_eps, stream_, session.vision_input_.rope(), false, yarn_))
+        // KQ-6: the MTP cache store follows the session's dtype stamp,
+        // exactly like the trunk store in DefaultAttention.
+        const bool mtp_prepared =
+            session.kv_dtype() == gufo::mem::KvDtype::kQ8_0
+                ? PrepareAttentionQ8(
+                      base.qg + std::size_t{offsets[i]} * kv.rows, kv.rows,
+                      nullptr, l.attn_k_norm.f32(), nullptr, nullptr,
+                      reinterpret_cast<std::uint8_t*>(session.mtp_.k_cache),
+                      reinterpret_cast<std::uint8_t*>(session.mtp_.v_cache), n,
+                      0, heads.attn_kv, heads.attn_dim, c.rotary_dim,
+                      &session.control_->mtp_position, c.rope_theta,
+                      c.rms_eps, stream_, session.vision_input_.rope(), false,
+                      yarn_)
+                : PrepareAttention(
+                      base.qg + std::size_t{offsets[i]} * kv.rows, kv.rows,
+                      nullptr, l.attn_k_norm.f32(), nullptr, nullptr,
+                      session.mtp_.k_cache, session.mtp_.v_cache, n, 0,
+                      heads.attn_kv, heads.attn_dim, c.rotary_dim,
+                      &session.control_->mtp_position, c.rope_theta,
+                      c.rms_eps, stream_, session.vision_input_.rope(), false,
+                      yarn_);
+        if (!mtp_prepared)
           return Fail(error, "batched MTP cache projection failed");
         StoreRows(base.ik + std::size_t{offsets[i]} * c.indexer_head_dim,
                   session.mtp_.index_k, n, c.indexer_head_dim,

@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -151,6 +152,112 @@ std::optional<ChatRequest> ConstrainChatRequest(
 }
 
 namespace {
+
+/// KQ-5 split pools (W-SLOTPOOL Option B): a delegating runner that
+/// presents the pool's inner runner with ONE KV dtype stamp.
+/// ComponentTextCache builds its resources through the stamp-less
+/// ForSessions factory on the runner it is handed, so a per-stamp
+/// pool is a ComponentTextCache handed this proxy: its factories
+/// route to the inner runner's stamp-parameterised factory, and a
+/// refusal there (nullptr) becomes an exception the pool's CacheFor
+/// turns back into "no pool for this stamp" -- never a silent fp16
+/// substitution. Everything else delegates verbatim; sessions served
+/// through a stamped pool are the inner runner's own sessions.
+class StampedRunnerProxy final : public TextModelRunner {
+public:
+  StampedRunnerProxy(std::shared_ptr<TextModelRunner> inner,
+                     mem::KvDtype stamp, std::size_t sessions)
+      : inner_(std::move(inner)), stamp_(stamp), sessions_(sessions) {}
+
+  [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
+    return inner_->Descriptor();
+  }
+  [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override {
+    return inner_->ResourceClaim();
+  }
+  [[nodiscard]] std::vector<TextExecutionPlan> SupportedPlans()
+      const override {
+    return inner_->SupportedPlans();
+  }
+  [[nodiscard]] std::vector<TextRunnerToken> Tokenize(
+      std::string_view text) const override {
+    return inner_->Tokenize(text);
+  }
+  [[nodiscard]] std::optional<std::vector<TextRunnerToken>>
+  RenderAndTokenize(const ChatRequest& request) const override {
+    return inner_->RenderAndTokenize(request);
+  }
+  [[nodiscard]] std::string Decode(
+      std::span<const TextRunnerToken> tokens) const override {
+    return inner_->Decode(tokens);
+  }
+  [[nodiscard]] mem::KvDtypeSupport ProbeKvDtypeSupport() const override {
+    return inner_->ProbeKvDtypeSupport();
+  }
+  [[nodiscard]] std::unique_ptr<ComponentCacheResources>
+  CreateComponentCacheResources(cache::ResourceLedger& ledger,
+                                std::size_t ram) const override {
+    return MakeStamped(ledger, ram, sessions_, stamp_);
+  }
+  [[nodiscard]] std::unique_ptr<ComponentCacheResources>
+  CreateComponentCacheResourcesForSessions(cache::ResourceLedger& ledger,
+                                           std::size_t ram,
+                                           std::size_t sessions)
+      const override {
+    return MakeStamped(ledger, ram, sessions, stamp_);
+  }
+  [[nodiscard]] std::unique_ptr<ComponentCacheResources>
+  CreateComponentCacheResourcesForSessions(cache::ResourceLedger& ledger,
+                                           std::size_t ram,
+                                           std::size_t sessions,
+                                           mem::KvDtype stamp)
+      const override {
+    return MakeStamped(ledger, ram, sessions, stamp);
+  }
+  [[nodiscard]] std::unique_ptr<TextRunnerState> BindComponentState(
+      cache::Adapter& adapter, cache::Slot& slot) const override {
+    return inner_->BindComponentState(adapter, slot);
+  }
+  void ReconcileComponentState(TextRunnerState& state,
+                               std::size_t position) const override {
+    inner_->ReconcileComponentState(state, position);
+  }
+  [[nodiscard]] TextPrefillStep Prefill(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens) const override {
+    return inner_->Prefill(state, prompt, offset, max_input_tokens);
+  }
+  [[nodiscard]] TextDecodeSelection SelectNext(
+      TextRunnerState& state, sampling::SamplerState& sampler)
+      const override {
+    return inner_->SelectNext(state, sampler);
+  }
+  void Advance(TextRunnerState& state, TextRunnerToken token)
+      const override {
+    inner_->Advance(state, token);
+  }
+  [[nodiscard]] std::size_t CheckpointPosition(
+      const TextRunnerState& state) const override {
+    return inner_->CheckpointPosition(state);
+  }
+
+private:
+  [[nodiscard]] std::unique_ptr<ComponentCacheResources> MakeStamped(
+      cache::ResourceLedger& ledger, std::size_t ram,
+      std::size_t sessions, mem::KvDtype stamp) const {
+    auto resources = inner_->CreateComponentCacheResourcesForSessions(
+        ledger, ram, sessions, stamp);
+    if (!resources)
+      throw std::runtime_error(
+          "runner refused KV dtype stamp " +
+          std::string(mem::KvDtypeLogName(stamp)) +
+          " for a per-stamp slot pool");
+    return resources;
+  }
+  std::shared_ptr<TextModelRunner> inner_;
+  mem::KvDtype stamp_;
+  std::size_t sessions_;
+};
 
 struct ValidatedRunner {
   std::shared_ptr<TextModelRunner> runner;
@@ -392,6 +499,15 @@ struct TextRunnerPool::Impl {
             mem::ComputeMemoryBudget(memory_budget_options.cap_bytes)),
         budget_cap(memory_budget, validated.shared_state,
                    validated.resources.state_capacity_bytes) {
+    pool_state_count = state_count;
+    // KQ-5 probe wiring: the pool's SetKvDtypeSupport finally gets
+    // its caller. The validated runner is first usable here, so the
+    // pool probes it once and feeds both the legacy kv_support the
+    // admission decision reads and the per-key capability record
+    // (ApplyKvSupport keeps the two in step). Probe values are the
+    // runner's own and are NOT changed by this wiring: today every
+    // runner reports fp16 only, so admission behaviour is identical.
+    ApplyKvSupport(validated.runner->ProbeKvDtypeSupport());
     if (memory_budget.configured)
       Logger::Info("memory",
                    "event=governor_config_applied budget_bytes=" +
@@ -431,6 +547,14 @@ struct TextRunnerPool::Impl {
       // the host before the slots allocate: the refusal judged that state,
       // and unwinding frees them before the handler runs.
       const auto host = ext::SampleHostMemory();
+      // KQ-5 split pools: a lazily built per-stamp pool (CacheFor)
+      // reuses the primary's session count and RAM sizing exactly;
+      // only its disk options differ (always off -- see CacheFor).
+      extra_ram_bytes = std::min(requested, ceiling);
+      extra_ceiling_bytes =
+          std::max(ceiling, ComponentTextCache::kOffMetadataBytes);
+      extra_automatic_ram = !ram_cache_options.capacity_bytes;
+      extra_ram_enabled = ram_cache_options.enabled;
       try {
         component_cache = std::make_unique<ComponentTextCache>(
             validated.runner, state_count, std::min(requested, ceiling),
@@ -629,6 +753,108 @@ struct TextRunnerPool::Impl {
   // budget cap installed here must stand before the cache binds accounts.
   BudgetPromiseCap budget_cap;
   std::unique_ptr<ComponentTextCache> component_cache;
+  // KQ-5 split pools (W-SLOTPOOL section 3.5, Option B): per-stamp
+  // caches built lazily by CacheFor. The primary above stays the
+  // fp16 pool exactly as before; extra pools are constructed on
+  // first use, never eagerly (W-SLOTPOOL Q2: no eager split).
+  std::size_t pool_state_count{0};
+  std::size_t extra_ram_bytes{0};
+  std::size_t extra_ceiling_bytes{0};
+  bool extra_automatic_ram{false};
+  bool extra_ram_enabled{true};
+  mutable std::mutex extra_cache_mutex;
+  std::map<mem::KvDtype, std::unique_ptr<ComponentTextCache>> extra_caches;
+  std::set<mem::KvDtype> refused_stamps;
+  // KQ-5 per-key capability record (roadmap section 6.4): seeded from
+  // the probe by ApplyKvSupport (guarded by kv_mutex, like kv_support
+  // beside it). capability_prototype is the family's trunk prototype
+  // key (descriptor identity + max_context; geometry fields stay 0 --
+  // the pool layer knows no KV geometry, the family layer does).
+  mem::KvCapabilityRecord kv_capability;
+  mem::KVCapabilityKey capability_prototype;
+  bool capability_prototype_set{false};
+
+  // Feeds kv_support AND the capability record from one probe/support
+  // value, so the two records can never drift (W-SLOTPOOL Q6: the
+  // pool's record is authoritative for admission; the runner's own
+  // probe result is its input, not a second record). Trunk keys: a
+  // supported dtype is QUALIFIED at the descriptor's max_context, an
+  // unsupported one rests UNIMPLEMENTED. MTP/draft keys rest
+  // UNIMPLEMENTED for every dtype in this slice (roadmap section
+  // 6.3: MTP qualification is KQ-15's, per key). Caller holds
+  // kv_mutex, or is the constructor (no concurrency yet).
+  void ApplyKvSupport(mem::KvDtypeSupport support) {
+    kv_support = support;
+    if (!capability_prototype_set) {
+      capability_prototype.family = validated.descriptor.model_id;
+      capability_prototype.architecture = validated.descriptor.state_abi;
+      capability_prototype.qualified_context_limit =
+          validated.descriptor.max_context;
+      capability_prototype_set = true;
+    }
+    for (const auto dtype :
+         {mem::KvDtype::kFp16, mem::KvDtype::kQ8_0, mem::KvDtype::kQ4_0}) {
+      kv_capability.Set(
+          mem::TrunkKey(capability_prototype, dtype),
+          mem::Supports(support, dtype)
+              ? mem::CapabilityState::kQualified
+              : mem::CapabilityState::kUnimplemented);
+      kv_capability.Set(mem::MtpKey(capability_prototype, dtype),
+                        mem::CapabilityState::kUnimplemented);
+    }
+  }
+
+  // The cache that serves `stamp`: the primary for kFp16, a lazily
+  // constructed per-stamp pool for any other stamp, or nullptr when
+  // the runner's stamp factory refuses the stamp (the pool then has
+  // no price for it and admission's walk-down applies, exactly as
+  // the primary's SIZE_MAX pricing behaved before). Extra pools are
+  // built with the SAME state_count as the primary (W-SLOTPOOL Q2:
+  // lazy, no eager split, no partition of the operator's count --
+  // each stamp pool takes the full session count from the same
+  // --sessions value, because a stamp pool that cannot hold a full
+  // session set cannot be priced honestly per pool; revisit if
+  // operational session counts grow into the hundreds, the scale
+  // caveat in W-SLOTPOOL section 3.5) and with disk DISABLED
+  // (W-SLOTPOOL Q3: each ComponentTextCache takes directory
+  // ownership of its disk store, so two pools cannot share the
+  // primary's directory; per-pool subdirectories are KQ-15's to
+  // design, and a dark pool needs no disk at all). The transfer plan
+  // per pool is that pool's own ForSessions plan at its session
+  // count (W-SLOTPOOL Q7), via the runner's stamp factory.
+  ComponentTextCache* CacheFor(mem::KvDtype stamp) {
+    if (stamp == mem::KvDtype::kFp16) return component_cache.get();
+    const std::lock_guard lock(extra_cache_mutex);
+    if (const auto found = extra_caches.find(stamp);
+        found != extra_caches.end())
+      return found->second.get();
+    if (refused_stamps.contains(stamp)) return nullptr;
+    try {
+      auto proxy = std::make_shared<StampedRunnerProxy>(
+          validated.runner, stamp, pool_state_count);
+      auto built = std::make_unique<ComponentTextCache>(
+          std::move(proxy), pool_state_count, extra_ram_bytes,
+          std::nullopt, extra_automatic_ram, extra_ceiling_bytes,
+          extra_ram_enabled, validated.resources.expert_cache);
+      auto* raw = built.get();
+      extra_caches.emplace(stamp, std::move(built));
+      Logger::Info("cache",
+                   "schema=component-cache-v1 event=kv_pool_constructed "
+                   "stamp=" +
+                       std::string(mem::KvDtypeLogName(stamp)) +
+                       " sessions=" + std::to_string(pool_state_count) +
+                       " disk=off");
+      return raw;
+    } catch (const std::exception& error) {
+      refused_stamps.insert(stamp);
+      Logger::Warn("cache",
+                   "schema=component-cache-v1 event=kv_pool_refused "
+                   "stamp=" +
+                       std::string(mem::KvDtypeLogName(stamp)) +
+                       " reason=" + error.what());
+      return nullptr;
+    }
+  }
   // KV-03 admission-dtype state: the governor config and support probe
   // the decision reads, plus the latest published snapshot (set by
   // PublishGovernorSnapshot; empty until the governor wiring publishes
@@ -2227,7 +2453,12 @@ std::size_t TextRunnerPool::MaxPromptTokens() const {
 
 void TextRunnerPool::SetKvDtypeSupport(mem::KvDtypeSupport support) {
   const std::lock_guard lock(impl_->kv_mutex);
-  impl_->kv_support = support;
+  impl_->ApplyKvSupport(support);
+}
+
+mem::KvCapabilityRecord TextRunnerPool::KvCapability() const {
+  const std::lock_guard lock(impl_->kv_mutex);
+  return impl_->kv_capability;
 }
 
 void TextRunnerPool::SetKvGovernorConfig(mem::MemoryGovernorConfig config) {
@@ -2373,7 +2604,24 @@ std::optional<TextRunnerPool::StateTicket> TextRunnerPool::ReserveState(
         break;
     }
   }
-  const std::size_t bytes = cache.StateBytesFor(tokens, kv_decision.dtype);
+  // KQ-5 split-pool pricing: the price comes from the pool that
+  // serves the decision's stamp (CacheFor) -- the primary for fp16,
+  // exactly as before; a per-stamp pool prices from its own live
+  // accounts via the stamp-less overload (every account in that pool
+  // carries the stamp, so the price IS the stamped price); no pool
+  // for the stamp (factory refusal) prices SIZE_MAX, the same "never
+  // fits" the primary returned for non-fp16 before this slice.
+  // Reclaim below stays on the primary pool in this slice (shed and
+  // reclaim are NOT re-routed: sessions only ever exist in the
+  // primary while the probe is dark -- see the KQ-5 record).
+  const std::size_t bytes =
+      kv_decision.dtype == mem::KvDtype::kFp16
+          ? cache.StateBytesFor(tokens, kv_decision.dtype)
+          : [&] {
+              auto* stamped = impl_->CacheFor(kv_decision.dtype);
+              return stamped ? stamped->StateBytesFor(tokens)
+                             : std::numeric_limits<std::size_t>::max();
+            }();
   StateTicket ticket{.tokens = tokens,
                      .reservation = mem::StateReservation(bytes),
                      .kv_decision = kv_decision};

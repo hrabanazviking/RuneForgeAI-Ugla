@@ -33,6 +33,7 @@
 #include "gufo/ext/text_contracts.hpp"
 #include "src/cache/component_resources.hpp"
 #include "src/core/text_sampling_defaults.hpp"
+#include "src/mem/kv_dtype_policy.hpp"
 
 namespace gufo::mem {
 class StateAccount;
@@ -839,6 +840,35 @@ public:
                                            std::size_t sessions) const {
     (void)sessions;
     return CreateComponentCacheResources(ledger, ram_bytes);
+  }
+  /// KV-03 support probe (KQ-5 wiring): which KV dtypes this runner's
+  /// kernels can execute, probed once at pool construction and fed to
+  /// TextRunnerPool::SetKvDtypeSupport by the pool itself. The default
+  /// is today's truth for stamp-less families: fp16 only. Runners with
+  /// a real probe (qwen4exp) override and return their probed record;
+  /// the values are the family's own -- KQ-15 owns changing any of
+  /// them, on per-key qualification evidence.
+  [[nodiscard]] virtual mem::KvDtypeSupport ProbeKvDtypeSupport() const {
+    return mem::KvDtypeSupport{};
+  }
+  /// Stamp-parameterised resource factory (KQ-5, split pools): the
+  /// resources for a slot pool whose sessions are born stamped
+  /// `stamp`. The default serves only the fp16 pool -- for kFp16 it
+  /// returns exactly what the stamp-less factory returns, and for
+  /// any other stamp it refuses (nullptr): a stamp-less family has
+  /// no way to honour a non-fp16 stamp, and a silent fp16
+  /// substitution is the F1 failure this seam exists to prevent.
+  /// Stamped families override and parameterise their adapter by
+  /// `stamp` (the adapter's construction stamp carries it to every
+  /// slot the pool creates).
+  [[nodiscard]] virtual std::unique_ptr<ComponentCacheResources>
+  CreateComponentCacheResourcesForSessions(cache::ResourceLedger& ledger,
+                                           std::size_t ram_bytes,
+                                           std::size_t sessions,
+                                           mem::KvDtype stamp) const {
+    if (stamp != mem::KvDtype::kFp16) return nullptr;
+    return CreateComponentCacheResourcesForSessions(ledger, ram_bytes,
+                                                    sessions);
   }
   [[nodiscard]] virtual std::unique_ptr<TextRunnerState> BindComponentState(
       cache::Adapter&, cache::Slot&) const = 0;

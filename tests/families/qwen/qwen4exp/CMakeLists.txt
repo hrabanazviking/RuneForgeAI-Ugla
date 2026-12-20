@@ -465,3 +465,15 @@ target_link_libraries(qwen4exp_kv_q8_parity_test PRIVATE
 add_test(NAME qwen4exp.kv_q8_parity COMMAND qwen4exp_kv_q8_parity_test)
 set_tests_properties(qwen4exp.kv_q8_parity PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# KQ-12-DIAG: decomposition of the KQ-12 Frobenius failure -- pure
+# oracle codec error on real activations vs integrated error, per
+# layer/head/position, with top-10 worst segments and a position-
+# shift test. No gates, no verdicts; diagnostic only.
+add_executable(qwen4exp_kv_q8_diag_test kv_q8_diag_test.cpp)
+target_include_directories(qwen4exp_kv_q8_diag_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_q8_diag_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.kv_q8_diag COMMAND qwen4exp_kv_q8_diag_test)
+set_tests_properties(qwen4exp.kv_q8_diag PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

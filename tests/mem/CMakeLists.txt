@@ -135,3 +135,10 @@ target_link_libraries(mem_kv_admission_stamp_test PRIVATE gufo_mem)
 target_compile_options(mem_kv_admission_stamp_test PRIVATE -UNDEBUG)
 add_test(NAME mem_kv_admission_stamp_test COMMAND mem_kv_admission_stamp_test)
 set_tests_properties(mem_kv_admission_stamp_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)
+
+# KQ-5 W-DESC: the KQ-1 frozen shared layout descriptor (CPU-only).
+add_executable(mem_kv_layout_descriptor_test kv_layout_descriptor_test.cpp)
+target_link_libraries(mem_kv_layout_descriptor_test PRIVATE gufo_mem)
+target_compile_options(mem_kv_layout_descriptor_test PRIVATE -UNDEBUG)
+add_test(NAME mem_kv_layout_descriptor_test COMMAND mem_kv_layout_descriptor_test)
+set_tests_properties(mem_kv_layout_descriptor_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)

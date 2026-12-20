@@ -465,3 +465,14 @@ target_link_libraries(qwen4exp_kv_q8_parity_test PRIVATE
 add_test(NAME qwen4exp.kv_q8_parity COMMAND qwen4exp_kv_q8_parity_test)
 set_tests_properties(qwen4exp.kv_q8_parity PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# KQ-12-HYB (HYB-C1): teacher-forced faithfulness qualification -- fp16
+# vs hybrid (q8_0 on attention layer 3 only, fp16 elsewhere, MTP fp16)
+# on the KQ-12 registered corpus/thresholds (incorporated by reference).
+add_executable(qwen4exp_kv_q8_hybrid_parity_test kv_q8_hybrid_parity_test.cpp)
+target_include_directories(qwen4exp_kv_q8_hybrid_parity_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_q8_hybrid_parity_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.kv_q8_hybrid_parity COMMAND qwen4exp_kv_q8_hybrid_parity_test)
+set_tests_properties(qwen4exp.kv_q8_hybrid_parity PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

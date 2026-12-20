@@ -1355,8 +1355,12 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
       session != nullptr ? static_cast<std::uint64_t>(gufo::mem::KvRowBytes(
                                storage_pair.second, h.kv_row))
                          : std::uint64_t{h.kv_row} * sizeof(__half);
-  const std::uint64_t kv_bytes = std::uint64_t{h.position} * kv_row_bytes;
-  const std::uint64_t v_bytes = std::uint64_t{h.position} * v_row_bytes;
+  // KQ-12-HYB: K/V row bytes are derived PER LAYER from that layer's
+  // own stamp inside the attention loop below (a hybrid session's
+  // layers do not share one pair). kv_row_bytes/v_row_bytes above
+  // remain the fallback for a null session and the MTP default; for a
+  // uniform session every layer's stamp equals the storage pair, so
+  // this walk is byte-identical to the single-pair walk.
   const std::uint64_t index_row_bytes =
       std::uint64_t{h.indexer_head_dim} * sizeof(float);
   const std::uint32_t index_begin = h.blocks * h.compress_ratio;
@@ -1366,10 +1370,24 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
   for (std::uint32_t il = 0; il < h.num_layers; ++il) {
     if (((il + 1) % h.full_attention_interval) == 0) {
       const auto* at = attention(il);
-      if (!region(at != nullptr ? at->k_cache : nullptr, kv_bytes, "K cache",
-                  kv_row_bytes) ||
-          !region(at != nullptr ? at->v_cache : nullptr, v_bytes, "V cache",
-                  v_row_bytes)) {
+      const std::uint64_t l_kv_row_bytes =
+          (session != nullptr && at != nullptr)
+              ? static_cast<std::uint64_t>(gufo::mem::KvRowBytes(
+                    at->kv_dtype, h.kv_row))
+              : kv_row_bytes;
+      const std::uint64_t l_v_row_bytes =
+          (session != nullptr && at != nullptr)
+              ? static_cast<std::uint64_t>(gufo::mem::KvRowBytes(
+                    at->v_dtype, h.kv_row))
+              : v_row_bytes;
+      const std::uint64_t l_kv_bytes =
+          std::uint64_t{h.position} * l_kv_row_bytes;
+      const std::uint64_t l_v_bytes =
+          std::uint64_t{h.position} * l_v_row_bytes;
+      if (!region(at != nullptr ? at->k_cache : nullptr, l_kv_bytes,
+                  "K cache", l_kv_row_bytes) ||
+          !region(at != nullptr ? at->v_cache : nullptr, l_v_bytes,
+                  "V cache", l_v_row_bytes)) {
         return 0;
       }
       // Serialize only unpooled rows, in chronological order. The physical
@@ -1416,14 +1434,26 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
             "draft pooled keys",
             std::uint64_t{h.indexer_head_dim} * sizeof(__half), true, true))
       return 0;
+    // KQ-12-HYB: the draft cache prices at the MTP state's OWN stamps
+    // (equal to the storage pair on every uniform session).
+    const std::uint64_t mtp_kv_row_bytes =
+        (session != nullptr && mtp != nullptr)
+            ? static_cast<std::uint64_t>(gufo::mem::KvRowBytes(
+                  mtp->kv_dtype, h.kv_row))
+            : kv_row_bytes;
+    const std::uint64_t mtp_v_row_bytes =
+        (session != nullptr && mtp != nullptr)
+            ? static_cast<std::uint64_t>(gufo::mem::KvRowBytes(
+                  mtp->v_dtype, h.kv_row))
+            : v_row_bytes;
     const std::uint64_t mtp_kv_bytes =
-        std::uint64_t{h.mtp_position} * kv_row_bytes;
+        std::uint64_t{h.mtp_position} * mtp_kv_row_bytes;
     const std::uint64_t mtp_v_bytes =
-        std::uint64_t{h.mtp_position} * v_row_bytes;
+        std::uint64_t{h.mtp_position} * mtp_v_row_bytes;
     if (!region(mtp != nullptr ? mtp->k_cache : nullptr, mtp_kv_bytes,
-                "draft K cache", kv_row_bytes, true) ||
+                "draft K cache", mtp_kv_row_bytes, true) ||
         !region(mtp != nullptr ? mtp->v_cache : nullptr, mtp_v_bytes,
-                "draft V cache", v_row_bytes, true) ||
+                "draft V cache", mtp_v_row_bytes, true) ||
         !region(
             mtp != nullptr ? mtp->h : nullptr,
             h.mtp_residual_valid ? std::uint64_t{h.hc_dim} * sizeof(float) : 0,

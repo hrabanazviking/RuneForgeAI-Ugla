@@ -476,3 +476,15 @@ target_link_libraries(qwen4exp_kv_q8_hybrid_parity_test PRIVATE
 add_test(NAME qwen4exp.kv_q8_hybrid_parity COMMAND qwen4exp_kv_q8_hybrid_parity_test)
 set_tests_properties(qwen4exp.kv_q8_hybrid_parity PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# KQ-12-KONLY: teacher-forced faithfulness qualification -- fp16 vs
+# K-only (K q8_0 on all layers, V fp16 on all layers, MTP (q8_0,fp16))
+# on the KQ-12 registered corpus/thresholds (incorporated by reference;
+# Volmarr's ruling 2026-12-20 ~15:32 EST).
+add_executable(qwen4exp_kv_q8_konly_parity_test kv_q8_konly_parity_test.cpp)
+target_include_directories(qwen4exp_kv_q8_konly_parity_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_q8_konly_parity_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.kv_q8_konly_parity COMMAND qwen4exp_kv_q8_konly_parity_test)
+set_tests_properties(qwen4exp.kv_q8_konly_parity PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

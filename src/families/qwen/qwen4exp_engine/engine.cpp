@@ -433,6 +433,10 @@ mem::KvDtype Session::kv_dtype() const noexcept {
   return session_->kv_dtype();
 }
 
+mem::KvDtype Session::v_dtype() const noexcept {
+  return session_->v_dtype();
+}
+
 mem::KvDtypeSupport Model::ProbeKvDtypeSupport() const {
   return executor_->ProbeKvDtypeSupport();
 }
@@ -441,6 +445,16 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
                                               std::uint32_t max_context,
                                               mem::KvDtype kv_dtype,
                                               std::string* error_msg) {
+  return CreateSession(mode, max_context, kv_dtype, kv_dtype, error_msg);
+}
+
+std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
+                                              std::uint32_t max_context,
+                                              mem::KvDtype k_dtype,
+                                              mem::KvDtype v_dtype,
+                                              std::string* error_msg) {
+  const mem::KvDtype kv_dtype = k_dtype;
+  (void)kv_dtype;
   if (max_context == 0 || max_context > options_.max_context) {
     AssignError(error_msg, "session context is outside the model limits");
     return nullptr;
@@ -450,7 +464,8 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
     // create-time RSS: session state is demand-mapped, so creation is
     // cheap and the full cost materialises only as pages are written
     // (W3's critical finding).
-    const std::size_t requested = SessionBytes(mode, max_context);
+    const std::size_t requested =
+        SessionBytes(mode, max_context, k_dtype, v_dtype);
     const std::size_t budget = *options_.state_budget_bytes;
     const std::size_t charged = mem::StateLedger::Process().ChargedBytes();
     if (!StateBudgetAdmits(requested, budget, charged)) {
@@ -459,7 +474,8 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
       return nullptr;
     }
   }
-  auto native = executor_->CreateSession(mode, max_context, kv_dtype, error_msg);
+  auto native =
+      executor_->CreateSession(mode, max_context, k_dtype, v_dtype, error_msg);
   if (!native) {
     return nullptr;
   }
@@ -482,7 +498,10 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
   server::Logger::Info(
       "memory",
       std::string("event=kv_dtype_admitted dtype=") +
-          std::string(KvDtypeName(kv_dtype)) +
+          std::string(KvDtypeName(k_dtype)) +
+          (v_dtype != k_dtype
+               ? std::string(" v_dtype=") + std::string(KvDtypeName(v_dtype))
+               : std::string()) +
           " mode=" +
           (mode == core::SessionMode::kSpeculative ? "speculative"
                                                    : "autoregressive") +
@@ -639,6 +658,13 @@ std::size_t Model::ResidentBytes() const noexcept {
 std::size_t Model::SessionBytes(core::SessionMode mode,
                                 std::uint32_t context,
                                 mem::KvDtype kv_dtype) const {
+  return SessionBytes(mode, context, kv_dtype, kv_dtype);
+}
+
+std::size_t Model::SessionBytes(core::SessionMode mode,
+                                std::uint32_t context,
+                                mem::KvDtype k_dtype,
+                                mem::KvDtype v_dtype) const {
   const std::size_t vision =
       vision_ ? std::size_t{context} * (config().hidden_size * sizeof(float) +
                                         3 * sizeof(std::int32_t)) +
@@ -647,7 +673,7 @@ std::size_t Model::SessionBytes(core::SessionMode mode,
   // Rollback rows for the longest verification: drafts in a speculative
   // session, grammar forced tokens in an autoregressive one.
   return executor_->SessionBytes(mode, context, executor_->max_verify() - 1,
-                                 kv_dtype) +
+                                 k_dtype, v_dtype) +
          vision +
          (mode == core::SessionMode::kSpeculative && dflash_
               ? dflash_->StateBytes()
@@ -662,7 +688,14 @@ std::size_t Model::SessionBytes(core::SessionMode mode,
 std::size_t Model::DemandMappedBytes(core::SessionMode mode,
                                      std::uint32_t context,
                                      mem::KvDtype kv_dtype) const {
-  return executor_->DemandMappedBytes(mode, context, kv_dtype);
+  return executor_->DemandMappedBytes(mode, context, kv_dtype, kv_dtype);
+}
+
+std::size_t Model::DemandMappedBytes(core::SessionMode mode,
+                                     std::uint32_t context,
+                                     mem::KvDtype k_dtype,
+                                     mem::KvDtype v_dtype) const {
+  return executor_->DemandMappedBytes(mode, context, k_dtype, v_dtype);
 }
 
 std::size_t Model::DemandMappedBytes(core::SessionMode mode,

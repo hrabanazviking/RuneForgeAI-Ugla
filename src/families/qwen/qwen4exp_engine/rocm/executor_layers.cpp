@@ -1265,13 +1265,19 @@ bool Executor::DefaultAttention(
   // store dispatch below is the only dtype branch in this slice (the
   // read paths stay fp16 until KQ-8/KQ-9, and q8_0 stays inadmissible
   // until KQ-15, so this branch is exercised through tests/fixtures).
-  const bool kv_q8 = s.kv_dtype == gufo::mem::KvDtype::kQ8_0;
+  // KQ-7: the stamps are per-tensor now. k_q8/v_q8 drive the store
+  // dispatch independently; the V-only shape (fp16 K, q8_0 V) also
+  // routes its READ through the scalar AttentionVq8 below -- the
+  // WMMA prefill reader stays fp16-V (its q8_0 read is KQ-9).
+  const bool k_q8 = s.kv_dtype == gufo::mem::KvDtype::kQ8_0;
+  const bool v_q8 = s.v_dtype == gufo::mem::KvDtype::kQ8_0;
+  const bool kv_q8 = k_q8 && v_q8;
   const std::uint32_t index_capacity =
       IndexerCapacity(c, options_.max_batch, max_context);
   bool prepared = false;
   if (!l.attn_qkv.empty()) {
     const bool fused_projection =
-        !kv_q8 && !projections_ready && WideProjections(n_tokens) &&
+        !k_q8 && !v_q8 && !projections_ready && WideProjections(n_tokens) &&
         n_tokens <= options_.max_batch && DenseF16Route(l.attn_qkv, n_tokens) &&
         l.attn_qkv.rows == (2 * heads.attn + 4) * 256 &&
         l.attn_qkv.cols == c.hidden_size && c.MatchGeometry().has_value() &&
@@ -1302,7 +1308,25 @@ bool Executor::DefaultAttention(
                            n_tokens, heads.attn, heads.attn_kv,
                            heads.attn_dim, c.rotary_dim, pos, c.rope_theta,
                            c.rms_eps, stream_, s.rope, prefill_phase, yarn_)
-                     : PrepareAttention(
+                 : v_q8 ? PrepareAttentionVq8(
+                              s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(),
+                              l.attn_k_norm.f32(), s_.q, s_.attn_gate,
+                              s.k_cache,
+                              reinterpret_cast<std::uint8_t*>(s.v_cache),
+                              n_tokens, heads.attn, heads.attn_kv,
+                              heads.attn_dim, c.rotary_dim, pos,
+                              c.rope_theta, c.rms_eps, stream_, s.rope,
+                              prefill_phase, yarn_)
+                 : k_q8 ? PrepareAttentionQ8(
+                              s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(),
+                              l.attn_k_norm.f32(), s_.q, s_.attn_gate,
+                              reinterpret_cast<std::uint8_t*>(s.k_cache),
+                              reinterpret_cast<std::uint8_t*>(s.v_cache),
+                              n_tokens, heads.attn, heads.attn_kv,
+                              heads.attn_dim, c.rotary_dim, pos,
+                              c.rope_theta, c.rms_eps, stream_, s.rope,
+                              prefill_phase, yarn_)
+                        : PrepareAttention(
                            s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(),
                            l.attn_k_norm.f32(), s_.q, s_.attn_gate, s.k_cache,
                            s.v_cache, n_tokens, heads.attn, heads.attn_kv,
@@ -1348,15 +1372,18 @@ bool Executor::DefaultAttention(
          c.rope_theta, stream_, s.rope, yarn_);
     Rope(s_.k, n_tokens, heads.attn_kv, heads.attn_dim, c.rotary_dim, pos,
          c.rope_theta, stream_, s.rope, yarn_);
-    if (kv_q8) {
+    if (k_q8) {
       // s_.k is already post-RoPE (Rope above ran in float) and s_.v is
       // post-norm: quantize-on-write preserves the KQ-4 ordering.
       StoreKvQ8(s_.k, reinterpret_cast<std::uint8_t*>(s.k_cache), n_tokens,
                 kv_row, pos, stream_);
+    } else {
+      StoreKv(s_.k, s.k_cache, n_tokens, kv_row, pos, stream_);
+    }
+    if (v_q8) {
       StoreKvQ8(s_.v, reinterpret_cast<std::uint8_t*>(s.v_cache), n_tokens,
                 kv_row, pos, stream_);
     } else {
-      StoreKv(s_.k, s.k_cache, n_tokens, kv_row, pos, stream_);
       StoreKv(s_.v, s.v_cache, n_tokens, kv_row, pos, stream_);
     }
   }
@@ -1515,7 +1542,7 @@ bool Executor::DefaultAttention(
     if (t < n_tokens && t > sparse_first && (t - sparse_first) % 4 != 0)
       aligned_checkpoints = false;
   }
-  if (checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens &&
+  if (!v_q8 && checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens &&
       !(aligned_checkpoints && MatrixRows(n_tokens))) {
     // Sparse tiles compact the union of their queries' selected keys.
     // Keep each checkpoint's query grouping identical to a pass ending
@@ -1537,20 +1564,41 @@ bool Executor::DefaultAttention(
   // Checkpoint rows need their attention too.
   const bool checkpointed =
       checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens;
-  if (MatrixRows(n_tokens) && attend(0, n_tokens, last_only && !checkpointed)) {
+  if (!v_q8 && MatrixRows(n_tokens) &&
+      attend(0, n_tokens, last_only && !checkpointed)) {
     return !project_output ||
            Dense(l.attn_out, s_.ctx, out, n_tokens, error_msg);
   }
   // Narrow batches split each row's key tiles over kAttnSplits blocks so a
   // decode step at depth fills the device.
   const bool split = !MatrixRows(n_tokens);
-  rocm::Attention(s_.q, s.k_cache, s.v_cache, mask, mask_words_, s_.ctx,
-                  split ? s_.attn_partials : nullptr, kAttnSplits, n_tokens,
-                  pos, heads.attn, heads.attn_kv, heads.attn_dim,
-                  c.compress_ratio, stream_, split ? s_.attn_lists : nullptr,
-                  split ? s_.attn_counts : nullptr,
-                  c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio : 0,
-                  c.indexer_top_k);
+  // KQ-7: a v_q8 session always lands here (the WMMA reader above is
+  // fp16-V; its q8_0 prefill read is KQ-9) and reads V through the
+  // scalar dequantize-on-load reader. Checkpoint-segmented sparse
+  // passes keep the fp16 grouping road; the V-only reader's sparse
+  // grouping parity is KQ-9/KQ-12 evidence, recorded in the slice
+  // record -- decode and dense passes are unaffected.
+  if (v_q8) {
+    rocm::AttentionVq8(s_.q, s.k_cache,
+                       reinterpret_cast<const std::uint8_t*>(s.v_cache), mask,
+                       mask_words_, s_.ctx,
+                       split ? s_.attn_partials : nullptr, kAttnSplits,
+                       n_tokens, pos, heads.attn, heads.attn_kv,
+                       heads.attn_dim, c.compress_ratio, stream_,
+                       split ? s_.attn_lists : nullptr,
+                       split ? s_.attn_counts : nullptr,
+                       c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio
+                                            : 0,
+                       c.indexer_top_k);
+  } else {
+    rocm::Attention(s_.q, s.k_cache, s.v_cache, mask, mask_words_, s_.ctx,
+                    split ? s_.attn_partials : nullptr, kAttnSplits, n_tokens,
+                    pos, heads.attn, heads.attn_kv, heads.attn_dim,
+                    c.compress_ratio, stream_, split ? s_.attn_lists : nullptr,
+                    split ? s_.attn_counts : nullptr,
+                    c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio : 0,
+                    c.indexer_top_k);
+  }
   const std::uint32_t q_dim = heads.AttentionQDim();
   const std::size_t ctx_count = static_cast<std::size_t>(n_tokens) * q_dim;
   // A decode batch's output projection reads the gate's Q8_1 rows.

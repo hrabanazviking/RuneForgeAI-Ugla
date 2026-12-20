@@ -141,6 +141,13 @@ public:
   [[nodiscard]] gufo::mem::KvDtype kv_dtype() const noexcept {
     return kv_dtype_;
   }
+  /// KQ-7: the V tensor's own stamp (KQ-1 descriptor: k_dtype and
+  /// v_dtype are independent fields). Equals kv_dtype() on every
+  /// session the pre-KQ-7 constructors stamp; the pair constructor
+  /// below is the only road to a mixed pair such as (fp16, q8_0).
+  [[nodiscard]] gufo::mem::KvDtype v_dtype() const noexcept {
+    return v_dtype_;
+  }
   /// The YaRN factor this session was admitted under (KQ-4 section 1.2,
   /// KQ-5): the positional configuration is fixed at admission, and the
   /// Option D guard compares transition requests against this stamp,
@@ -201,7 +208,10 @@ private:
   friend struct ext::qwen::qwen4exp::AttentionArgs;
   friend struct ext::qwen::qwen4exp::LinearAttentionArgs;
   Session() : Session(gufo::mem::KvDtype::kFp16) {}
-  explicit Session(gufo::mem::KvDtype kv_dtype) : kv_dtype_(kv_dtype) {}
+  explicit Session(gufo::mem::KvDtype kv_dtype)
+      : Session(kv_dtype, kv_dtype) {}
+  Session(gufo::mem::KvDtype k_dtype, gufo::mem::KvDtype v_dtype)
+      : kv_dtype_(k_dtype), v_dtype_(v_dtype) {}
 
   struct LinearState {
     float* conv_state{nullptr};    ///< [kernel-1][channels]
@@ -221,6 +231,10 @@ private:
     /// bytes behind the __half* (region-priced); only the store dispatch
     /// reads this field in this slice -- readers are KQ-8/KQ-9.
     gufo::mem::KvDtype kv_dtype{gufo::mem::KvDtype::kFp16};
+    /// KQ-7: the V tensor's stamp, copied beside kv_dtype at
+    /// CreateSession. v_cache rows are priced and stored at this
+    /// dtype; K reads/writes follow kv_dtype alone.
+    gufo::mem::KvDtype v_dtype{gufo::mem::KvDtype::kFp16};
   };
   /// Per-launch values the kernels read from device memory, so a captured
   /// graph replays at any position.
@@ -237,6 +251,7 @@ private:
     __half* k_cache{nullptr};
     __half* v_cache{nullptr};
     gufo::mem::KvDtype kv_dtype{gufo::mem::KvDtype::kFp16};  ///< KQ-6
+    gufo::mem::KvDtype v_dtype{gufo::mem::KvDtype::kFp16};   ///< KQ-7
     float* index_k{nullptr};
     __half* block_k{nullptr};
     std::uint32_t blocks{0};
@@ -259,6 +274,7 @@ private:
   mutable bool cancelled_{false};
   std::uint64_t mutation_epoch_{0};
   const gufo::mem::KvDtype kv_dtype_;
+  const gufo::mem::KvDtype v_dtype_{gufo::mem::KvDtype::kFp16};
   const Executor* owner_{nullptr};
   /// The request adapter plan of this session's target passes (null:
   /// stock), and the plan it replaced, kept until that plan's work ends.
@@ -498,6 +514,17 @@ public:
   [[nodiscard]] std::unique_ptr<Session> CreateSession(
       core::SessionMode mode, std::uint32_t max_context,
       gufo::mem::KvDtype kv_dtype, std::string* error_msg = nullptr) const;
+  /// KQ-7: the pair form -- K and V stamped independently (the KQ-1
+  /// descriptor's k_dtype/v_dtype). The single-dtype form delegates
+  /// with (kv_dtype, kv_dtype). Support is probed PER TENSOR: the
+  /// pair is admitted only when both dtypes are executable, so with
+  /// today's probe (fp16 only) a mixed pair such as (fp16, q8_0) is
+  /// refused exactly as q8_0 is -- no admission capability changes
+  /// in this slice; light-up stays KQ-15.
+  [[nodiscard]] std::unique_ptr<Session> CreateSession(
+      core::SessionMode mode, std::uint32_t max_context,
+      gufo::mem::KvDtype k_dtype, gufo::mem::KvDtype v_dtype,
+      std::string* error_msg = nullptr) const;
   [[nodiscard]] bool EnsureRollback(Session& session, std::uint32_t depth,
                                     std::string* error_msg) const;
   /// Which KV dtypes this build's attention kernels can execute
@@ -512,6 +539,14 @@ public:
                                          std::uint32_t max_context,
                                          std::uint32_t rollback_depth,
                                          gufo::mem::KvDtype kv_dtype) const;
+  /// KQ-7: SessionBytes at an independent (k_dtype, v_dtype) pair;
+  /// the single-dtype form delegates with (kv_dtype, kv_dtype), so
+  /// every existing figure is unchanged.
+  [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
+                                         std::uint32_t max_context,
+                                         std::uint32_t rollback_depth,
+                                         gufo::mem::KvDtype k_dtype,
+                                         gufo::mem::KvDtype v_dtype) const;
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t max_context,
                                          std::uint32_t rollback_depth) const;
@@ -523,6 +558,10 @@ public:
   [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
                                               std::uint32_t max_context,
                                               gufo::mem::KvDtype kv_dtype) const;
+  [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
+                                              std::uint32_t max_context,
+                                              gufo::mem::KvDtype k_dtype,
+                                              gufo::mem::KvDtype v_dtype) const;
   [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
                                               std::uint32_t max_context) const;
   [[nodiscard]] std::size_t DeferredScratchBytes() const;
@@ -895,6 +934,11 @@ private:
   [[nodiscard]] SessionStateLayout DeclareSessionState(
       core::SessionMode mode, std::uint32_t max_context,
       gufo::mem::KvDtype kv_dtype) const;
+  /// KQ-7: the pair form -- K regions priced at k_dtype's row bytes,
+  /// V regions at v_dtype's. The single-dtype form delegates.
+  [[nodiscard]] SessionStateLayout DeclareSessionState(
+      core::SessionMode mode, std::uint32_t max_context,
+      gufo::mem::KvDtype k_dtype, gufo::mem::KvDtype v_dtype) const;
 
   /// Visits every device region of a snapshot in payload order with
   /// (device pointer or null when sizing, payload offset, bytes, name).

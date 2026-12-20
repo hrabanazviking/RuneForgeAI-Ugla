@@ -1326,7 +1326,15 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
       session != nullptr ? static_cast<std::uint64_t>(gufo::mem::KvRowBytes(
                                session->kv_dtype(), h.kv_row))
                          : std::uint64_t{h.kv_row} * sizeof(__half);
+  // KQ-7: V rows price at the session's v_dtype, K rows at kv_dtype
+  // (the pair is independent, KQ-1). For every pre-KQ-7 stamp the two
+  // are equal and this walk is byte-identical to before.
+  const std::uint64_t v_row_bytes =
+      session != nullptr ? static_cast<std::uint64_t>(gufo::mem::KvRowBytes(
+                               session->v_dtype(), h.kv_row))
+                         : std::uint64_t{h.kv_row} * sizeof(__half);
   const std::uint64_t kv_bytes = std::uint64_t{h.position} * kv_row_bytes;
+  const std::uint64_t v_bytes = std::uint64_t{h.position} * v_row_bytes;
   const std::uint64_t index_row_bytes =
       std::uint64_t{h.indexer_head_dim} * sizeof(float);
   const std::uint32_t index_begin = h.blocks * h.compress_ratio;
@@ -1338,8 +1346,8 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
       const auto* at = attention(il);
       if (!region(at != nullptr ? at->k_cache : nullptr, kv_bytes, "K cache",
                   kv_row_bytes) ||
-          !region(at != nullptr ? at->v_cache : nullptr, kv_bytes, "V cache",
-                  kv_row_bytes)) {
+          !region(at != nullptr ? at->v_cache : nullptr, v_bytes, "V cache",
+                  v_row_bytes)) {
         return 0;
       }
       // Serialize only unpooled rows, in chronological order. The physical
@@ -1388,10 +1396,12 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
       return 0;
     const std::uint64_t mtp_kv_bytes =
         std::uint64_t{h.mtp_position} * kv_row_bytes;
+    const std::uint64_t mtp_v_bytes =
+        std::uint64_t{h.mtp_position} * v_row_bytes;
     if (!region(mtp != nullptr ? mtp->k_cache : nullptr, mtp_kv_bytes,
                 "draft K cache", kv_row_bytes, true) ||
-        !region(mtp != nullptr ? mtp->v_cache : nullptr, mtp_kv_bytes,
-                "draft V cache", kv_row_bytes, true) ||
+        !region(mtp != nullptr ? mtp->v_cache : nullptr, mtp_v_bytes,
+                "draft V cache", v_row_bytes, true) ||
         !region(
             mtp != nullptr ? mtp->h : nullptr,
             h.mtp_residual_valid ? std::uint64_t{h.hc_dim} * sizeof(float) : 0,
@@ -2342,6 +2352,8 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
   attn.rope = session.vision_input_.rope();
   attn.k_cache = session.mtp_.k_cache;
   attn.v_cache = session.mtp_.v_cache;
+  attn.kv_dtype = session.mtp_.kv_dtype;
+  attn.v_dtype = session.mtp_.v_dtype;
   attn.index_k = session.mtp_.index_k;
   attn.block_k = session.mtp_.block_k;
   // The draft block's attention runs at its own position.
@@ -2375,12 +2387,41 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
     kv.data = static_cast<std::uint8_t*>(kv.data) +
               std::size_t{2} * heads.AttentionQDim() * layout.RowBytes();
     kv.rows = 2 * heads.AttentionKvDim();
+    const bool mtp_v_q8 =
+        attn.v_dtype == gufo::mem::KvDtype::kQ8_0;
+    const bool mtp_k_q8 =
+        attn.kv_dtype == gufo::mem::KvDtype::kQ8_0;
     if (!DenseBatch(kv, s_.mixed, s_.qg, n, error_msg) ||
-        !PrepareAttention(s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(), nullptr,
-                          nullptr, attn.k_cache, attn.v_cache, n, 0,
-                          heads.attn_kv, heads.attn_dim, c.rotary_dim,
-                          &session.control_->mtp_position, c.rope_theta,
-                          c.rms_eps, stream_, attn.rope, false, yarn_)) {
+        !(mtp_k_q8 && mtp_v_q8
+              ? PrepareAttentionQ8(
+                    s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(), nullptr,
+                    nullptr,
+                    reinterpret_cast<std::uint8_t*>(attn.k_cache),
+                    reinterpret_cast<std::uint8_t*>(attn.v_cache), n, 0,
+                    heads.attn_kv, heads.attn_dim, c.rotary_dim,
+                    &session.control_->mtp_position, c.rope_theta, c.rms_eps,
+                    stream_, attn.rope, false, yarn_)
+          : mtp_v_q8 ? PrepareAttentionVq8(
+                           s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(),
+                           nullptr, nullptr, attn.k_cache,
+                           reinterpret_cast<std::uint8_t*>(attn.v_cache), n,
+                           0, heads.attn_kv, heads.attn_dim, c.rotary_dim,
+                           &session.control_->mtp_position, c.rope_theta,
+                           c.rms_eps, stream_, attn.rope, false, yarn_)
+          : mtp_k_q8 ? PrepareAttentionQ8(
+                           s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(),
+                           nullptr, nullptr,
+                           reinterpret_cast<std::uint8_t*>(attn.k_cache),
+                           reinterpret_cast<std::uint8_t*>(attn.v_cache), n,
+                           0, heads.attn_kv, heads.attn_dim, c.rotary_dim,
+                           &session.control_->mtp_position, c.rope_theta,
+                           c.rms_eps, stream_, attn.rope, false, yarn_)
+                     : PrepareAttention(
+                           s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(),
+                           nullptr, nullptr, attn.k_cache, attn.v_cache, n, 0,
+                           heads.attn_kv, heads.attn_dim, c.rotary_dim,
+                           &session.control_->mtp_position, c.rope_theta,
+                           c.rms_eps, stream_, attn.rope, false, yarn_))) {
       AssignError(error_msg, "MTP cache projection failed");
       return false;
     }

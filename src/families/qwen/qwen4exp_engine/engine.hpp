@@ -143,6 +143,13 @@ public:
   [[nodiscard]] std::unique_ptr<Session> CreateSession(
       core::SessionMode mode, std::uint32_t max_context,
       mem::KvDtype kv_dtype, std::string* error_msg = nullptr);
+  /// KQ-7: the pair form -- K and V stamped independently. The
+  /// single-dtype form delegates with (kv_dtype, kv_dtype); its log
+  /// line is unchanged. A mixed pair logs both stamps.
+  [[nodiscard]] std::unique_ptr<Session> CreateSession(
+      core::SessionMode mode, std::uint32_t max_context,
+      mem::KvDtype k_dtype, mem::KvDtype v_dtype,
+      std::string* error_msg = nullptr);
   /// Which KV dtypes this build's attention kernels can execute
   /// (the executor's probe, W07 section 5.2).
   [[nodiscard]] mem::KvDtypeSupport ProbeKvDtypeSupport() const;
@@ -228,6 +235,11 @@ public:
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t context,
                                          mem::KvDtype kv_dtype) const;
+  /// KQ-7: SessionBytes at an independent (k_dtype, v_dtype) pair.
+  [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
+                                         std::uint32_t context,
+                                         mem::KvDtype k_dtype,
+                                         mem::KvDtype v_dtype) const;
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t context) const;
   /// The part of SessionBytes() a session maps only as it writes it (K/V
@@ -235,6 +247,10 @@ public:
   [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
                                               std::uint32_t context,
                                               mem::KvDtype kv_dtype) const;
+  [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
+                                              std::uint32_t context,
+                                              mem::KvDtype k_dtype,
+                                              mem::KvDtype v_dtype) const;
   [[nodiscard]] std::size_t DemandMappedBytes(core::SessionMode mode,
                                               std::uint32_t context) const;
   [[nodiscard]] std::size_t DeferredScratchBytes() const;
@@ -452,6 +468,8 @@ public:
   /// session's const stamp, read-only. Defined in engine.cpp, where
   /// the native session type is complete.
   [[nodiscard]] mem::KvDtype kv_dtype() const noexcept;
+  /// KQ-7: the V tensor's own stamp (independent of kv_dtype()).
+  [[nodiscard]] mem::KvDtype v_dtype() const noexcept;
   /// PLE rows gathered by this execution slot since creation; zero without
   /// a PLE table.
   [[nodiscard]] NgramTotals NgramRowTotals() const noexcept;

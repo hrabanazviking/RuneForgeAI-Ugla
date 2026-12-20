@@ -151,15 +151,21 @@ public:
   // Bytes a session that holds nothing would charge for `tokens`; zero
   // without shared state.
   [[nodiscard]] std::size_t StateBytesFor(std::size_t tokens) const;
-  // The same price for a session stamped `kv_dtype` (KV-03). Exact for
-  // the dtype the cache's live sessions are stamped with -- their
-  // accounts were built from that dtype's layout, so the account price
-  // IS the stamped price. For any other dtype no live account can
-  // price it, and the overload returns SIZE_MAX (never fits): a
-  // reservation is never under-priced at a dtype no session here
-  // carries. Callers gate on kernel support before pricing (the
-  // ReserveState road does), so in M4 v1 -- fp16-only support -- the
-  // admitted path always prices exactly.
+  // The same price for a session stamped `kv_dtype` (KV-03). Zero
+  // without shared state. For fp16 the price is the first bound
+  // account's live BytesFor: the pool's accounts were built from the
+  // fp16 layout, so that price is exact and unchanged. For any other
+  // dtype the price is the first bound account's
+  // BytesForKvDtype(tokens, kv_dtype, kv_dim), where kv_dim is the
+  // adapter's KvDim() captured at construction: the account re-prices
+  // its KV-shaped regions (row_bytes == kv_dim * 2) at the dtype's row
+  // and leaves every other region at its live price. When the adapter
+  // publishes no KV geometry (KvDim() == 0), or the dtype cannot
+  // represent kv_dim, the overload returns SIZE_MAX (never fits): a
+  // reservation is never under-priced at a dtype it cannot price
+  // exactly. Callers gate on kernel support before pricing (the
+  // ReserveState road does). Pricing only: no admission capability
+  // changes.
   [[nodiscard]] std::size_t StateBytesFor(std::size_t tokens,
                                           mem::KvDtype kv_dtype) const;
   // Frees state pages of sessions until `bytes` can be charged to the

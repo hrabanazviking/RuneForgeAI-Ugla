@@ -594,6 +594,10 @@ struct ComponentTextCache::Impl {
   std::shared_ptr<TextModelRunner> runner;
   cache::ResourceLedger ledger;
   std::unique_ptr<ComponentCacheResources> resources;
+  // The adapter's KV geometry (cache::Adapter::KvDim), captured at
+  // construction: the kv_dim StateBytesFor re-prices non-fp16 dtypes
+  // at. Zero when the adapter publishes none.
+  std::size_t kv_dim_{};
   cache::Identity identity;
   cache::CompatibilityDigest digest;
   cache::DiskFileId nonce{};
@@ -764,6 +768,7 @@ struct ComponentTextCache::Impl {
         }()),
         resources(this->runner->CreateComponentCacheResourcesForSessions(
             ledger, ram, count)),
+        kv_dim_(resources->adapter->KvDim()),
         identity(resources->adapter->CompatibilityIdentity()),
         index(ledger),
         retention(ledger, index, &events),
@@ -3883,13 +3888,18 @@ std::size_t ComponentTextCache::StateBytesFor(std::size_t tokens,
     return 0;
   for (const auto& entry : impl_->entries)
     if (entry->account) {
-      // Live accounts are priced at the stamp their sessions were
-      // created with; in v1 every pool session is fp16 (the support
-      // probe admits nothing else), so the fp16 price is exact and any
-      // other dtype is unpriceable from live state.
-      if (kv_dtype != mem::KvDtype::kFp16)
+      // fp16 is the live accounts' own layout: their BytesFor is the
+      // exact price, unchanged. Any other dtype is re-priced from the
+      // same live account at the adapter's KV geometry (KQ-5): the
+      // account substitutes the dtype's row for its KV-shaped regions
+      // only. No published geometry (kv_dim_ == 0) stays unpriceable,
+      // exactly as before this rewire.
+      if (kv_dtype == mem::KvDtype::kFp16)
+        return entry->account->BytesFor(tokens);
+      if (impl_->kv_dim_ == 0)
         return std::numeric_limits<std::size_t>::max();
-      return entry->account->BytesFor(tokens);
+      return entry->account->BytesForKvDtype(tokens, kv_dtype,
+                                              impl_->kv_dim_);
     }
   return 0;
 }

@@ -337,6 +337,18 @@ add_test(NAME qwen4exp.kv_q8_k_only COMMAND qwen4exp_kv_q8_k_only_test)
 set_tests_properties(qwen4exp.kv_q8_k_only PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# KQ-9a: split-kernel prefill read over q8_0 KV -- fused both-q8
+# reader (AttentionQ8), KV-11 split-row blocked launch byte-identity
+# and width sweep for all three q8 readers, prefill tok/s record,
+# and the live both-q8 fixture run on the real GGUF.
+add_executable(qwen4exp_kv_q8_prefill_test kv_q8_prefill_test.cpp)
+target_include_directories(qwen4exp_kv_q8_prefill_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_q8_prefill_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.kv_q8_prefill COMMAND qwen4exp_kv_q8_prefill_test)
+set_tests_properties(qwen4exp.kv_q8_prefill PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-027: full attention and YaRN gates from upstream 3a21d3c3.
 add_executable(qwen4exp_attention_ops_test attention_ops_test.cpp)
 target_include_directories(qwen4exp_attention_ops_test PRIVATE ${PROJECT_SOURCE_DIR})

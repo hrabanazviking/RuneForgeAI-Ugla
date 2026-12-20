@@ -1561,7 +1561,8 @@ __global__ void AttentionKernel(
     float* partials, const std::uint32_t* start_pos, std::uint32_t heads,
     std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
     const std::uint32_t* lists, const std::uint32_t* counts,
-    std::uint32_t capacity, std::uint32_t dense_extent) {
+    std::uint32_t capacity, std::uint32_t dense_extent,
+    std::uint32_t pos_base = 0) {
   constexpr std::uint32_t kTile = 256;
   constexpr std::uint32_t kWindow = 1024;  // blocks compacted per pass
   const std::uint32_t split = blockIdx.z;
@@ -1581,7 +1582,11 @@ __global__ void AttentionKernel(
   // loads feeds each head's unchanged arithmetic.
   const std::uint32_t h0 = blockIdx.x * kGroup;
   const std::uint32_t t = blockIdx.y;
-  const std::uint32_t pos = *start_pos + t;
+  // KQ-9a: pos_base is the row-block offset of a split-row prefill
+  // launch (0 for every pre-KQ-9a launch): the row index t stays
+  // launch-local for the q/out/mask/list pointers the host already
+  // offset, while the causal position is the global row position.
+  const std::uint32_t pos = *start_pos + pos_base + t;
   const std::uint32_t kvh = h0 / (heads / kv_heads);
   const std::uint32_t n_kv = pos + 1;
   const std::uint32_t tail_start = (n_kv / ratio) * ratio;
@@ -3319,7 +3324,7 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
     hipLaunchKernelGGL(kernel, dim3(heads / group, n_tokens, z), dim3(kThreads),
                        0, stream, q, k_cache, v_cache, mask, mask_words, out,
                        partials, start_pos, heads, kv_heads, d, ratio, lists,
-                       counts, list_capacity, dense_extent);
+                       counts, list_capacity, dense_extent, 0u);
   };
   if (n_tokens <= 2) {
     launch(AttentionKernel<2>, 2);
@@ -3332,10 +3337,101 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
   }
 }
 
+// KQ-9a: the shared launch for the three q8 readers (AttentionVq8,
+// AttentionKq8, AttentionQ8). Reproduces the pre-KQ-9a wrappers'
+// behaviour exactly -- the same lists scrub, the same one-time
+// CompactSelectionKernel launch, the same split/merge handling, the
+// head group chosen by the TOTAL row count (<= 2 rows -> group 2,
+// else group 4) -- and adds the KV-11 split-row blocked road at
+// prefill widths: with no partials and no compacted lists and more
+// than kKvQ8SplitRows rows, the rows run in blocks of at most
+// kKvQ8SplitRows (the Gemma LaunchAttentionGrouped shape). Per
+// block the host offsets the launch-local surfaces (q, out, mask
+// rows) and passes the block's row offset as the kernel's pos_base;
+// start_pos still points at the pass's first-row position, the K/V
+// caches are global, and z == 1 on this road so no merge follows.
+// The kernel's per-row arithmetic is batch-invariant, so a blocked
+// row computes bitwise what the unblocked launch computes for it.
+template<bool kVQ8, bool kKQ8>
+static void LaunchAttentionQ8(
+    const float* q, const __half* k_cache, const __half* v_cache,
+    const std::uint32_t* mask, std::uint32_t mask_words, float* out,
+    float* partials, std::uint32_t splits, std::uint32_t n_tokens,
+    const std::uint32_t* start_pos, std::uint32_t heads,
+    std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
+    hipStream_t stream, std::uint32_t* lists, std::uint32_t* counts,
+    std::uint32_t list_capacity, std::uint32_t dense_extent) {
+  const std::uint32_t z = partials != nullptr ? std::max(splits, 1u) : 1u;
+  if (ratio != 4 || mask == nullptr || lists == nullptr || counts == nullptr ||
+      list_capacity == 0) {
+    lists = nullptr;
+    counts = nullptr;
+    list_capacity = 0;
+  }
+  if (lists != nullptr) {
+    // Compact each row's selection once; the attention blocks of every head
+    // and split then read the list. Both launches read *start_pos on device.
+    hipLaunchKernelGGL(CompactSelectionKernel, dim3(n_tokens), dim3(kThreads),
+                       0, stream, mask, mask_words, start_pos, ratio, lists,
+                       counts, list_capacity);
+  }
+  // Query heads sharing a KV head share each block's K/V loads. Two per
+  // block keep enough blocks in flight for one or two rows; four suit wider
+  // verification batches (measured at d32K/d128K).
+  if ((heads / kv_heads) % 4 != 0) {
+    return;
+  }
+  const std::uint32_t group = n_tokens <= 2 ? 2u : 4u;
+  const auto launch = [&](const float* bq, const std::uint32_t* bmask,
+                          float* bout, std::uint32_t rows,
+                          std::uint32_t bpartials_z, float* bpartials,
+                          std::uint32_t pos_base) {
+    if (group == 2) {
+      hipLaunchKernelGGL((AttentionKernel<2, kVQ8, kKQ8>),
+                         dim3(heads / group, rows, bpartials_z),
+                         dim3(kThreads), 0, stream, bq, k_cache, v_cache,
+                         bmask, mask_words, bout, bpartials, start_pos, heads,
+                         kv_heads, d, ratio, lists, counts, list_capacity,
+                         dense_extent, pos_base);
+    } else {
+      hipLaunchKernelGGL((AttentionKernel<4, kVQ8, kKQ8>),
+                         dim3(heads / group, rows, bpartials_z),
+                         dim3(kThreads), 0, stream, bq, k_cache, v_cache,
+                         bmask, mask_words, bout, bpartials, start_pos, heads,
+                         kv_heads, d, ratio, lists, counts, list_capacity,
+                         dense_extent, pos_base);
+    }
+  };
+  if (partials == nullptr && lists == nullptr &&
+      n_tokens > kKvQ8SplitRows) {
+    // KV-11 blocked prefill road: row blocks of kKvQ8SplitRows.
+    for (std::uint32_t row0 = 0; row0 < n_tokens; row0 += kKvQ8SplitRows) {
+      const std::uint32_t rows =
+          std::min(kKvQ8SplitRows, n_tokens - row0);
+      const float* bq =
+          q + static_cast<std::size_t>(row0) * heads * d;
+      float* bout = out + static_cast<std::size_t>(row0) * heads * d;
+      const std::uint32_t* bmask =
+          mask == nullptr
+              ? nullptr
+              : mask + static_cast<std::size_t>(row0) * mask_words;
+      launch(bq, bmask, bout, rows, 1u, nullptr, row0);
+    }
+    return;
+  }
+  launch(q, mask, out, n_tokens, z, partials, 0u);
+  if (z > 1) {
+    hipLaunchKernelGGL(AttentionMergeKernel, dim3(heads, n_tokens),
+                       dim3(kThreads), 0, stream, partials, out, heads, d, z);
+  }
+}
+
 // KQ-7: Attention with V stored as split-plane v2 q8_0 (K fp16) --
 // the Stage-1 live read path. Same launch shape, split/partials and
 // mask/list contract as Attention; only the V load differs
 // (dequantize-on-load inside the kernel's kVQ8 instantiation).
+// KQ-9a: the launch is LaunchAttentionQ8 above, which adds the
+// split-row blocked road at prefill widths.
 void AttentionVq8(const float* q, const __half* k_cache,
                const std::uint8_t* v_cache,
                const std::uint32_t* mask, std::uint32_t mask_words, float* out,
@@ -3348,42 +3444,11 @@ void AttentionVq8(const float* q, const __half* k_cache,
     return;  // the kernel is written for the model's 256-wide heads;
              // the q8 V reader additionally needs the KQ-1 group-32 rule
   }
-  const std::uint32_t z = partials != nullptr ? std::max(splits, 1u) : 1u;
-  if (ratio != 4 || mask == nullptr || lists == nullptr || counts == nullptr ||
-      list_capacity == 0) {
-    lists = nullptr;
-    counts = nullptr;
-    list_capacity = 0;
-  }
-  if (lists != nullptr) {
-    // Compact each row's selection once; the attention blocks of every head
-    // and split then read the list. Both launches read *start_pos on device.
-    hipLaunchKernelGGL(CompactSelectionKernel, dim3(n_tokens), dim3(kThreads),
-                       0, stream, mask, mask_words, start_pos, ratio, lists,
-                       counts, list_capacity);
-  }
-  // Query heads sharing a KV head share each block's K/V loads. Two per
-  // block keep enough blocks in flight for one or two rows; four suit wider
-  // verification batches (measured at d32K/d128K).
-  if ((heads / kv_heads) % 4 != 0) {
-    return;
-  }
   const __half* v_as_half = reinterpret_cast<const __half*>(v_cache);
-  const auto launch = [&](auto kernel, std::uint32_t group) {
-    hipLaunchKernelGGL(kernel, dim3(heads / group, n_tokens, z), dim3(kThreads),
-                       0, stream, q, k_cache, v_as_half, mask, mask_words,
-                       out, partials, start_pos, heads, kv_heads, d, ratio,
-                       lists, counts, list_capacity, dense_extent);
-  };
-  if (n_tokens <= 2) {
-    launch(AttentionKernel<2, true>, 2);
-  } else {
-    launch(AttentionKernel<4, true>, 4);
-  }
-  if (z > 1) {
-    hipLaunchKernelGGL(AttentionMergeKernel, dim3(heads, n_tokens),
-                       dim3(kThreads), 0, stream, partials, out, heads, d, z);
-  }
+  LaunchAttentionQ8<true, false>(q, k_cache, v_as_half, mask, mask_words,
+                                 out, partials, splits, n_tokens, start_pos,
+                                 heads, kv_heads, d, ratio, stream, lists,
+                                 counts, list_capacity, dense_extent);
 }
 
 // KQ-8: Attention with K stored as split-plane v2 q8_0 (V fp16) --
@@ -3391,6 +3456,8 @@ void AttentionVq8(const float* q, const __half* k_cache,
 // split/partials and mask/list contract as Attention; only the K
 // score differs (fused over the codes inside the kernel's kKQ8
 // instantiation, block scale factored out of the block dot).
+// KQ-9a: the launch is LaunchAttentionQ8 above, which adds the
+// split-row blocked road at prefill widths.
 void AttentionKq8(const float* q, const std::uint8_t* k_cache,
                const __half* v_cache,
                const std::uint32_t* mask, std::uint32_t mask_words, float* out,
@@ -3403,42 +3470,39 @@ void AttentionKq8(const float* q, const std::uint8_t* k_cache,
     return;  // the kernel is written for the model's 256-wide heads;
              // the q8 K reader additionally needs the KQ-1 group-32 rule
   }
-  const std::uint32_t z = partials != nullptr ? std::max(splits, 1u) : 1u;
-  if (ratio != 4 || mask == nullptr || lists == nullptr || counts == nullptr ||
-      list_capacity == 0) {
-    lists = nullptr;
-    counts = nullptr;
-    list_capacity = 0;
-  }
-  if (lists != nullptr) {
-    // Compact each row's selection once; the attention blocks of every head
-    // and split then read the list. Both launches read *start_pos on device.
-    hipLaunchKernelGGL(CompactSelectionKernel, dim3(n_tokens), dim3(kThreads),
-                       0, stream, mask, mask_words, start_pos, ratio, lists,
-                       counts, list_capacity);
-  }
-  // Query heads sharing a KV head share each block's K/V loads. Two per
-  // block keep enough blocks in flight for one or two rows; four suit wider
-  // verification batches (measured at d32K/d128K).
-  if ((heads / kv_heads) % 4 != 0) {
-    return;
+  const __half* k_as_half = reinterpret_cast<const __half*>(k_cache);
+  LaunchAttentionQ8<false, true>(q, k_as_half, v_cache, mask, mask_words,
+                                 out, partials, splits, n_tokens, start_pos,
+                                 heads, kv_heads, d, ratio, stream, lists,
+                                 counts, list_capacity, dense_extent);
+}
+
+// KQ-9a: Attention with BOTH caches stored as split-plane v2 q8_0 --
+// the fused both-q8 read path. The kernel's <group, true, true>
+// instantiation composes the two existing byte-view paths: the
+// KQ-8 fused score reads the K codes through k_bytes (block-local
+// dot, block scale factored out) and the KQ-7 PV phase reads the V
+// codes through v_bytes (dequantize-on-load); the two phases touch
+// disjoint caches and share only the softmax state between them.
+void AttentionQ8(const float* q, const std::uint8_t* k_cache,
+                 const std::uint8_t* v_cache,
+                 const std::uint32_t* mask, std::uint32_t mask_words,
+                 float* out, float* partials, std::uint32_t splits,
+                 std::uint32_t n_tokens, const std::uint32_t* start_pos,
+                 std::uint32_t heads, std::uint32_t kv_heads,
+                 std::uint32_t d, std::uint32_t ratio, hipStream_t stream,
+                 std::uint32_t* lists, std::uint32_t* counts,
+                 std::uint32_t list_capacity, std::uint32_t dense_extent) {
+  if (d != 256 || d % 32 != 0) {
+    return;  // the kernel is written for the model's 256-wide heads;
+             // the q8 readers additionally need the KQ-1 group-32 rule
   }
   const __half* k_as_half = reinterpret_cast<const __half*>(k_cache);
-  const auto launch = [&](auto kernel, std::uint32_t group) {
-    hipLaunchKernelGGL(kernel, dim3(heads / group, n_tokens, z), dim3(kThreads),
-                       0, stream, q, k_as_half, v_cache, mask, mask_words,
-                       out, partials, start_pos, heads, kv_heads, d, ratio,
-                       lists, counts, list_capacity, dense_extent);
-  };
-  if (n_tokens <= 2) {
-    launch(AttentionKernel<2, false, true>, 2);
-  } else {
-    launch(AttentionKernel<4, false, true>, 4);
-  }
-  if (z > 1) {
-    hipLaunchKernelGGL(AttentionMergeKernel, dim3(heads, n_tokens),
-                       dim3(kThreads), 0, stream, partials, out, heads, d, z);
-  }
+  const __half* v_as_half = reinterpret_cast<const __half*>(v_cache);
+  LaunchAttentionQ8<true, true>(q, k_as_half, v_as_half, mask, mask_words,
+                                out, partials, splits, n_tokens, start_pos,
+                                heads, kv_heads, d, ratio, stream, lists,
+                                counts, list_capacity, dense_extent);
 }
 
 std::uint32_t WmmaCausalAttentionContextLimit(std::uint32_t heads,

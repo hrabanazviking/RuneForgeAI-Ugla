@@ -766,9 +766,21 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
                std::uint32_t* counts = nullptr, std::uint32_t list_capacity = 0,
                std::uint32_t dense_extent = 0);
 
+/// KQ-9a: prefill row-block width for the q8 readers, in the
+/// KV-11/Gemma shape (extensions/gemma4 kernels.hpp kSplitRows=16,
+/// LaunchAttentionGrouped): at prefill widths (no partials, no
+/// compacted lists) a q8 reader's launch splits into blocks of at
+/// most this many rows, each block's per-row arithmetic identical
+/// to the unblocked launch, so a prefill row computes exactly what
+/// the decode-width launch computes for it.
+inline constexpr std::uint32_t kKvQ8SplitRows = 16;
+
 /// KQ-7: Attention with V read from split-plane v2 q8_0 byte rows
 /// (dequantize-on-load), K fp16 -- the Stage-1 V-only live read.
-/// Same contract as Attention in every other respect.
+/// Same contract as Attention in every other respect. KQ-9a: at
+/// prefill widths (partials == nullptr, lists == nullptr,
+/// n_tokens > kKvQ8SplitRows) the launch splits into
+/// kKvQ8SplitRows-row blocks (the KV-11 shape above).
 void AttentionVq8(const float* q, const __half* k_cache,
                const std::uint8_t* v_cache,
                const std::uint32_t* mask, std::uint32_t mask_words, float* out,
@@ -783,7 +795,9 @@ void AttentionVq8(const float* q, const __half* k_cache,
 /// (fused score: block-local dot over the int8 codes with the block
 /// scale factored out, applied once per lane partial), V fp16 --
 /// the Stage-1 K-only live read. Same contract as Attention in
-/// every other respect.
+/// every other respect. KQ-9a: at prefill widths (partials ==
+/// nullptr, lists == nullptr, n_tokens > kKvQ8SplitRows) the launch
+/// splits into kKvQ8SplitRows-row blocks (the KV-11 shape above).
 void AttentionKq8(const float* q, const std::uint8_t* k_cache,
                const __half* v_cache,
                const std::uint32_t* mask, std::uint32_t mask_words, float* out,
@@ -793,6 +807,27 @@ void AttentionKq8(const float* q, const std::uint8_t* k_cache,
                hipStream_t stream, std::uint32_t* lists = nullptr,
                std::uint32_t* counts = nullptr, std::uint32_t list_capacity = 0,
                std::uint32_t dense_extent = 0);
+
+/// KQ-9a: Attention with BOTH caches read from split-plane v2 q8_0
+/// byte rows -- the fused both-q8 reader: the KQ-8 fused score over
+/// the K codes (block scale factored out of the block dot) with the
+/// KQ-7 dequantize-on-load V read, in one AttentionKernel<group,
+/// true, true> instantiation. Same contract as Attention in every
+/// other respect; at prefill widths (partials == nullptr, lists ==
+/// nullptr, n_tokens > kKvQ8SplitRows) the launch splits into
+/// kKvQ8SplitRows-row blocks (the KV-11 shape above), like the
+/// other q8 readers.
+void AttentionQ8(const float* q, const std::uint8_t* k_cache,
+                 const std::uint8_t* v_cache,
+                 const std::uint32_t* mask, std::uint32_t mask_words,
+                 float* out, float* partials, std::uint32_t splits,
+                 std::uint32_t n_tokens, const std::uint32_t* start_pos,
+                 std::uint32_t heads, std::uint32_t kv_heads,
+                 std::uint32_t d, std::uint32_t ratio, hipStream_t stream,
+                 std::uint32_t* lists = nullptr,
+                 std::uint32_t* counts = nullptr,
+                 std::uint32_t list_capacity = 0,
+                 std::uint32_t dense_extent = 0);
 
 /// Maximum visible sparse context for this WMMA geometry, or zero when the
 /// geometry is unsupported. Checkpoint planning uses the same dispatch limit.

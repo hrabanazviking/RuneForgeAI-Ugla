@@ -1273,9 +1273,14 @@ bool Executor::DefaultAttention(
   // way: its store is PrepareAttentionKq8 (before KQ-8 the k_q8-only
   // branch fell into PrepareAttentionQ8 and quantized V too) and
   // its READ bypasses the WMMA/checkpoint branches below exactly
-  // like v_q8 and lands on the scalar AttentionKq8. The both-q8
-  // shape keeps KQ-7's routing (PrepareAttentionQ8 store,
-  // AttentionVq8 read) until its own read lands.
+  // like v_q8 and lands on the scalar AttentionKq8.
+  // KQ-9a: the both-q8 read landed -- the both-q8 shape keeps the
+  // PrepareAttentionQ8 store and its READ lands on the fused
+  // AttentionQ8 below (before KQ-9a it fell into the v_q8 branch
+  // and read the q8_0 K bytes as fp16). The q8 readers take the
+  // split-row blocked road at prefill widths inside the host
+  // wrappers (KV-11 shape); the WMMA prefill reader stays fp16
+  // (a q8_0 WMMA reader is KQ-9b, a gated stretch, not this slice).
   const bool k_q8 = s.kv_dtype == gufo::mem::KvDtype::kQ8_0;
   const bool v_q8 = s.v_dtype == gufo::mem::KvDtype::kQ8_0;
   const bool kv_q8 = k_q8 && v_q8;
@@ -1588,9 +1593,22 @@ bool Executor::DefaultAttention(
   // record -- decode and dense passes are unaffected.
   // KQ-8: a K-only session lands here the same way and reads K
   // through the scalar fused reader (V stays on the fp16 PV path).
-  // The both-q8 shape still takes the v_q8 branch above, as KQ-7
-  // left it; its fused both-q8 read is a later slice.
-  if (v_q8) {
+  // KQ-9a: a both-q8 session lands on the FIRST branch below and
+  // reads both caches through the fused AttentionQ8; the v_q8 and
+  // k_q8 branches keep their KQ-7/KQ-8 single-q8 readers.
+  if (kv_q8) {
+    rocm::AttentionQ8(s_.q, reinterpret_cast<const std::uint8_t*>(s.k_cache),
+                      reinterpret_cast<const std::uint8_t*>(s.v_cache), mask,
+                      mask_words_, s_.ctx,
+                      split ? s_.attn_partials : nullptr, kAttnSplits,
+                      n_tokens, pos, heads.attn, heads.attn_kv,
+                      heads.attn_dim, c.compress_ratio, stream_,
+                      split ? s_.attn_lists : nullptr,
+                      split ? s_.attn_counts : nullptr,
+                      c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio
+                                           : 0,
+                      c.indexer_top_k);
+  } else if (v_q8) {
     rocm::AttentionVq8(s_.q, s.k_cache,
                        reinterpret_cast<const std::uint8_t*>(s.v_cache), mask,
                        mask_words_, s_.ctx,

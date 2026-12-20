@@ -454,3 +454,14 @@ target_link_libraries(qwen4exp_kv_q8_snapshot_identity_test PRIVATE
 add_test(NAME qwen4exp.kv_q8_snapshot_identity COMMAND qwen4exp_kv_q8_snapshot_identity_test)
 set_tests_properties(qwen4exp.kv_q8_snapshot_identity PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# KQ-12: teacher-forced faithfulness qualification -- fp16 vs (q8_0,q8_0)
+# on the registered corpus (thresholds registered before any run in
+# hidden_files/kq12/KQ-12-THRESHOLD-REGISTRATION.md + Amendment 1).
+add_executable(qwen4exp_kv_q8_parity_test kv_q8_parity_test.cpp)
+target_include_directories(qwen4exp_kv_q8_parity_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_q8_parity_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.kv_q8_parity COMMAND qwen4exp_kv_q8_parity_test)
+set_tests_properties(qwen4exp.kv_q8_parity PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

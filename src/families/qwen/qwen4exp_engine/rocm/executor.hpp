@@ -141,6 +141,19 @@ public:
   [[nodiscard]] gufo::mem::KvDtype kv_dtype() const noexcept {
     return kv_dtype_;
   }
+  /// The YaRN factor this session was admitted under (KQ-4 section 1.2,
+  /// KQ-5): the positional configuration is fixed at admission, and the
+  /// Option D guard compares transition requests against this stamp,
+  /// never against a global or the executor-wide factor.
+  [[nodiscard]] float admitted_yarn_factor() const noexcept {
+    return admitted_yarn_factor_;
+  }
+  /// Rotation generation of the stored K (KQ-4 section 2): 0 at
+  /// admission and, in v1, for the whole life of the session -- every
+  /// transition on a quantized-K session is refused, never applied.
+  [[nodiscard]] std::uint32_t rotation_epoch() const noexcept {
+    return rotation_epoch_;
+  }
   [[nodiscard]] std::uint32_t position() const noexcept { return position_; }
   [[nodiscard]] std::uint32_t max_context() const noexcept {
     return max_context_;
@@ -252,6 +265,12 @@ private:
   /// Dynamic YaRN: the factor this session's cached keys are rotated with,
   /// and the rope constants its rope launches use for it.
   float yarn_factor_{1.0F};
+  /// KQ-4/KQ-5 positional stamp, beside the kv_dtype stamp above: the
+  /// admitted factor (re-stamped only by an empty-session
+  /// re-negotiation or an identity-matching AdoptYarnFactor) and the
+  /// rotation epoch of the stored K, which never increments in v1.
+  float admitted_yarn_factor_{1.0F};
+  std::uint32_t rotation_epoch_{0};
   YarnRope yarn_rope_{};
   ContinuationHooks* continuation_hooks_{nullptr};
   std::vector<LinearState> linear_;

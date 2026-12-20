@@ -23,6 +23,7 @@
 #include <span>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -147,6 +148,24 @@ public:
   /// below is the only road to a mixed pair such as (fp16, q8_0).
   [[nodiscard]] gufo::mem::KvDtype v_dtype() const noexcept {
     return v_dtype_;
+  }
+  /// KQ-11: the (K, V) pair this session's KV rows are actually stored
+  /// at -- the per-attention-layer stamps the store/read dispatch
+  /// follows. CreateSession copies the admitted pair into every
+  /// attention layer, so on an admitted session this equals
+  /// (kv_dtype(), v_dtype()); the test-only restamp fixture moves the
+  /// layer stamps, and snapshot identity must attest the storage
+  /// format the rows are in, not the admission stamp alone.
+  [[nodiscard]] std::pair<gufo::mem::KvDtype, gufo::mem::KvDtype>
+  storage_dtype_pair(std::uint32_t full_attention_interval) const noexcept {
+    if (full_attention_interval != 0) {
+      for (std::size_t il = 0; il < attention_.size(); ++il) {
+        if ((il + 1) % full_attention_interval == 0) {
+          return {attention_[il].kv_dtype, attention_[il].v_dtype};
+        }
+      }
+    }
+    return {kv_dtype_, v_dtype_};
   }
   /// The YaRN factor this session was admitted under (KQ-4 section 1.2,
   /// KQ-5): the positional configuration is fixed at admission, and the
@@ -823,6 +842,13 @@ public:
   };
   [[nodiscard]] std::uint64_t SnapshotBytes(const Session& session,
                                             std::uint32_t hidden_rows) const;
+  /// KQ-11: the session's storage (K, V) dtype pair (see
+  /// Session::storage_dtype_pair), resolved against this executor's
+  /// geometry. Snapshot headers attest this pair.
+  [[nodiscard]] std::pair<gufo::mem::KvDtype, gufo::mem::KvDtype>
+  SnapshotStoragePair(const Session& session) const {
+    return session.storage_dtype_pair(config().full_attention_interval);
+  }
   [[nodiscard]] std::uint64_t PrefillCheckpointBytes(
       const Session& session, std::uint32_t position) const;
   [[nodiscard]] bool SaveSnapshot(

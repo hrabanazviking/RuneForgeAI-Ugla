@@ -442,3 +442,15 @@ target_link_libraries(qwen4exp_kv_q8_integration_test PRIVATE
 add_test(NAME qwen4exp.kv_q8_integration COMMAND qwen4exp_kv_q8_integration_test)
 set_tests_properties(qwen4exp.kv_q8_integration PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
+# KQ-11: snapshot dtype identity -- both snapshot headers attest the
+# (K, V) storage pair, cross-format restores are refused BY NAME
+# (including the same-total-bytes mixed-pair swap), and a q8_0
+# snapshot round-trips byte-exactly on the governor snapshot path.
+add_executable(qwen4exp_kv_q8_snapshot_identity_test kv_q8_snapshot_identity_test.cpp)
+target_include_directories(qwen4exp_kv_q8_snapshot_identity_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_q8_snapshot_identity_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.kv_q8_snapshot_identity COMMAND qwen4exp_kv_q8_snapshot_identity_test)
+set_tests_properties(qwen4exp.kv_q8_snapshot_identity PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")

@@ -119,6 +119,11 @@ struct SessionSnapshotHeader {
   MtpLengthState draft_policy;
   std::uint32_t image_identity_bytes;
   std::uint32_t policy_concurrency;
+  /// KQ-11: the (K, V) KV dtype pair the executor payload's rows are
+  /// stored at (KvDtypeCode spellings); a restore refuses BY NAME
+  /// when it differs from the target session's pair.
+  std::uint32_t k_dtype_code;
+  std::uint32_t v_dtype_code;
   /// Dynamic YaRN factor the saved keys are rotated with (1: native).
   float yarn_factor{1.0F};
   speculative::PromptLookup<>::State lookup;
@@ -911,6 +916,7 @@ std::unique_ptr<SessionSnapshot> Session::SaveSnapshotImpl(
   std::unique_ptr<SessionSnapshot> snapshot(
       new SessionSnapshot(host_bytes + executor_bytes + lora_identity.size()));
   std::uint8_t* out = snapshot->data_.get();
+  const auto storage_pair = model_->executor_->SnapshotStoragePair(state);
   const SessionSnapshotHeader header{
       .magic =
           lora_identity.empty() ? kSessionSnapshotMagic : kLoraSnapshotMagic,
@@ -922,6 +928,8 @@ std::unique_ptr<SessionSnapshot> Session::SaveSnapshotImpl(
       .draft_policy = draft_length_.State(),
       .image_identity_bytes = static_cast<std::uint32_t>(identity.size()),
       .policy_concurrency = model_->DecodeConcurrency(),
+      .k_dtype_code = KvDtypeCode(storage_pair.first),
+      .v_dtype_code = KvDtypeCode(storage_pair.second),
       .yarn_factor = model_->executor_->YarnFactor(state),
       .lookup = lookup_.Save(),
   };
@@ -988,6 +996,33 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
       header.version != kSnapshotPayloadVersion) {
     AssignError(error_msg, "session snapshot format is not supported");
     return false;
+  }
+  // KQ-11: refuse a cross-format snapshot BY NAME, before the executor
+  // restore -- the executor header carries the same attestation as a
+  // second, independent check on the payload's own bytes.
+  {
+    const auto target_pair =
+        model_->executor_->SnapshotStoragePair(*session_);
+    const auto stored_k = KvDtypeFromCode(header.k_dtype_code);
+    const auto stored_v = KvDtypeFromCode(header.v_dtype_code);
+    if (!stored_k.has_value() || !stored_v.has_value() ||
+        *stored_k != target_pair.first || *stored_v != target_pair.second) {
+      const auto name_of = [](std::optional<mem::KvDtype> dtype,
+                              std::uint32_t code) {
+        return dtype.has_value()
+                   ? std::string(KvDtypeSnapshotName(*dtype))
+                   : "unknown(code=" + std::to_string(code) + ")";
+      };
+      AssignError(error_msg,
+                  "snapshot KV dtype (k=" +
+                      name_of(stored_k, header.k_dtype_code) +
+                      ", v=" + name_of(stored_v, header.v_dtype_code) +
+                      ") does not match session KV dtype (k=" +
+                      std::string(KvDtypeSnapshotName(target_pair.first)) +
+                      ", v=" + std::string(KvDtypeSnapshotName(target_pair.second)) +
+                      "): cross-format snapshot restore refused");
+      return false;
+    }
   }
   if (header.vocab_size != model_->VocabSize() || header.token_count == 0 ||
       header.policy_concurrency != model_->DecodeConcurrency() ||

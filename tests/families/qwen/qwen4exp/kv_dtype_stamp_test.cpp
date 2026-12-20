@@ -151,6 +151,20 @@ int main() {
   Check(identity_for(KvDtype::kQ8_0) == identity_for(KvDtype::kQ8_0),
         "disk/shared: same stamp, same identity (restore proceeds)");
 
+  // ---- KQ-11: the refusal's canonical name (Validate has no channel)
+  Check(KvRestoreRefusalName(KvDtype::kQ8_0, KvDtype::kFp16) ==
+            "kv dtype mismatch: checkpoint=q8_0 slot=fp16",
+        "KQ-11: refusal name spells checkpoint and slot dtypes");
+  Check(KvRestoreRefusalName(KvDtype::kFp16, KvDtype::kQ8_0) ==
+            "kv dtype mismatch: checkpoint=fp16 slot=q8_0",
+        "KQ-11: refusal name, reverse direction");
+  Check(KvRestoreRefusalName(std::nullopt, KvDtype::kFp16) ==
+            "kv dtype mismatch: checkpoint=unknown slot=fp16",
+        "KQ-11: refusal name for an unattested checkpoint");
+  Check(KvRestoreRefusalName(KvCheckpointDtype(2, 0), KvDtype::kQ8_0) ==
+            "kv dtype mismatch: checkpoint=fp16 slot=q8_0",
+        "KQ-11: pre-M4 checkpoint names as fp16 in a refusal");
+
   if (g_failures == 0)
     std::cout << "qwen4exp_kv_dtype_stamp_test: all checks passed\n";
   return g_failures == 0 ? 0 : 1;

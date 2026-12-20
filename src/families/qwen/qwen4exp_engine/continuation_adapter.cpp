@@ -1086,6 +1086,10 @@ bool ContinuationAdapter::Validate(
   // F1: a checkpoint restores only into a slot stamped with the dtype
   // the checkpoint attests (version 2 attests fp16 by the migration
   // rule). A mismatch would reinterpret rows at the wrong geometry.
+  // KQ-11: Validate() returns bool only -- the cache framework gives
+  // it no error/log channel -- so this refusal is anonymous here by
+  // the framework's design; its canonical name is KvRestoreRefusalName
+  // (kv_dtype_stamp.hpp), pinned by qwen4exp_kv_dtype_stamp_test.
   if (!KvRestoreDtypeAllowed(
           KvCheckpointDtype(metadata.version, metadata.kv_dtype),
           kv_dtype_) ||

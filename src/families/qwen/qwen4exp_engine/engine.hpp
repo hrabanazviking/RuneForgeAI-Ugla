@@ -475,7 +475,11 @@ public:
   [[nodiscard]] NgramTotals NgramRowTotals() const noexcept;
 
   /// Compatibility version; bump on payload or inference arithmetic changes.
-  static constexpr std::uint32_t kSnapshotPayloadVersion = 20;
+  /// KQ-11: 21 -- the session snapshot header carries the (K, V) KV
+  /// dtype pair (SessionSnapshotHeader::k_dtype_code/v_dtype_code);
+  /// v20 payloads are refused by the version check, the same honest
+  /// migration as the checkpoint header's v2 -> v3 dtype stamp.
+  static constexpr std::uint32_t kSnapshotPayloadVersion = 21;
   /// Bytes a snapshot of the current context occupies.
   [[nodiscard]] std::uint64_t SnapshotBytes() const;
   [[nodiscard]] std::uint64_t PrefillCheckpointBytes(

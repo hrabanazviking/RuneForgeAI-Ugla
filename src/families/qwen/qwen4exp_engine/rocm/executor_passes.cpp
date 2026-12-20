@@ -1,5 +1,6 @@
 #include <gufo/ext/experimental/hip_utils.hpp>
 
+#include "src/families/qwen/qwen4exp_engine/kv_dtype_stamp.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
@@ -1216,6 +1217,11 @@ struct SnapshotHeader {
   std::uint32_t mtp_residual_valid;
   std::uint32_t hidden_rows;
   std::uint32_t image_count;
+  // KQ-11: the (K, V) KV dtype pair the snapshot's rows are stored at
+  // (KvDtypeCode spellings), attested so a restore can refuse a
+  // cross-format payload BY NAME instead of reinterpreting its rows.
+  std::uint32_t k_dtype_code;
+  std::uint32_t v_dtype_code;
   // Rotated K depends on the rope scaling at every position.
   float rope_factor;
   std::uint32_t rope_original_context;
@@ -1226,7 +1232,7 @@ struct SnapshotHeader {
 };
 static_assert(std::is_trivially_copyable_v<SnapshotHeader>);
 // The four rope fields must not push payload_bytes off its 8-byte alignment.
-static_assert(offsetof(SnapshotHeader, payload_bytes) == 104);
+static_assert(offsetof(SnapshotHeader, payload_bytes) == 112);
 
 namespace {
 
@@ -1244,6 +1250,10 @@ SnapshotHeader MakeSnapshotHeader(const Config& c, const MixerHeads& heads,
   h.hc_dim = c.HcDim();
   h.ple_elems = c.ple_layer >= 0 ? c.PleConvHistory() * c.HcDim() : 0;
   h.has_mtp = has_mtp ? 1 : 0;
+  const auto storage_pair =
+      session.storage_dtype_pair(c.full_attention_interval);
+  h.k_dtype_code = KvDtypeCode(storage_pair.first);
+  h.v_dtype_code = KvDtypeCode(storage_pair.second);
   h.position = session.position();
   h.image_count = std::ranges::count_if(
       session.VisionLayout().images,
@@ -1270,6 +1280,8 @@ bool SameGeometry(const SnapshotHeader& h, const SnapshotHeader& mine) {
          h.kv_row == mine.kv_row &&
          h.indexer_head_dim == mine.indexer_head_dim &&
          h.compress_ratio == mine.compress_ratio && h.hc_dim == mine.hc_dim &&
+         h.k_dtype_code == mine.k_dtype_code &&
+         h.v_dtype_code == mine.v_dtype_code &&
          h.ple_elems == mine.ple_elems && h.has_mtp == mine.has_mtp &&
          h.rope_factor == mine.rope_factor &&
          h.rope_original_context == mine.rope_original_context &&
@@ -1322,16 +1334,26 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
   // for the same header; a null session (no caller today) keeps the
   // fp16 price it always had. block_k and index_k pricing below is
   // unchanged: pooled keys stay fp16, raw indexer rows stay fp32.
+  // KQ-11: price at the storage pair (the layer stamps), the same
+  // pair the header attests -- for an admitted session it equals
+  // (kv_dtype(), v_dtype()); a restamped fixture session's rows are
+  // stored at its layer stamps and must be priced (and copied) at
+  // that format, not the admission stamp's.
+  const auto storage_pair =
+      session != nullptr
+          ? session->storage_dtype_pair(h.full_attention_interval)
+          : std::pair<gufo::mem::KvDtype, gufo::mem::KvDtype>{
+                gufo::mem::KvDtype::kFp16, gufo::mem::KvDtype::kFp16};
   const std::uint64_t kv_row_bytes =
       session != nullptr ? static_cast<std::uint64_t>(gufo::mem::KvRowBytes(
-                               session->kv_dtype(), h.kv_row))
+                               storage_pair.first, h.kv_row))
                          : std::uint64_t{h.kv_row} * sizeof(__half);
   // KQ-7: V rows price at the session's v_dtype, K rows at kv_dtype
   // (the pair is independent, KQ-1). For every pre-KQ-7 stamp the two
   // are equal and this walk is byte-identical to before.
   const std::uint64_t v_row_bytes =
       session != nullptr ? static_cast<std::uint64_t>(gufo::mem::KvRowBytes(
-                               session->v_dtype(), h.kv_row))
+                               storage_pair.second, h.kv_row))
                          : std::uint64_t{h.kv_row} * sizeof(__half);
   const std::uint64_t kv_bytes = std::uint64_t{h.position} * kv_row_bytes;
   const std::uint64_t v_bytes = std::uint64_t{h.position} * v_row_bytes;
@@ -1622,6 +1644,32 @@ bool Executor::RestoreSnapshot(Session& session,
   }
   SnapshotHeader h{};
   std::memcpy(&h, payload.data(), sizeof(h));
+  // KQ-11: refuse a cross-format payload BY NAME, before geometry.
+  // A mixed-pair swap ((k=q8_0, v=fp16) into (k=fp16, v=q8_0)) has
+  // identical total bytes and identical geometry, so the anonymous
+  // checks below cannot catch it; only the attested pair can.
+  {
+    const auto target_pair = SnapshotStoragePair(session);
+    const auto stored_k = KvDtypeFromCode(h.k_dtype_code);
+    const auto stored_v = KvDtypeFromCode(h.v_dtype_code);
+    if (!stored_k.has_value() || !stored_v.has_value() ||
+        *stored_k != target_pair.first || *stored_v != target_pair.second) {
+      const auto name_of = [](std::optional<gufo::mem::KvDtype> dtype,
+                              std::uint32_t code) {
+        return dtype.has_value()
+                   ? std::string(KvDtypeSnapshotName(*dtype))
+                   : "unknown(code=" + std::to_string(code) + ")";
+      };
+      AssignError(error_msg,
+                  "snapshot KV dtype (k=" + name_of(stored_k, h.k_dtype_code) +
+                      ", v=" + name_of(stored_v, h.v_dtype_code) +
+                      ") does not match session KV dtype (k=" +
+                      std::string(KvDtypeSnapshotName(target_pair.first)) +
+                      ", v=" + std::string(KvDtypeSnapshotName(target_pair.second)) +
+                      "): cross-format snapshot restore refused");
+      return false;
+    }
+  }
   const SnapshotHeader mine = MakeSnapshotHeader(
       config(), model_->trunk_heads(), session.mtp_enabled_, session);
   if (!SameGeometry(h, mine)) {

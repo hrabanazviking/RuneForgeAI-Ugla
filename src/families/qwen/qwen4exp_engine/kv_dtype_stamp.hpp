@@ -31,6 +31,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -42,6 +43,16 @@ namespace gufo::models::qwen4exp {
 [[nodiscard]] constexpr std::string_view KvDtypeName(
     mem::KvDtype type) noexcept {
   return mem::KvDtypeLogName(type);
+}
+
+/// KQ-11: the snapshot-refusal spelling of a stamp. The Gate 0 log
+/// spelling (KvDtypeName) abbreviates fp16 to "f16"; snapshot refusal
+/// messages spell it in full -- "fp16" -- so a refusal names the
+/// format a reader expects ("k=q8_0, v=fp16"). q8_0/q4_0 agree in
+/// both spellings.
+[[nodiscard]] constexpr std::string_view KvDtypeSnapshotName(
+    mem::KvDtype type) noexcept {
+  return type == mem::KvDtype::kFp16 ? "fp16" : KvDtypeName(type);
 }
 
 /// Stable numeric code for the stamp, used in the checkpoint header and
@@ -95,6 +106,22 @@ inline constexpr std::uint32_t kCheckpointHeaderVersion = 3;
     std::optional<mem::KvDtype> checkpoint_dtype,
     mem::KvDtype slot_dtype) noexcept {
   return checkpoint_dtype.has_value() && *checkpoint_dtype == slot_dtype;
+}
+
+/// KQ-11: the named form of the F1 refusal. ContinuationAdapter::Validate()
+/// returns bool only -- the cache framework gives it no error or log
+/// channel -- so a dtype refusal there is anonymous at the call site.
+/// This helper gives the refusal its canonical name (used by tests and
+/// by any future channel the framework grows): both dtypes, spelled
+/// with KvDtypeName. An unattested checkpoint (nullopt) is "unknown".
+[[nodiscard]] inline std::string KvRestoreRefusalName(
+    std::optional<mem::KvDtype> checkpoint_dtype,
+    mem::KvDtype slot_dtype) {
+  return std::string("kv dtype mismatch: checkpoint=") +
+         (checkpoint_dtype.has_value()
+              ? std::string(KvDtypeSnapshotName(*checkpoint_dtype))
+              : std::string("unknown")) +
+         " slot=" + std::string(KvDtypeSnapshotName(slot_dtype));
 }
 
 /// Folds the KV dtype into a compatibility identity under construction

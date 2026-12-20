@@ -23,6 +23,7 @@
 #include "src/cli/serve/text_generation_backend.hpp"
 #include "src/cli/serve/text_publication_wait.hpp"
 #include "src/ext/host_budget.hpp"
+#include "src/mem/kv_capability.hpp"
 #include "src/mem/kv_dtype_policy.hpp"
 #include "src/mem/memory_governor_config.hpp"
 #include "src/mem/account.hpp"
@@ -298,6 +299,15 @@ public:
   /// Defaults are the shipped config values and the fp16-only probe
   /// until the engine/serve wiring supplies the real ones.
   void SetKvDtypeSupport(mem::KvDtypeSupport support);
+  /// KQ-5: the pool's per-capability-key qualification record
+  /// (roadmap section 6.4), seeded at construction from the runner's
+  /// ProbeKvDtypeSupport and kept in step by SetKvDtypeSupport: a
+  /// dtype the probe supports has its trunk key QUALIFIED at the
+  /// descriptor's max_context, an unsupported dtype's trunk key rests
+  /// UNIMPLEMENTED, and every MTP/draft key rests UNIMPLEMENTED in
+  /// this slice. A copy is returned; KQ-15 (light-up) and tests read
+  /// it, nobody outside the pool writes it.
+  [[nodiscard]] mem::KvCapabilityRecord KvCapability() const;
   void SetKvGovernorConfig(mem::MemoryGovernorConfig config);
   /// Publishes the governor's latest snapshot for admission decisions
   /// (MC4's PressureGovernor via the scheduler wiring). Until the

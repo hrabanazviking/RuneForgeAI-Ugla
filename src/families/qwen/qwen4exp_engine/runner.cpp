@@ -325,9 +325,12 @@ public:
     }
     // KV-03 support probe (W07 section 5.2): filled by the engine at
     // runner creation from its kernel table, logged once here. Today
-    // it truthfully reports fp16 only; the slot pool below stamps
-    // fp16 because that is the only dtype this build can execute --
-    // per-dtype pools arrive with the KQ kernel program.
+    // it truthfully reports fp16 only; the primary slot pool stamps
+    // fp16 because that is the only dtype this build can execute.
+    // KQ-5: the pool now reads this record itself through
+    // ProbeKvDtypeSupport() and can build per-dtype pools through
+    // the stamp factory below; the probe's values stay the engine's
+    // own until KQ-15 lights a rung.
     kv_support_ = model_->ProbeKvDtypeSupport();
     server::Logger::Info(
         "memory",
@@ -338,21 +341,44 @@ public:
             " policy=on usage_series=memgetinfo_prospective");
   }
 
+  // KQ-5 probe wiring: the pool reads this runner's own probed
+  // record through the base virtual (TextRunnerPool feeds it to
+  // SetKvDtypeSupport at construction). The VALUES are the engine's
+  // probe, unchanged -- q8_0/q4_0 stay false until KQ-15.
+  [[nodiscard]] mem::KvDtypeSupport ProbeKvDtypeSupport() const override {
+    return kv_support_;
+  }
   [[nodiscard]] std::unique_ptr<ComponentCacheResources>
   CreateComponentCacheResources(cache::ResourceLedger& ledger,
                                 std::size_t ram) const override {
-    return CreateCacheResources(ledger, ram, {});
+    return CreateCacheResources(ledger, ram, {}, kv_dtype_);
   }
   [[nodiscard]] std::unique_ptr<ComponentCacheResources>
   CreateComponentCacheResourcesForSessions(
       cache::ResourceLedger& ledger, std::size_t ram,
       std::size_t sessions) const override {
     return CreateCacheResources(ledger, ram,
-                                hip::PlanComponentTransfers(sessions));
+                                hip::PlanComponentTransfers(sessions),
+                                kv_dtype_);
+  }
+  // KQ-5 split pools: the stamp-parameterised factory. The adapter's
+  // construction stamp becomes `stamp` instead of the runner's fixed
+  // kv_dtype_ member, so a per-stamp pool's slots are born at its
+  // stamp (the ContinuationAdapter ctor already accepts the stamp;
+  // nothing in the adapter changes). The runner's own primary pool
+  // still goes through the stamp-less factories above at kv_dtype_.
+  [[nodiscard]] std::unique_ptr<ComponentCacheResources>
+  CreateComponentCacheResourcesForSessions(
+      cache::ResourceLedger& ledger, std::size_t ram,
+      std::size_t sessions, mem::KvDtype stamp) const override {
+    return CreateCacheResources(ledger, ram,
+                                hip::PlanComponentTransfers(sessions),
+                                stamp);
   }
   [[nodiscard]] std::unique_ptr<ComponentCacheResources> CreateCacheResources(
       cache::ResourceLedger& ledger, std::size_t ram,
-      std::optional<hip::ComponentTransferPlan> transfers) const {
+      std::optional<hip::ComponentTransferPlan> transfers,
+      mem::KvDtype stamp) const {
     auto hooks = HipComponentCacheHooks();
     if (transfers) {
       hooks.transfer_streams = transfers->native_streams;
@@ -364,7 +390,7 @@ public:
             model_,
             speculative_ ? core::SessionMode::kSpeculative
                          : core::SessionMode::kAutoregressive,
-            max_context_, component_identity_, kv_dtype_),
+            max_context_, component_identity_, stamp),
         ledger, std::move(hooks));
   }
   [[nodiscard]] std::unique_ptr<TextRunnerState> BindComponentState(

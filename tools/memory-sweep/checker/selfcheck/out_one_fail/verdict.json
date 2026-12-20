@@ -1,0 +1,65 @@
+{
+  "schema": "mc9.verdict/1",
+  "generated_by": "checker/report.py (W12, MC9) -- renders and aggregates only; no threshold logic",
+  "sweep_id": "selfcheck-one-fail",
+  "label": "tool validation only, not ladder evidence -- synthetic fixture (W12 self-check)",
+  "overall_verdict": "FAIL",
+  "aggregation_rule": "overall PASS only if every judged criterion PASSes; any FAIL -> overall FAIL; INCONCLUSIVE/NOT_EVALUATED with no FAIL -> overall INCONCLUSIVE (never PASS)",
+  "criteria": [
+    {
+      "name": "flat_low_end",
+      "verdict": "PASS",
+      "numbers": {
+        "baseline_B": {
+          "value": 2.1,
+          "source": {
+            "run_id": "syn-32k",
+            "file": "syn-32k.csv",
+            "segment": "STEADY'"
+          }
+        }
+      },
+      "numbers_status": "present",
+      "notes": [
+        "synthetic"
+      ],
+      "flags": []
+    },
+    {
+      "name": "shed_entry_exit",
+      "verdict": "FAIL",
+      "numbers": {
+        "counted_shed2_exits": {
+          "value": 0,
+          "source": {
+            "run_id": "syn-500k",
+            "file": "syn-500k.log",
+            "segment": "WAYDOWN"
+          }
+        }
+      },
+      "numbers_status": "present",
+      "notes": [
+        "synthetic: no counted exit supplied"
+      ],
+      "flags": [],
+      "reason": "EXIT_MISSING"
+    }
+  ],
+  "config_snapshot": {
+    "CAP_C_bytes": 137438953472,
+    "T_bytes": 120000000000,
+    "S_bytes": 131000000000
+  },
+  "run_manifests": [
+    {
+      "run_id": "syn-500k",
+      "waydown_run": true
+    }
+  ],
+  "timelines": "ABSENT",
+  "flags": [],
+  "what_would_change": [
+    "Criterion shed_entry_exit is FAIL (EXIT_MISSING) -- the overall verdict cannot become PASS until this criterion is judged PASS on supplied evidence."
+  ]
+}

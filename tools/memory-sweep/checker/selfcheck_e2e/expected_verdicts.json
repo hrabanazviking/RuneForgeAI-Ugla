@@ -1,0 +1,52 @@
+{
+  "_note": "W13 E2E expected verdicts. SYNTHETIC tool validation only -- not ladder evidence.",
+  "case_pass": {
+    "overall": "PASS",
+    "criteria": {
+      "flat_low_end": "PASS",
+      "nonlinear_rise_262k": "PASS",
+      "shed_entry_exit": "PASS",
+      "post_trim_return": "PASS"
+    },
+    "reasons": {
+      "shed_entry_exit": "OK",
+      "post_trim_return": "OK"
+    },
+    "tracker_500k_events": {
+      "SHED_2->SHED_1": "EXIT_COUNTED",
+      "SHED_1->WATCH": "EXIT_COUNTED",
+      "WATCH->SHED_1": "ENTRY_CORROBORATED",
+      "SHED_1->SHED_2": "ENTRY_CORROBORATED"
+    }
+  },
+  "case_mutant_exit_by_termination": {
+    "overall": "FAIL",
+    "criteria": {
+      "flat_low_end": "PASS",
+      "nonlinear_rise_262k": "PASS",
+      "shed_entry_exit": "FAIL",
+      "post_trim_return": "FAIL"
+    },
+    "reasons": {
+      "shed_entry_exit": "EXIT_BY_TERMINATION",
+      "post_trim_return": "NO_TRIM_LOGGED"
+    },
+    "tracker_500k_events": {
+      "SHED_2->WATCH": "EXIT_BY_TERMINATION"
+    }
+  },
+  "case_mutant_primary_unavailable": {
+    "overall": "INCONCLUSIVE",
+    "criteria": {
+      "flat_low_end": "INCONCLUSIVE",
+      "nonlinear_rise_262k": "INCONCLUSIVE",
+      "shed_entry_exit": "INCONCLUSIVE",
+      "post_trim_return": "INCONCLUSIVE"
+    },
+    "reasons": {
+      "post_trim_return": "BASELINE_UNDEFINED",
+      "shed_entry_exit": "PRIMARY_UNAVAILABLE"
+    }
+  },
+  "_mc9r_note": "2026-12-19 MC9-R F5/R2 ruling: (e) is INCONCLUSIVE (PRIMARY_UNAVAILABLE) when the primary counter is unavailable for the whole run; the previous expectation (e)=PASS encoded the disputed W19 F4 behaviour and is superseded by this ruling."
+}

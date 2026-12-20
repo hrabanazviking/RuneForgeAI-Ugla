@@ -1,0 +1,507 @@
+{
+  "tool": "rung_tracker.py",
+  "note": "Evidence reconstruction only; no verdict is emitted by this tool.",
+  "run_dir": "/home/volmarr/src/gufo-f16-bench/memory-campaign/mc9/checker/selfcheck/run_exit_by_termination",
+  "manifest": "selfcheck/run_exit_by_termination/manifest.json",
+  "cap_C_bytes": 107374182400,
+  "cap_field": "cap_C_bytes",
+  "reserve_R_bytes": 12884901888.0,
+  "budget_T_bytes": 94489280512.0,
+  "sampler_csv": "selfcheck/run_exit_by_termination/sampler.csv",
+  "engine_log": "selfcheck/run_exit_by_termination/engine.log",
+  "rung_spellings_seen": [
+    "kNormal",
+    "kWatch",
+    "kShed1",
+    "kShed2"
+  ],
+  "global_flags": [],
+  "sampler_rows_total": 57,
+  "unavailable_counts": {
+    "kfd_svm_range_restore_work_per_s": 57
+  },
+  "sampler_rows": [
+    {
+      "ts": 1766100000.0,
+      "ts_iso": "2025-12-18T23:20:00+00:00",
+      "mem_info_gtt_used": 47244640256.0,
+      "usage_frac_T": 0.5
+    },
+    {
+      "ts": 1766100001.0,
+      "ts_iso": "2025-12-18T23:20:01+00:00",
+      "mem_info_gtt_used": 47244640256.0,
+      "usage_frac_T": 0.5
+    },
+    {
+      "ts": 1766100002.0,
+      "ts_iso": "2025-12-18T23:20:02+00:00",
+      "mem_info_gtt_used": 47244640256.0,
+      "usage_frac_T": 0.5
+    },
+    {
+      "ts": 1766100003.0,
+      "ts_iso": "2025-12-18T23:20:03+00:00",
+      "mem_info_gtt_used": 47244640256.0,
+      "usage_frac_T": 0.5
+    },
+    {
+      "ts": 1766100004.0,
+      "ts_iso": "2025-12-18T23:20:04+00:00",
+      "mem_info_gtt_used": 47244640256.0,
+      "usage_frac_T": 0.5
+    },
+    {
+      "ts": 1766100005.0,
+      "ts_iso": "2025-12-18T23:20:05+00:00",
+      "mem_info_gtt_used": 47244640256.0,
+      "usage_frac_T": 0.5
+    },
+    {
+      "ts": 1766100006.0,
+      "ts_iso": "2025-12-18T23:20:06+00:00",
+      "mem_info_gtt_used": 47244640256.0,
+      "usage_frac_T": 0.5
+    },
+    {
+      "ts": 1766100007.0,
+      "ts_iso": "2025-12-18T23:20:07+00:00",
+      "mem_info_gtt_used": 47244640256.0,
+      "usage_frac_T": 0.5
+    },
+    {
+      "ts": 1766100008.0,
+      "ts_iso": "2025-12-18T23:20:08+00:00",
+      "mem_info_gtt_used": 47244640256.0,
+      "usage_frac_T": 0.5
+    },
+    {
+      "ts": 1766100009.0,
+      "ts_iso": "2025-12-18T23:20:09+00:00",
+      "mem_info_gtt_used": 47244640256.0,
+      "usage_frac_T": 0.5
+    },
+    {
+      "ts": 1766100010.0,
+      "ts_iso": "2025-12-18T23:20:10+00:00",
+      "mem_info_gtt_used": 82205674045.0,
+      "usage_frac_T": 0.8699999999953434
+    },
+    {
+      "ts": 1766100011.0,
+      "ts_iso": "2025-12-18T23:20:11+00:00",
+      "mem_info_gtt_used": 82205674045.0,
+      "usage_frac_T": 0.8699999999953434
+    },
+    {
+      "ts": 1766100012.0,
+      "ts_iso": "2025-12-18T23:20:12+00:00",
+      "mem_info_gtt_used": 82205674045.0,
+      "usage_frac_T": 0.8699999999953434
+    },
+    {
+      "ts": 1766100013.0,
+      "ts_iso": "2025-12-18T23:20:13+00:00",
+      "mem_info_gtt_used": 82205674045.0,
+      "usage_frac_T": 0.8699999999953434
+    },
+    {
+      "ts": 1766100014.0,
+      "ts_iso": "2025-12-18T23:20:14+00:00",
+      "mem_info_gtt_used": 82205674045.0,
+      "usage_frac_T": 0.8699999999953434
+    },
+    {
+      "ts": 1766100015.0,
+      "ts_iso": "2025-12-18T23:20:15+00:00",
+      "mem_info_gtt_used": 82205674045.0,
+      "usage_frac_T": 0.8699999999953434
+    },
+    {
+      "ts": 1766100016.0,
+      "ts_iso": "2025-12-18T23:20:16+00:00",
+      "mem_info_gtt_used": 82205674045.0,
+      "usage_frac_T": 0.8699999999953434
+    },
+    {
+      "ts": 1766100017.0,
+      "ts_iso": "2025-12-18T23:20:17+00:00",
+      "mem_info_gtt_used": 82205674045.0,
+      "usage_frac_T": 0.8699999999953434
+    },
+    {
+      "ts": 1766100018.0,
+      "ts_iso": "2025-12-18T23:20:18+00:00",
+      "mem_info_gtt_used": 82205674045.0,
+      "usage_frac_T": 0.8699999999953434
+    },
+    {
+      "ts": 1766100019.0,
+      "ts_iso": "2025-12-18T23:20:19+00:00",
+      "mem_info_gtt_used": 82205674045.0,
+      "usage_frac_T": 0.8699999999953434
+    },
+    {
+      "ts": 1766100020.0,
+      "ts_iso": "2025-12-18T23:20:20+00:00",
+      "mem_info_gtt_used": 87875030876.0,
+      "usage_frac_T": 0.9299999999983067
+    },
+    {
+      "ts": 1766100021.0,
+      "ts_iso": "2025-12-18T23:20:21+00:00",
+      "mem_info_gtt_used": 87875030876.0,
+      "usage_frac_T": 0.9299999999983067
+    },
+    {
+      "ts": 1766100022.0,
+      "ts_iso": "2025-12-18T23:20:22+00:00",
+      "mem_info_gtt_used": 87875030876.0,
+      "usage_frac_T": 0.9299999999983067
+    },
+    {
+      "ts": 1766100023.0,
+      "ts_iso": "2025-12-18T23:20:23+00:00",
+      "mem_info_gtt_used": 87875030876.0,
+      "usage_frac_T": 0.9299999999983067
+    },
+    {
+      "ts": 1766100024.0,
+      "ts_iso": "2025-12-18T23:20:24+00:00",
+      "mem_info_gtt_used": 87875030876.0,
+      "usage_frac_T": 0.9299999999983067
+    },
+    {
+      "ts": 1766100025.0,
+      "ts_iso": "2025-12-18T23:20:25+00:00",
+      "mem_info_gtt_used": 87875030876.0,
+      "usage_frac_T": 0.9299999999983067
+    },
+    {
+      "ts": 1766100026.0,
+      "ts_iso": "2025-12-18T23:20:26+00:00",
+      "mem_info_gtt_used": 87875030876.0,
+      "usage_frac_T": 0.9299999999983067
+    },
+    {
+      "ts": 1766100027.0,
+      "ts_iso": "2025-12-18T23:20:27+00:00",
+      "mem_info_gtt_used": 87875030876.0,
+      "usage_frac_T": 0.9299999999983067
+    },
+    {
+      "ts": 1766100028.0,
+      "ts_iso": "2025-12-18T23:20:28+00:00",
+      "mem_info_gtt_used": 87875030876.0,
+      "usage_frac_T": 0.9299999999983067
+    },
+    {
+      "ts": 1766100029.0,
+      "ts_iso": "2025-12-18T23:20:29+00:00",
+      "mem_info_gtt_used": 87875030876.0,
+      "usage_frac_T": 0.9299999999983067
+    },
+    {
+      "ts": 1766100030.0,
+      "ts_iso": "2025-12-18T23:20:30+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100031.0,
+      "ts_iso": "2025-12-18T23:20:31+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100032.0,
+      "ts_iso": "2025-12-18T23:20:32+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100033.0,
+      "ts_iso": "2025-12-18T23:20:33+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100034.0,
+      "ts_iso": "2025-12-18T23:20:34+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100035.0,
+      "ts_iso": "2025-12-18T23:20:35+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100036.0,
+      "ts_iso": "2025-12-18T23:20:36+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100037.0,
+      "ts_iso": "2025-12-18T23:20:37+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100038.0,
+      "ts_iso": "2025-12-18T23:20:38+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100039.0,
+      "ts_iso": "2025-12-18T23:20:39+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100040.0,
+      "ts_iso": "2025-12-18T23:20:40+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100041.0,
+      "ts_iso": "2025-12-18T23:20:41+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100042.0,
+      "ts_iso": "2025-12-18T23:20:42+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100043.0,
+      "ts_iso": "2025-12-18T23:20:43+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100044.0,
+      "ts_iso": "2025-12-18T23:20:44+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100045.0,
+      "ts_iso": "2025-12-18T23:20:45+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100046.0,
+      "ts_iso": "2025-12-18T23:20:46+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100047.0,
+      "ts_iso": "2025-12-18T23:20:47+00:00",
+      "mem_info_gtt_used": 90709709291.0,
+      "usage_frac_T": 0.9599999999944967
+    },
+    {
+      "ts": 1766100048.0,
+      "ts_iso": "2025-12-18T23:20:48+00:00",
+      "mem_info_gtt_used": 79370995630.0,
+      "usage_frac_T": 0.8399999999991533
+    },
+    {
+      "ts": 1766100049.0,
+      "ts_iso": "2025-12-18T23:20:49+00:00",
+      "mem_info_gtt_used": 78426102824.0,
+      "usage_frac_T": 0.8299999999898401
+    },
+    {
+      "ts": 1766100050.0,
+      "ts_iso": "2025-12-18T23:20:50+00:00",
+      "mem_info_gtt_used": 77481210019.0,
+      "usage_frac_T": 0.8199999999911101
+    },
+    {
+      "ts": 1766100051.0,
+      "ts_iso": "2025-12-18T23:20:51+00:00",
+      "mem_info_gtt_used": 75591424409.0,
+      "usage_frac_T": 0.7999999999936501
+    },
+    {
+      "ts": 1766100052.0,
+      "ts_iso": "2025-12-18T23:20:52+00:00",
+      "mem_info_gtt_used": 75591424409.0,
+      "usage_frac_T": 0.7999999999936501
+    },
+    {
+      "ts": 1766100053.0,
+      "ts_iso": "2025-12-18T23:20:53+00:00",
+      "mem_info_gtt_used": 75591424409.0,
+      "usage_frac_T": 0.7999999999936501
+    },
+    {
+      "ts": 1766100054.0,
+      "ts_iso": "2025-12-18T23:20:54+00:00",
+      "mem_info_gtt_used": 75591424409.0,
+      "usage_frac_T": 0.7999999999936501
+    },
+    {
+      "ts": 1766100055.0,
+      "ts_iso": "2025-12-18T23:20:55+00:00",
+      "mem_info_gtt_used": 75591424409.0,
+      "usage_frac_T": 0.7999999999936501
+    },
+    {
+      "ts": 1766100056.0,
+      "ts_iso": "2025-12-18T23:20:56+00:00",
+      "mem_info_gtt_used": 75591424409.0,
+      "usage_frac_T": 0.7999999999936501
+    }
+  ],
+  "transitions": [
+    {
+      "ts": 1766100010.0,
+      "from_raw": "kNormal",
+      "to_raw": "kWatch",
+      "from": "NORMAL",
+      "to": "WATCH",
+      "used_frac_logged": 0.87,
+      "psi_some": 0.1,
+      "raw_line": "2025-12-18 18:20:10 [INFO] [memory] event=pressure_rung from=kNormal to=kWatch used_frac=0.87 psi_some=0.10",
+      "ts_iso": "2025-12-18T23:20:10+00:00"
+    },
+    {
+      "ts": 1766100020.0,
+      "from_raw": "kWatch",
+      "to_raw": "kShed1",
+      "from": "WATCH",
+      "to": "SHED_1",
+      "used_frac_logged": 0.93,
+      "psi_some": 0.1,
+      "raw_line": "2025-12-18 18:20:20 [INFO] [memory] event=pressure_rung from=kWatch to=kShed1 used_frac=0.93 psi_some=0.10",
+      "ts_iso": "2025-12-18T23:20:20+00:00"
+    },
+    {
+      "ts": 1766100030.0,
+      "from_raw": "kShed1",
+      "to_raw": "kShed2",
+      "from": "SHED_1",
+      "to": "SHED_2",
+      "used_frac_logged": 0.96,
+      "psi_some": 0.1,
+      "raw_line": "2025-12-18 18:20:30 [INFO] [memory] event=pressure_rung from=kShed1 to=kShed2 used_frac=0.96 psi_some=0.10",
+      "ts_iso": "2025-12-18T23:20:30+00:00"
+    },
+    {
+      "ts": 1766100051.0,
+      "from_raw": "kShed2",
+      "to_raw": "kWatch",
+      "from": "SHED_2",
+      "to": "WATCH",
+      "used_frac_logged": 0.8,
+      "psi_some": 0.1,
+      "raw_line": "2025-12-18 18:20:51 [INFO] [memory] event=pressure_rung from=kShed2 to=kWatch used_frac=0.80 psi_some=0.10",
+      "ts_iso": "2025-12-18T23:20:51+00:00"
+    }
+  ],
+  "dwell_intervals": [
+    {
+      "rung": "NORMAL",
+      "start_ts": 1766100000.0,
+      "end_ts": 1766100010.0,
+      "duration_s": 10.0
+    },
+    {
+      "rung": "WATCH",
+      "start_ts": 1766100010.0,
+      "end_ts": 1766100020.0,
+      "duration_s": 10.0
+    },
+    {
+      "rung": "SHED_1",
+      "start_ts": 1766100020.0,
+      "end_ts": 1766100030.0,
+      "duration_s": 10.0
+    },
+    {
+      "rung": "SHED_2",
+      "start_ts": 1766100030.0,
+      "end_ts": 1766100051.0,
+      "duration_s": 21.0
+    },
+    {
+      "rung": "WATCH",
+      "start_ts": 1766100051.0,
+      "end_ts": 1766100056.0,
+      "duration_s": 5.0,
+      "open_ended": true
+    }
+  ],
+  "events": [
+    {
+      "kind": "entry",
+      "ts": 1766100010.0,
+      "from": "NORMAL",
+      "to": "WATCH",
+      "classification": "ENTRY_CORROBORATED",
+      "evidence": {
+        "join_window_samples": 5,
+        "threshold": 0.85,
+        "corroborated": true
+      }
+    },
+    {
+      "kind": "entry",
+      "ts": 1766100020.0,
+      "from": "WATCH",
+      "to": "SHED_1",
+      "classification": "ENTRY_CORROBORATED",
+      "evidence": {
+        "join_window_samples": 5,
+        "threshold": 0.92,
+        "corroborated": true
+      }
+    },
+    {
+      "kind": "entry",
+      "ts": 1766100030.0,
+      "from": "SHED_1",
+      "to": "SHED_2",
+      "classification": "ENTRY_CORROBORATED",
+      "evidence": {
+        "join_window_samples": 5,
+        "threshold": 0.95,
+        "corroborated": true
+      }
+    },
+    {
+      "kind": "exit",
+      "ts": 1766100051.0,
+      "from": "SHED_2",
+      "to": "WATCH",
+      "classification": "EXIT_BY_TERMINATION",
+      "evidence": {
+        "E1_usage_below_exit_threshold": true,
+        "E2_min_dwell": true,
+        "E3_run_alive_after": false,
+        "E3_sampler_ok": false,
+        "E3_progress_ok": false,
+        "E4_not_termination": false,
+        "termination_reasons": [
+          "last_sampler_row_in_window",
+          "shutdown_log_line",
+          "manifest_t_run_end"
+        ],
+        "paired_entry_ts": 1766100030.0
+      }
+    }
+  ],
+  "unlogged_usage_crossings": [],
+  "shed1_exit_satisfied_by_direct_descent": false
+}

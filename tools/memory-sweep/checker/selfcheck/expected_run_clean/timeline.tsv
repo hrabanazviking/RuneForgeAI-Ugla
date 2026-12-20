@@ -1,0 +1,161 @@
+kind	ts_epoch	ts_iso	from_rung	to_rung	usage_frac_T	classification	detail
+sampler_row	1766100000.0	2025-12-18T23:20:00+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100001.0	2025-12-18T23:20:01+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100002.0	2025-12-18T23:20:02+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100003.0	2025-12-18T23:20:03+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100004.0	2025-12-18T23:20:04+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100005.0	2025-12-18T23:20:05+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100006.0	2025-12-18T23:20:06+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100007.0	2025-12-18T23:20:07+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100008.0	2025-12-18T23:20:08+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100009.0	2025-12-18T23:20:09+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100010.0	2025-12-18T23:20:10+00:00			0.87		mem_info_gtt_used=82205674045.0
+sampler_row	1766100011.0	2025-12-18T23:20:11+00:00			0.87		mem_info_gtt_used=82205674045.0
+sampler_row	1766100012.0	2025-12-18T23:20:12+00:00			0.87		mem_info_gtt_used=82205674045.0
+sampler_row	1766100013.0	2025-12-18T23:20:13+00:00			0.87		mem_info_gtt_used=82205674045.0
+sampler_row	1766100014.0	2025-12-18T23:20:14+00:00			0.87		mem_info_gtt_used=82205674045.0
+sampler_row	1766100015.0	2025-12-18T23:20:15+00:00			0.87		mem_info_gtt_used=82205674045.0
+sampler_row	1766100016.0	2025-12-18T23:20:16+00:00			0.87		mem_info_gtt_used=82205674045.0
+sampler_row	1766100017.0	2025-12-18T23:20:17+00:00			0.87		mem_info_gtt_used=82205674045.0
+sampler_row	1766100018.0	2025-12-18T23:20:18+00:00			0.87		mem_info_gtt_used=82205674045.0
+sampler_row	1766100019.0	2025-12-18T23:20:19+00:00			0.87		mem_info_gtt_used=82205674045.0
+sampler_row	1766100020.0	2025-12-18T23:20:20+00:00			0.93		mem_info_gtt_used=87875030876.0
+sampler_row	1766100021.0	2025-12-18T23:20:21+00:00			0.93		mem_info_gtt_used=87875030876.0
+sampler_row	1766100022.0	2025-12-18T23:20:22+00:00			0.93		mem_info_gtt_used=87875030876.0
+sampler_row	1766100023.0	2025-12-18T23:20:23+00:00			0.93		mem_info_gtt_used=87875030876.0
+sampler_row	1766100024.0	2025-12-18T23:20:24+00:00			0.93		mem_info_gtt_used=87875030876.0
+sampler_row	1766100025.0	2025-12-18T23:20:25+00:00			0.93		mem_info_gtt_used=87875030876.0
+sampler_row	1766100026.0	2025-12-18T23:20:26+00:00			0.93		mem_info_gtt_used=87875030876.0
+sampler_row	1766100027.0	2025-12-18T23:20:27+00:00			0.93		mem_info_gtt_used=87875030876.0
+sampler_row	1766100028.0	2025-12-18T23:20:28+00:00			0.93		mem_info_gtt_used=87875030876.0
+sampler_row	1766100029.0	2025-12-18T23:20:29+00:00			0.93		mem_info_gtt_used=87875030876.0
+sampler_row	1766100030.0	2025-12-18T23:20:30+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100031.0	2025-12-18T23:20:31+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100032.0	2025-12-18T23:20:32+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100033.0	2025-12-18T23:20:33+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100034.0	2025-12-18T23:20:34+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100035.0	2025-12-18T23:20:35+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100036.0	2025-12-18T23:20:36+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100037.0	2025-12-18T23:20:37+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100038.0	2025-12-18T23:20:38+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100039.0	2025-12-18T23:20:39+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100040.0	2025-12-18T23:20:40+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100041.0	2025-12-18T23:20:41+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100042.0	2025-12-18T23:20:42+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100043.0	2025-12-18T23:20:43+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100044.0	2025-12-18T23:20:44+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100045.0	2025-12-18T23:20:45+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100046.0	2025-12-18T23:20:46+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100047.0	2025-12-18T23:20:47+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100048.0	2025-12-18T23:20:48+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100049.0	2025-12-18T23:20:49+00:00			0.96		mem_info_gtt_used=90709709291.0
+sampler_row	1766100050.0	2025-12-18T23:20:50+00:00			0.9		mem_info_gtt_used=85040352460.0
+sampler_row	1766100051.0	2025-12-18T23:20:51+00:00			0.86		mem_info_gtt_used=81260781240.0
+sampler_row	1766100052.0	2025-12-18T23:20:52+00:00			0.84		mem_info_gtt_used=79370995630.0
+sampler_row	1766100053.0	2025-12-18T23:20:53+00:00			0.83		mem_info_gtt_used=78426102824.0
+sampler_row	1766100054.0	2025-12-18T23:20:54+00:00			0.82		mem_info_gtt_used=77481210019.0
+sampler_row	1766100055.0	2025-12-18T23:20:55+00:00			0.8		mem_info_gtt_used=75591424409.0
+sampler_row	1766100056.0	2025-12-18T23:20:56+00:00			0.8		mem_info_gtt_used=75591424409.0
+sampler_row	1766100057.0	2025-12-18T23:20:57+00:00			0.8		mem_info_gtt_used=75591424409.0
+sampler_row	1766100058.0	2025-12-18T23:20:58+00:00			0.8		mem_info_gtt_used=75591424409.0
+sampler_row	1766100059.0	2025-12-18T23:20:59+00:00			0.8		mem_info_gtt_used=75591424409.0
+sampler_row	1766100060.0	2025-12-18T23:21:00+00:00			0.8		mem_info_gtt_used=75591424409.0
+sampler_row	1766100061.0	2025-12-18T23:21:01+00:00			0.8		mem_info_gtt_used=75591424409.0
+sampler_row	1766100062.0	2025-12-18T23:21:02+00:00			0.8		mem_info_gtt_used=75591424409.0
+sampler_row	1766100063.0	2025-12-18T23:21:03+00:00			0.8		mem_info_gtt_used=75591424409.0
+sampler_row	1766100064.0	2025-12-18T23:21:04+00:00			0.8		mem_info_gtt_used=75591424409.0
+sampler_row	1766100065.0	2025-12-18T23:21:05+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100066.0	2025-12-18T23:21:06+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100067.0	2025-12-18T23:21:07+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100068.0	2025-12-18T23:21:08+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100069.0	2025-12-18T23:21:09+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100070.0	2025-12-18T23:21:10+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100071.0	2025-12-18T23:21:11+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100072.0	2025-12-18T23:21:12+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100073.0	2025-12-18T23:21:13+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100074.0	2025-12-18T23:21:14+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100075.0	2025-12-18T23:21:15+00:00			0.76		mem_info_gtt_used=71811853189.0
+sampler_row	1766100076.0	2025-12-18T23:21:16+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100077.0	2025-12-18T23:21:17+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100078.0	2025-12-18T23:21:18+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100079.0	2025-12-18T23:21:19+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100080.0	2025-12-18T23:21:20+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100081.0	2025-12-18T23:21:21+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100082.0	2025-12-18T23:21:22+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100083.0	2025-12-18T23:21:23+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100084.0	2025-12-18T23:21:24+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100085.0	2025-12-18T23:21:25+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100086.0	2025-12-18T23:21:26+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100087.0	2025-12-18T23:21:27+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100088.0	2025-12-18T23:21:28+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100089.0	2025-12-18T23:21:29+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100090.0	2025-12-18T23:21:30+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100091.0	2025-12-18T23:21:31+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100092.0	2025-12-18T23:21:32+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100093.0	2025-12-18T23:21:33+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100094.0	2025-12-18T23:21:34+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100095.0	2025-12-18T23:21:35+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100096.0	2025-12-18T23:21:36+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100097.0	2025-12-18T23:21:37+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100098.0	2025-12-18T23:21:38+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100099.0	2025-12-18T23:21:39+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100100.0	2025-12-18T23:21:40+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100101.0	2025-12-18T23:21:41+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100102.0	2025-12-18T23:21:42+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100103.0	2025-12-18T23:21:43+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100104.0	2025-12-18T23:21:44+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100105.0	2025-12-18T23:21:45+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100106.0	2025-12-18T23:21:46+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100107.0	2025-12-18T23:21:47+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100108.0	2025-12-18T23:21:48+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100109.0	2025-12-18T23:21:49+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100110.0	2025-12-18T23:21:50+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100111.0	2025-12-18T23:21:51+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100112.0	2025-12-18T23:21:52+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100113.0	2025-12-18T23:21:53+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100114.0	2025-12-18T23:21:54+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100115.0	2025-12-18T23:21:55+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100116.0	2025-12-18T23:21:56+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100117.0	2025-12-18T23:21:57+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100118.0	2025-12-18T23:21:58+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100119.0	2025-12-18T23:21:59+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100120.0	2025-12-18T23:22:00+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100121.0	2025-12-18T23:22:01+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100122.0	2025-12-18T23:22:02+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100123.0	2025-12-18T23:22:03+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100124.0	2025-12-18T23:22:04+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100125.0	2025-12-18T23:22:05+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100126.0	2025-12-18T23:22:06+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100127.0	2025-12-18T23:22:07+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100128.0	2025-12-18T23:22:08+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100129.0	2025-12-18T23:22:09+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100130.0	2025-12-18T23:22:10+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100131.0	2025-12-18T23:22:11+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100132.0	2025-12-18T23:22:12+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100133.0	2025-12-18T23:22:13+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100134.0	2025-12-18T23:22:14+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100135.0	2025-12-18T23:22:15+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100136.0	2025-12-18T23:22:16+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100137.0	2025-12-18T23:22:17+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100138.0	2025-12-18T23:22:18+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100139.0	2025-12-18T23:22:19+00:00			0.5		mem_info_gtt_used=47244640256.0
+sampler_row	1766100140.0	2025-12-18T23:22:20+00:00			0.5		mem_info_gtt_used=47244640256.0
+transition	1766100010.0	2025-12-18T23:20:10+00:00	NORMAL	WATCH	0.87	LOGGED_TRANSITION	spelling_from=NORMAL spelling_to=WATCH
+transition	1766100020.0	2025-12-18T23:20:20+00:00	WATCH	SHED_1	0.93	LOGGED_TRANSITION	spelling_from=WATCH spelling_to=SHED_1
+transition	1766100030.0	2025-12-18T23:20:30+00:00	SHED_1	SHED_2	0.96	LOGGED_TRANSITION	spelling_from=SHED_1 spelling_to=SHED_2
+transition	1766100055.0	2025-12-18T23:20:55+00:00	SHED_2	SHED_1	0.8	LOGGED_TRANSITION	spelling_from=SHED_2 spelling_to=SHED_1
+transition	1766100065.0	2025-12-18T23:21:05+00:00	SHED_1	WATCH	0.76	LOGGED_TRANSITION	spelling_from=SHED_1 spelling_to=WATCH
+transition	1766100076.0	2025-12-18T23:21:16+00:00	WATCH	NORMAL	0.5	LOGGED_TRANSITION	spelling_from=WATCH spelling_to=NORMAL
+dwell	1766100000.0	2025-12-18T23:20:00+00:00	NORMAL			DWELL duration_s=10.0	end_ts=1766100010.0
+dwell	1766100010.0	2025-12-18T23:20:10+00:00	WATCH			DWELL duration_s=10.0	end_ts=1766100020.0
+dwell	1766100020.0	2025-12-18T23:20:20+00:00	SHED_1			DWELL duration_s=10.0	end_ts=1766100030.0
+dwell	1766100030.0	2025-12-18T23:20:30+00:00	SHED_2			DWELL duration_s=25.0	end_ts=1766100055.0
+dwell	1766100055.0	2025-12-18T23:20:55+00:00	SHED_1			DWELL duration_s=10.0	end_ts=1766100065.0
+dwell	1766100065.0	2025-12-18T23:21:05+00:00	WATCH			DWELL duration_s=11.0	end_ts=1766100076.0
+dwell	1766100076.0	2025-12-18T23:21:16+00:00	NORMAL			DWELL duration_s=64.0	end_ts=1766100140.0
+event	1766100010.0	2025-12-18T23:20:10+00:00	NORMAL	WATCH		ENTRY_CORROBORATED	{"join_window_samples": 5, "threshold": 0.85, "corroborated": true}
+event	1766100020.0	2025-12-18T23:20:20+00:00	WATCH	SHED_1		ENTRY_CORROBORATED	{"join_window_samples": 5, "threshold": 0.92, "corroborated": true}
+event	1766100030.0	2025-12-18T23:20:30+00:00	SHED_1	SHED_2		ENTRY_CORROBORATED	{"join_window_samples": 5, "threshold": 0.95, "corroborated": true}
+event	1766100055.0	2025-12-18T23:20:55+00:00	SHED_2	SHED_1		EXIT_COUNTED	{"E1_usage_below_exit_threshold": true, "E2_min_dwell": true, "E3_run_alive_after": true, "E3_sampler_ok": true, "E3_progress_ok": true, "E4_not_termination": true, "termination_reasons": [], "paired_entry_ts": 1766100030.0}
+event	1766100065.0	2025-12-18T23:21:05+00:00	SHED_1	WATCH		EXIT_COUNTED	{"E1_usage_below_exit_threshold": true, "E2_min_dwell": true, "E3_run_alive_after": true, "E3_sampler_ok": true, "E3_progress_ok": true, "E4_not_termination": true, "termination_reasons": [], "paired_entry_ts": 1766100055.0}
+event	1766100076.0	2025-12-18T23:21:16+00:00	WATCH	NORMAL		EXIT_COUNTED	{"E1_usage_below_exit_threshold": true, "E2_min_dwell": true, "E3_run_alive_after": true, "E3_sampler_ok": true, "E3_progress_ok": true, "E4_not_termination": true, "termination_reasons": [], "paired_entry_ts": 1766100065.0}

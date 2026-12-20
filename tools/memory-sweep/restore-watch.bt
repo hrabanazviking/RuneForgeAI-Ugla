@@ -1,0 +1,28 @@
+#!/usr/bin/env bpftrace
+/* restore-watch.bt -- MC8-W09 primary script, wired into the MC9 sweep
+ * harness by MC9-R5 (2026-12-19, main-chat ruling 1). Per-second
+ * svm_range_restore_work invocation counts + total duration, plus
+ * userptr worker counts. Aggregates only; prints and clears once per
+ * second. No stacks. NOTE: the printed ts is CLOCK_MONOTONIC
+ * (uptime) seconds -- bpftrace nsecs is boot-relative; merge_restore.py
+ * converts to epoch via the boot offset. A missing probe must read unavailable, never 0:
+ * the harness preflight resolves both probes before any run. */
+kprobe:svm_range_restore_work
+{
+  @rs_start[tid] = nsecs;
+  @rs_calls++;
+}
+kretprobe:svm_range_restore_work
+{
+  $s = @rs_start[tid];
+  if ($s) { @rs_ns += nsecs - $s; delete(@rs_start[tid]); }
+}
+kprobe:amdgpu_amdkfd_restore_userptr_worker { @up_calls++; }
+interval:s:1
+{
+  $epoch_s = (int64)(nsecs / 1000000000);
+  printf("ts=%ld restore_calls=%ld restore_ns=%ld userptr_calls=%ld\n",
+         $epoch_s, @rs_calls, @rs_ns, @up_calls);
+  clear(@rs_calls); clear(@rs_ns); clear(@up_calls);
+}
+END { clear(@rs_start); }

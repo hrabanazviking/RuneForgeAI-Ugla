@@ -1,0 +1,6 @@
+The following is a long archive of survey records. Read it carefully; you will be asked about one specific record afterwards.
+
+Record 0: The archive entry number 0 records the survey marker AMBER-1000 and notes that the northern survey party passed this point on day 1 of the expedition, finding the ground firm and the weather clear.
+Record 1: The archive entry number 1 records the survey marker BASALT
+Question: In Record 7, what is the full survey marker (the word and number joined by a hyphen)? Answer with only the survey marker, nothing else.
+Answer:

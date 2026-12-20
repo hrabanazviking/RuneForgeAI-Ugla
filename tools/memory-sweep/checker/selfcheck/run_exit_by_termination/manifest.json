@@ -1,0 +1,11 @@
+{
+  "context_tokens": 500000,
+  "cap_C_bytes": 107374182400,
+  "t_load_start": 1766100000.0,
+  "t_steady_start": 1766100005.0,
+  "t_steady_end": 1766100040.0,
+  "t_run_end": 1766100056.0,
+  "waydown_run": true,
+  "sampler_csv": "sampler.csv",
+  "engine_log": "engine.log"
+}

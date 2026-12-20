@@ -1,0 +1,89 @@
+{
+  "model": "/mnt/vault/models/gguf/Qwen4-35B-A3B-Heretic-Q8_0.gguf",
+  "model_bytes": 59402710752,
+  "tokenizer": {
+    "source": "GGUF-embedded tokenizer.ggml.*",
+    "vocab": 248320,
+    "merges": 247587,
+    "pre": "qwen4",
+    "counter": "gufo QwenTokenizer::CreateFromGguf (w6_tok_tool, reference_probe --tokenize-only pattern)",
+    "add_bos": false,
+    "add_eos": false
+  },
+  "generator": {
+    "script": "gen_fixtures.py",
+    "script_sha256": "ecad7988214497fdac86aaa9b4de4736518359c86496fe1ca06b89bb6199db37",
+    "derived_from": "/home/volmarr/src/gufo-sr8-soak/gen_prompt.py",
+    "seed_params": {
+      "target_rec": 7,
+      "oracle_marker": "HARROW-1007"
+    }
+  },
+  "fixtures": [
+    {
+      "name": "32k",
+      "file": "prompt_032768.txt",
+      "path": "prompt_032768.txt",
+      "target_tokens": 32768,
+      "counted_tokens": 32768,
+      "bytes": 129928,
+      "sha256": "7ea88ff27f163a573bfaac226f05ee1ac8092bedf6ce9b3a9dd4d45f52305c1b",
+      "records_approx": 610,
+      "oracle_tail_included": true,
+      "server_verified_tokens": "PENDING",
+      "oracle_answer_included": true
+    },
+    {
+      "name": "128k",
+      "file": "prompt_131072.txt",
+      "path": "prompt_131072.txt",
+      "target_tokens": 131072,
+      "counted_tokens": 131072,
+      "bytes": 509502,
+      "sha256": "43964157024ccf6900e9d1429250e507f7e37401a166f4742dd1331f5bb7ced4",
+      "records_approx": 2377,
+      "oracle_tail_included": true,
+      "server_verified_tokens": "PENDING",
+      "oracle_answer_included": true
+    },
+    {
+      "name": "262k",
+      "file": "prompt_262144.txt",
+      "path": "prompt_262144.txt",
+      "target_tokens": 262144,
+      "counted_tokens": 262144,
+      "bytes": 1012701,
+      "sha256": "901098ba3df1b41e99675b4fff243df7e2ca48419e79acc1a9832486a3394cae",
+      "records_approx": 4715,
+      "oracle_tail_included": true,
+      "server_verified_tokens": "PENDING",
+      "oracle_answer_included": true
+    },
+    {
+      "name": "500k",
+      "file": "prompt_500000.txt",
+      "path": "prompt_500000.txt",
+      "target_tokens": 500000,
+      "counted_tokens": 500000,
+      "bytes": 1925771,
+      "sha256": "9280afe5173ce9f7d26d9fd9711d691ece0ace3caf462cb48a98eeda8ce61e6d",
+      "records_approx": 8956,
+      "oracle_tail_included": true,
+      "server_verified_tokens": "PENDING",
+      "oracle_answer_included": true
+    },
+    {
+      "name": "short",
+      "file": "prompt_short0128.txt",
+      "path": "prompt_short0128.txt",
+      "target_tokens": 128,
+      "counted_tokens": 128,
+      "bytes": 558,
+      "sha256": "3094bc03ed1bd700720080698ce3ff2eeca81ab5a23873268c9af7500d3bf938",
+      "records_approx": 3,
+      "oracle_tail_included": true,
+      "server_verified_tokens": "PENDING",
+      "oracle_answer_included": false
+    }
+  ]
+}

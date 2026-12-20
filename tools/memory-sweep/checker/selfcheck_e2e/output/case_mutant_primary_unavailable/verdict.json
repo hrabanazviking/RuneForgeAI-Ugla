@@ -1,0 +1,150 @@
+{
+  "sweep_dir": "/home/volmarr/src/gufo-f16-bench/memory-campaign/mc9/checker/selfcheck_e2e/case_mutant_primary_unavailable",
+  "config_source": "case_mutant_primary_unavailable/sweep.env",
+  "parameters": {
+    "BASELINE_WARMUP_S": 30.0,
+    "BASE_TOL_ABS": 5.0,
+    "BASE_TOL_MULT": 1.5,
+    "COVERAGE_MIN": 0.95,
+    "EXIT_CONFIRM_SAMPLES": 3.0,
+    "FLAT_DRIFT_FRAC": 0.5,
+    "FLAT_LEVEL_ABS": 5.0,
+    "FLAT_LEVEL_MULT": 1.5,
+    "FLAT_SLOPE_PER_S": 0.05,
+    "GAP_MAX_S": 3.0,
+    "JOIN_TOL_S": 2.0,
+    "MIN_DWELL_S": 10.0,
+    "MIN_STEADY_S": 60.0,
+    "PARAMS_RATIFIED": 0,
+    "POST_EXIT_CONTINUATION_S": 30.0,
+    "POST_TRIM_WINDOW_S": 60.0,
+    "RETURN_SUSTAIN_FRAC": 0.95,
+    "RISE_ABS": 10.0,
+    "RISE_FACTOR": 2.0,
+    "RISE_FLOOR_ABS": 5.0,
+    "RISE_SUSTAIN_S": 30.0,
+    "SMOOTH_MIN_VALID": 4.0,
+    "SMOOTH_W_S": 5.0,
+    "THRASH_PER_S": 50.0,
+    "THRASH_SUSTAIN_S": 5.0,
+    "TRIM_SETTLE_S": 30.0,
+    "XCHECK_FACTOR": 3.0,
+    "XCHECK_FLOOR": 5.0
+  },
+  "flags": [
+    "PRIMARY_UNAVAILABLE:128k",
+    "PRIMARY_UNAVAILABLE:262k",
+    "PRIMARY_UNAVAILABLE:32k",
+    "PRIMARY_UNAVAILABLE:500k",
+    "THRASH_BINDING_UNRATIFIED",
+    "UNRATIFIED_PARAMETERS"
+  ],
+  "overall": "INCONCLUSIVE",
+  "criteria": [
+    {
+      "name": "flat_low_end",
+      "verdict": "INCONCLUSIVE",
+      "numbers": {
+        "baseline": {
+          "reason": "PRIMARY_UNAVAILABLE"
+        },
+        "per_run": {
+          "32k": {},
+          "128k": {}
+        }
+      },
+      "notes": [
+        "32k:PRIMARY_UNAVAILABLE",
+        "128k:PRIMARY_UNAVAILABLE"
+      ],
+      "flags": [],
+      "reason": null
+    },
+    {
+      "name": "nonlinear_rise_262k",
+      "verdict": "INCONCLUSIVE",
+      "numbers": {
+        "flat_verdict": "INCONCLUSIVE"
+      },
+      "notes": [
+        "PRIMARY_UNAVAILABLE",
+        "run:32k"
+      ],
+      "flags": [],
+      "reason": null
+    },
+    {
+      "name": "shed_entry_exit",
+      "verdict": "INCONCLUSIVE",
+      "numbers": {
+        "source": "raw csv/log",
+        "note": "MC9-R F5/R2 ruling"
+      },
+      "notes": [
+        "PRIMARY_UNAVAILABLE"
+      ],
+      "reason": "PRIMARY_UNAVAILABLE",
+      "flags": []
+    },
+    {
+      "name": "post_trim_return",
+      "verdict": "INCONCLUSIVE",
+      "numbers": {},
+      "notes": [
+        "BASELINE_UNDEFINED"
+      ],
+      "reason": "BASELINE_UNDEFINED",
+      "flags": []
+    }
+  ],
+  "runs": {
+    "128k": {
+      "dir": "case_mutant_primary_unavailable/128k",
+      "csv": "case_mutant_primary_unavailable/128k/sampler.csv",
+      "errors": [],
+      "missing_manifest_fields": [],
+      "primary_source": "per_s",
+      "n_rows": 701,
+      "n_duplicate_ts": 0
+    },
+    "262k": {
+      "dir": "case_mutant_primary_unavailable/262k",
+      "csv": "case_mutant_primary_unavailable/262k/sampler.csv",
+      "errors": [],
+      "missing_manifest_fields": [],
+      "primary_source": "per_s",
+      "n_rows": 701,
+      "n_duplicate_ts": 0
+    },
+    "32k": {
+      "dir": "case_mutant_primary_unavailable/32k",
+      "csv": "case_mutant_primary_unavailable/32k/sampler.csv",
+      "errors": [],
+      "missing_manifest_fields": [],
+      "primary_source": "per_s",
+      "n_rows": 701,
+      "n_duplicate_ts": 0
+    },
+    "500k": {
+      "dir": "case_mutant_primary_unavailable/500k",
+      "csv": "case_mutant_primary_unavailable/500k/sampler.csv",
+      "errors": [],
+      "missing_manifest_fields": [],
+      "primary_source": "per_s",
+      "n_rows": 701,
+      "n_duplicate_ts": 0
+    }
+  },
+  "load_notes": [],
+  "reporter": "report.py (W12)",
+  "what_would_change": [
+    "Criterion flat_low_end is INCONCLUSIVE (32k:PRIMARY_UNAVAILABLE; 128k:PRIMARY_UNAVAILABLE) -- the overall verdict cannot become PASS until this criterion is judged PASS on supplied evidence.",
+    "Criterion nonlinear_rise_262k is INCONCLUSIVE (PRIMARY_UNAVAILABLE; run:32k) -- the overall verdict cannot become PASS until this criterion is judged PASS on supplied evidence.",
+    "Criterion shed_entry_exit is INCONCLUSIVE (PRIMARY_UNAVAILABLE) -- the overall verdict cannot become PASS until this criterion is judged PASS on supplied evidence.",
+    "Criterion post_trim_return is INCONCLUSIVE (BASELINE_UNDEFINED) -- the overall verdict cannot become PASS until this criterion is judged PASS on supplied evidence.",
+    "Criterion post_trim_return: deciding numbers are ABSENT in the supplied result; supplying them (with run id, file and segment sources) could change this verdict.",
+    "One or more counters/inputs were reported 'unavailable' in the supplied results; if those counters become available and the affected criteria are re-judged, this verdict could change.",
+    "Unratified-parameter / unratified-binding flags are present (see flags); MC8 ratification (W5 spec sect.9) could change how the criteria are judged.",
+    "Trim / log-source material is referenced as missing or pending: the trim log pattern and related log sources are MC6-owned (W5 spec sect.9); until they are supplied/ratified, criteria depending on them cannot rise above INCONCLUSIVE."
+  ]
+}

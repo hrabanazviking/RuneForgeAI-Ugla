@@ -1,0 +1,11 @@
+{
+  "e": [
+    "PASS",
+    "OK"
+  ],
+  "f": [
+    "INCONCLUSIVE",
+    "NO_LOG_SOURCE"
+  ],
+  "baseline_B": 2.0
+}

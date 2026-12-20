@@ -1,0 +1,6 @@
+function(add_w6_tok_tool)
+  add_executable(w6_tok_tool EXCLUDE_FROM_ALL "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tok_tool.cpp")
+  target_include_directories(w6_tok_tool PRIVATE "${PROJECT_SOURCE_DIR}")
+  target_link_libraries(w6_tok_tool PRIVATE gufo_qwen_text gufo_core)
+endfunction()
+cmake_language(DEFER CALL add_w6_tok_tool)

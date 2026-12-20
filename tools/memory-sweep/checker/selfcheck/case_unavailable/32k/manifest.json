@@ -1,0 +1,13 @@
+{
+  "label": "32k",
+  "context_tokens": 32768,
+  "cap_C_bytes": 137438953472,
+  "t_load_start": 1700000060.0,
+  "t_steady_start": 1700000120.0,
+  "t_steady_end": 1700000300.0,
+  "t_run_end": 1700000360.0,
+  "waydown_run": false,
+  "trim_log_pattern": "SYNTHETIC_TRIM",
+  "sampler_csv": "sampler.csv",
+  "engine_log": "engine.log"
+}

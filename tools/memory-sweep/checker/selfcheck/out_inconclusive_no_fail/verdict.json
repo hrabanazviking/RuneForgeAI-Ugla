@@ -1,0 +1,79 @@
+{
+  "schema": "mc9.verdict/1",
+  "generated_by": "checker/report.py (W12, MC9) -- renders and aggregates only; no threshold logic",
+  "sweep_id": "selfcheck-inconclusive",
+  "label": "tool validation only, not ladder evidence -- synthetic fixture (W12 self-check)",
+  "overall_verdict": "INCONCLUSIVE",
+  "aggregation_rule": "overall PASS only if every judged criterion PASSes; any FAIL -> overall FAIL; INCONCLUSIVE/NOT_EVALUATED with no FAIL -> overall INCONCLUSIVE (never PASS)",
+  "criteria": [
+    {
+      "name": "flat_low_end",
+      "verdict": "PASS",
+      "numbers": {
+        "baseline_B": {
+          "value": 2.1,
+          "source": {
+            "run_id": "syn-32k",
+            "file": "syn-32k.csv",
+            "segment": "STEADY'"
+          }
+        }
+      },
+      "numbers_status": "present",
+      "notes": [
+        "synthetic"
+      ],
+      "flags": []
+    },
+    {
+      "name": "nonlinear_rise_262k",
+      "verdict": "INCONCLUSIVE",
+      "numbers": {},
+      "numbers_status": "ABSENT",
+      "notes": [
+        "synthetic: primary counter unavailable for the run; trim log pattern pending MC6 ratification"
+      ],
+      "flags": [],
+      "reason": "PRIMARY_UNAVAILABLE"
+    },
+    {
+      "name": "post_trim_return",
+      "verdict": "NOT_EVALUATED",
+      "numbers": {},
+      "numbers_status": "ABSENT",
+      "notes": [
+        "synthetic: not evaluated"
+      ],
+      "flags": []
+    }
+  ],
+  "config_snapshot": {
+    "CAP_C_bytes": 137438953472,
+    "T_bytes": 120000000000,
+    "S_bytes": 131000000000
+  },
+  "run_manifests": [
+    {
+      "run_id": "syn-500k",
+      "waydown_run": true,
+      "flags": [
+        "yarn_serve=unverified"
+      ]
+    }
+  ],
+  "timelines": "ABSENT",
+  "flags": [
+    "yarn_serve=unverified",
+    "UNRATIFIED_PARAMETERS"
+  ],
+  "what_would_change": [
+    "Criterion nonlinear_rise_262k is INCONCLUSIVE (PRIMARY_UNAVAILABLE) -- the overall verdict cannot become PASS until this criterion is judged PASS on supplied evidence.",
+    "Criterion nonlinear_rise_262k: deciding numbers are ABSENT in the supplied result; supplying them (with run id, file and segment sources) could change this verdict.",
+    "Criterion post_trim_return is NOT_EVALUATED (synthetic: not evaluated) -- the overall verdict cannot become PASS until this criterion is judged PASS on supplied evidence.",
+    "Criterion post_trim_return: deciding numbers are ABSENT in the supplied result; supplying them (with run id, file and segment sources) could change this verdict.",
+    "One or more counters/inputs were reported 'unavailable' in the supplied results; if those counters become available and the affected criteria are re-judged, this verdict could change.",
+    "Unratified-parameter / unratified-binding flags are present (see flags); MC8 ratification (W5 spec sect.9) could change how the criteria are judged.",
+    "Trim / log-source material is referenced as missing or pending: the trim log pattern and related log sources are MC6-owned (W5 spec sect.9); until they are supplied/ratified, criteria depending on them cannot rise above INCONCLUSIVE.",
+    "yarn_serve=unverified: this flag from the supplied run material (e.g. the 500k run) is carried verbatim; verifying yarn_serve could change the affected criterion verdict(s)."
+  ]
+}

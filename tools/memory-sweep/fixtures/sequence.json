@@ -1,0 +1,775 @@
+{
+  "failure_semantics": {
+    "FAILED_TO_DESCEND": "If, by a dwell step's timeout (DWELL_TIMEOUT_S=120 s from dwell start), the sampler shows no run of 3 consecutive samples with usage fraction U below the relevant exit threshold (SHED_2 exit 0.85, SHED_1 exit 0.82, WATCH exit 0.78, fractions of T per W5 S6/S8), the harness marks that step FAILED_TO_DESCEND in the manifest (with the last U values), CONTINUES recording, and proceeds to the next scheduled step. The mark is evidence for the checker, not an abort.",
+    "abort_exceptions": "The only aborts are W8's pre-existing safety tripwires (engine process lost, MemAvailable below the sweep.env floor, extreme restore rate). Those stop load for safety, are recorded as status=aborted with abort_reason, and any partial DOWN data from such a run is NOT descent evidence.",
+    "continue_recording": "On FAILED_TO_DESCEND the sampler keeps sampling and the engine log keeps logging; later steps may still descend (a late descent is real evidence). A failed step does not block later depths (never-block-banking, W8 notes).",
+    "never_force_kill": "The harness must NEVER kill, TERM, unload, restart or otherwise end the serve process to make usage fall or to manufacture a rung exit. W5 S6.3 E4: an exit accompanied by termination in (t_x, t_x+30 s] is EXIT_BY_TERMINATION and does not count; a manufactured exit is a false pass. Serve shutdown happens only after the final IDLE probe of a depth run completes, in W8/W3 stop order.",
+    "trim_timing": "On the 524288 run, if the last logged trim falls inside the final IDLE such that TRIM_SETTLE_S + POST_TRIM_WINDOW_S + POST_EXIT_CONTINUATION_S (=120 s) cannot complete before run end, the harness must EXTEND the idle (record idle_extended_s in the manifest) rather than end the run; ending early is FAIL RUN_ENDED_BEFORE_RETURN_PROVEN (W5 S7.3), not a harness shortcut."
+  },
+  "fixture_refs": {
+    "comment": "Referenced by manifest NAME, per W8's fixtures/manifest.tsv contract (columns name,tokens,path,sha256; header row). File names are W4 S3.4's design. Generation status verified on purpleraider 2026-12-19: fixtures/ directory does NOT exist yet - every fixture below is PENDING_GENERATION by W6. This sequence is valid as a design regardless; no fixture may be substituted with a soak-family file (W4 S2.4: none is token-exact for Qwen4).",
+    "fixtures": [
+      {
+        "file": "prompt_032768.txt",
+        "generation_status": "PENDING_GENERATION",
+        "manifest_name": "32k",
+        "target_tokens": 32768
+      },
+      {
+        "file": "prompt_131072.txt",
+        "generation_status": "PENDING_GENERATION",
+        "manifest_name": "128k",
+        "target_tokens": 131072
+      },
+      {
+        "file": "prompt_262144.txt",
+        "generation_status": "PENDING_GENERATION",
+        "manifest_name": "262k",
+        "target_tokens": 262144
+      },
+      {
+        "file": "prompt_500000.txt",
+        "generation_status": "PENDING_GENERATION",
+        "manifest_name": "500k",
+        "note": "Fixture target is 500000 tokens; the SERVE depth/context for this run is 524288 / CONTEXT_524288=532480 with YARN_524288=1 (sweep.env, W16/W8). Do not rename the fixture to 524288.",
+        "target_tokens": 500000
+      },
+      {
+        "file": "prompt_short0128.txt",
+        "generation_status": "PENDING_GENERATION",
+        "manifest_name": "short",
+        "note": "Down-ramp interleave + final 128-token leg + IDLE baseline probe. Same survey-record pattern, oracle-bearing (W4 S3.3).",
+        "target_tokens": 128
+      }
+    ]
+  },
+  "global_timing_constants_s": {
+    "CLOSE_MIN_S": 1,
+    "DOWN_STEADY_MIN_S": 30,
+    "DOWN_STEADY_TIMEOUT_S": 120,
+    "DWELL_MIN_S": 45,
+    "DWELL_TIMEOUT_S": 120,
+    "FINAL_IDLE_MIN_S": 120,
+    "IDLE_PROBE_MIN_S": 15,
+    "UP_STEADY_MIN_S": 60,
+    "UP_WARMUP_DISCARD_S": 30,
+    "justifications": {
+      "DOWN_STEADY_MIN_S=30": "A session opened at the shallower depth must live long enough to be a real occupation of that depth, not a touch: >= MIN_DWELL_S (10) for any rung it enters, plus room for its own exit's 3-sample confirmation in the following dwell, and it equals RISE_SUSTAIN_S (30), the spec's shortest 'sustained, not a spike' window (W5 S5.1). Its exit's 30 s continuation is covered by the NEXT step's 45 s dwell (or by the final IDLE for the last leg).",
+      "DWELL_MIN_S=45": "Must let one rung exit complete load-free: EXIT_CONFIRM_SAMPLES=3 consecutive sub-threshold samples (>=3 s at 1 Hz) + MIN_DWELL_S=10 (W5 S6.3 E1/E2), then POST_EXIT_CONTINUATION_S=30 of proven run-alive after the exit (E3). Worst case exit logs ~3 s into the dwell: 3 + 30 = 33 s < 45 s, leaving 12 s margin for the 2 s log/CSV join tolerance (JOIN_TOL_S) and sampler jitter. The current harness default DOWN_SETTLE_SECONDS=20 is INSUFFICIENT and must not be used for a judged run.",
+      "DWELL_TIMEOUT_S=120": "45 s minimum + 75 s grace for a slow-but-real descent. On expiry the step is marked FAILED_TO_DESCEND (see failure_semantics) and the sequence CONTINUES; the timeout never triggers a kill.",
+      "FINAL_IDLE_MIN_S=120": "Covers W5 S7 post-trim structure with margin: TRIM_SETTLE_S=30 (discard) + POST_TRIM_WINDOW_S=60 (judged return window) + 30 s run-alive beyond the window end (S7.3 requires run-alive at the end of W_post and for POST_EXIT_CONTINUATION_S beyond it). 30 + 60 + 30 = 120 exactly; no part may be shortened. The current harness default IDLE_SECONDS=60 is INSUFFICIENT and must not be used for a judged run."
+    }
+  },
+  "provenance": {
+    "criteria_spec": "W5_METRIC_AND_CRITERIA_SPEC.md (PROPOSAL, pending MC8 ratification; all thresholds below are the W5 S8 proposed defaults and must be re-read from the ratified table at arm time)",
+    "date": "2026-12-19",
+    "fixture_recon": "W4_FIXTURE_RECON.md S3.3/S3.4 (descending reuse of the same fixture files, short interleaves, sr8 sequence.json precedent)",
+    "format_note": "The sr8 precedent sequence.json is a list of [path, max_tokens, kind] triples. This file is a structured superset: same leg order idea, but every step carries action/fixture/min_duration_s/evidence as MC9 tasking requires. W8 needs a small adapter to consume it (see W7_DOWNRAMP_NOTES.md, Required harness changes).",
+    "harness": "W8 m5-sweep.sh + W8_HARNESS_NOTES.md (UP/DOWN/IDLE phases, one gufo serve lifetime per depth; session close = HTTP client disconnect, the only close the serve path exposes)",
+    "worker": "W7, MC9 crew (Ugla Memory Campaign, M5 acceptance-sweep staging)"
+  },
+  "runs": [
+    {
+      "depth_context": 32768,
+      "down_idle_budget_s": {
+        "down_cycles": "1 x (1 + 45 + 30 + 1) = 77",
+        "final_idle": 120,
+        "idle_probe": 15,
+        "total": 212
+      },
+      "down_steps": [
+        {
+          "action": "close_session",
+          "evidence": "Session release begins: HTTP client disconnect ends the deep session while the serve process lives (W8). Starts the descent clock; no exit can count before this.",
+          "fixture": "32k",
+          "min_duration_s": 1,
+          "step": "D32-1",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "Window in which U must fall through WATCH exit (<0.78 T) with 3 consecutive samples (E1 analogue) while the run lives (E3/E4 analogue).",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D32-2",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "The 128-token leg: proves the serve path still serves correctly at minimal context after the deep session closed - descent landed, not crashed.",
+          "fixture": "short",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D32-3",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "Final session closed before IDLE so IDLE is genuinely no-load.",
+          "fixture": "short",
+          "min_duration_s": 1,
+          "step": "D32-4",
+          "timeout_s": 30
+        },
+        {
+          "action": "idle_settle",
+          "evidence": "TRIM_SETTLE_S analogue (W5 S7.2): discard window - release/trim transients belong to the descent, not to the idle state.",
+          "fixture": null,
+          "min_duration_s": 30,
+          "step": "D32-5",
+          "timeout_s": 60
+        },
+        {
+          "action": "idle_window",
+          "evidence": "POST_TRIM_WINDOW_S analogue (W5 S7.3): 60 s of no-load sampler data at returned usage/rate.",
+          "fixture": null,
+          "min_duration_s": 60,
+          "step": "D32-6",
+          "timeout_s": 90
+        },
+        {
+          "action": "idle_alive_tail",
+          "evidence": "POST_EXIT_CONTINUATION_S analogue: run-alive proof beyond the window (sampler still sampling, engine still logging progress). D32-5..D32-7 total 120 s = FINAL_IDLE_MIN_S.",
+          "fixture": null,
+          "min_duration_s": 30,
+          "step": "D32-7",
+          "timeout_s": 60
+        },
+        {
+          "action": "idle_probe",
+          "evidence": "One short baseline probe after IDLE (W8 IDLE shape): a live, correct response at 128 tokens after the full descent + idle.",
+          "fixture": "short",
+          "max_tokens": 32,
+          "min_duration_s": 15,
+          "step": "D32-8",
+          "timeout_s": 120
+        }
+      ],
+      "fixture": "32k",
+      "label": "32k",
+      "note": "Baseline run (establishes B on UP). Criterion (e)/(f) are NOT judged on this run (W5 S6/S7: waydown run only); its DOWN is the rehearsal shape and return-toward-baseline evidence for the record.",
+      "up": {
+        "evidence": "Baseline B (W5 S4.2) + flat test at 32k (S4.3)",
+        "min_steady_total_s": 90,
+        "steady_prime_min_s": 60,
+        "warmup_discard_s": 30
+      },
+      "waydown_run": false
+    },
+    {
+      "depth_context": 131072,
+      "down_idle_budget_s": {
+        "step_sum_check": "D128-1..D128-10 = 1+45+30+1+45+30+1+45+30+1 = 229",
+        "final_idle": 120,
+        "idle_probe": 15,
+        "total": 364
+      },
+      "down_steps": [
+        {
+          "action": "close_session",
+          "evidence": "Deep session closed, serve process lives; descent clock starts.",
+          "fixture": "128k",
+          "min_duration_s": 1,
+          "step": "D128-1",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "U must fall from the 131072 occupation with 3 consecutive sub-threshold samples while the run lives.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D128-2",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Short interleave (W4 S3.3): serve path proven live at 128 tokens between deep legs.",
+          "fixture": "short",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D128-3",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "Interleave session closed before the next rung.",
+          "fixture": "short",
+          "min_duration_s": 1,
+          "step": "D128-4",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "Settle window before the 32k rung; separates the interleave from the rung measurement.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D128-5",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Next-shallower rung occupied: 32768 session served in the same serve lifetime the 131072 session used.",
+          "fixture": "32k",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D128-6",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "32k rung session closed; its exit is proven in the following dwell.",
+          "fixture": "32k",
+          "min_duration_s": 1,
+          "step": "D128-7",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "U must fall through the 32k occupation's exit region with 3 consecutive samples while the run lives.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D128-8",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Final 128-token leg: descent landed at minimal context.",
+          "fixture": "short",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D128-9",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "Final session closed before IDLE.",
+          "fixture": "short",
+          "min_duration_s": 1,
+          "step": "D128-10",
+          "timeout_s": 30
+        },
+        {
+          "action": "idle_settle",
+          "evidence": "TRIM_SETTLE_S analogue discard (W5 S7.2).",
+          "fixture": null,
+          "min_duration_s": 30,
+          "step": "D128-11",
+          "timeout_s": 60
+        },
+        {
+          "action": "idle_window",
+          "evidence": "60 s no-load window at returned usage/rate (W5 S7.3 analogue).",
+          "fixture": null,
+          "min_duration_s": 60,
+          "step": "D128-12",
+          "timeout_s": 90
+        },
+        {
+          "action": "idle_alive_tail",
+          "evidence": "Run-alive 30 s beyond the window. D128-11..D128-13 total 120 s = FINAL_IDLE_MIN_S.",
+          "fixture": null,
+          "min_duration_s": 30,
+          "step": "D128-13",
+          "timeout_s": 60
+        },
+        {
+          "action": "idle_probe",
+          "evidence": "Short baseline probe after IDLE: live correct response at 128 tokens.",
+          "fixture": "short",
+          "max_tokens": 32,
+          "min_duration_s": 15,
+          "step": "D128-14",
+          "timeout_s": 120
+        }
+      ],
+      "fixture": "128k",
+      "label": "128k",
+      "note": "Flat-at-low-end run (criterion c, judged on its UP STEADY'). DOWN descends 131072 -> short -> 32768 -> short per W4 S3.3 interleave pattern.",
+      "up": {
+        "evidence": "Flat test at 128k vs baseline B (W5 S4.3)",
+        "min_steady_total_s": 90,
+        "steady_prime_min_s": 60,
+        "warmup_discard_s": 30
+      },
+      "waydown_run": false
+    },
+    {
+      "depth_context": 262144,
+      "down_idle_budget_s": {
+        "final_idle": 120,
+        "idle_probe": 15,
+        "step_sum_check": "D262-1..D262-16 = (1+45+30+1) + (45+30+1) + (45+30+1) + (45+30+1) + (45+30) + 1 = 381",
+        "total": 516
+      },
+      "down_steps": [
+        {
+          "action": "close_session",
+          "evidence": "Deep (native-context) session closed, serve lives; descent clock starts.",
+          "fixture": "262k",
+          "min_duration_s": 1,
+          "step": "D262-1",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "U must fall from the 262144 occupation, 3 consecutive sub-threshold samples, run alive.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D262-2",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Short interleave (W4 S3.3).",
+          "fixture": "short",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D262-3",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "Interleave closed.",
+          "fixture": "short",
+          "min_duration_s": 1,
+          "step": "D262-4",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "Settle before the 128k rung.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D262-5",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Next-shallower rung occupied: 131072 in the same serve lifetime.",
+          "fixture": "128k",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D262-6",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "128k rung closed; exit proven in next dwell.",
+          "fixture": "128k",
+          "min_duration_s": 1,
+          "step": "D262-7",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "U must fall through the 128k exit region, 3 consecutive samples, run alive.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D262-8",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Short interleave (W4 S3.3).",
+          "fixture": "short",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D262-9",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "Interleave closed.",
+          "fixture": "short",
+          "min_duration_s": 1,
+          "step": "D262-10",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "Settle before the 32k rung.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D262-11",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Next-shallower rung occupied: 32768 in the same serve lifetime.",
+          "fixture": "32k",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D262-12",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "32k rung closed; exit proven in next dwell.",
+          "fixture": "32k",
+          "min_duration_s": 1,
+          "step": "D262-13",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "U must fall through the 32k exit region, 3 consecutive samples, run alive.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D262-14",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Final 128-token leg: descent landed.",
+          "fixture": "short",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D262-15",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "Final session closed before IDLE.",
+          "fixture": "short",
+          "min_duration_s": 1,
+          "step": "D262-16",
+          "timeout_s": 30
+        },
+        {
+          "action": "idle_settle",
+          "evidence": "TRIM_SETTLE_S analogue discard (W5 S7.2).",
+          "fixture": null,
+          "min_duration_s": 30,
+          "step": "D262-17",
+          "timeout_s": 60
+        },
+        {
+          "action": "idle_window",
+          "evidence": "60 s no-load window at returned usage/rate (W5 S7.3 analogue).",
+          "fixture": null,
+          "min_duration_s": 60,
+          "step": "D262-18",
+          "timeout_s": 90
+        },
+        {
+          "action": "idle_alive_tail",
+          "evidence": "Run-alive 30 s beyond the window. D262-17..D262-19 total 120 s = FINAL_IDLE_MIN_S.",
+          "fixture": null,
+          "min_duration_s": 30,
+          "step": "D262-19",
+          "timeout_s": 60
+        },
+        {
+          "action": "idle_probe",
+          "evidence": "Short baseline probe after IDLE.",
+          "fixture": "short",
+          "max_tokens": 32,
+          "min_duration_s": 15,
+          "step": "D262-20",
+          "timeout_s": 120
+        }
+      ],
+      "fixture": "262k",
+      "label": "262k",
+      "note": "Non-linear-rise run (criterion d, judged on its UP STEADY'). DOWN descends 262144 -> short -> 131072 -> short -> 32768 -> short.",
+      "up": {
+        "evidence": "Criterion (d): L262 vs linear extrapolation from 32k/128k + 30 s sustained rise (W5 S5.1)",
+        "min_steady_total_s": 90,
+        "rise_sustain_min_s": 30,
+        "steady_prime_min_s": 60,
+        "warmup_discard_s": 30
+      },
+      "waydown_run": false
+    },
+    {
+      "depth_context": 524288,
+      "down_idle_budget_s": {
+        "step_sum_check": "D500-1..D500-22 = 8 close (8) + 7 dwell (315) + 7 open_steady (210) = 533",
+        "final_idle": 120,
+        "idle_probe": 15,
+        "total": 668
+      },
+      "down_steps": [
+        {
+          "action": "close_session",
+          "evidence": "Deepest session closed, serve lives. Descent clock starts; any SHED exit counted from here must satisfy E1-E4, never termination (E4).",
+          "fixture": "500k",
+          "min_duration_s": 1,
+          "step": "D500-1",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "PRIMARY SHED_2 EXIT WINDOW: U < 0.85 T for 3 consecutive samples (E1), dwell from SHED_2 entry >= 10 s (E2), run-alive 30 s after the exit transition (E3), no termination in that window (E4). Direct SHED_2 -> WATCH/NORMAL is a valid counted exit (W5 S6.3 direct-descent rule); if descent passes through SHED_1, the SHED_1 exit needs its own E1-E4 window in a later dwell.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D500-2",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Short interleave (W4 S3.3) AND run-alive proof at work: the same serve process that entered SHED_2 serves a correct 128-token response on the way down.",
+          "fixture": "short",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D500-3",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "Interleave closed.",
+          "fixture": "short",
+          "min_duration_s": 1,
+          "step": "D500-4",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "Settle before the 262k rung; also the continuation tail for any exit logged in D500-3.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D500-5",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Next-shallower rung occupied: 262144 in the same serve lifetime that held 524288.",
+          "fixture": "262k",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D500-6",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "262k rung closed; its exit (incl. any SHED_1 exit still owed under the direct-descent rule) is proven in the next dwell.",
+          "fixture": "262k",
+          "min_duration_s": 1,
+          "step": "D500-7",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "SHED_1 EXIT WINDOW if SHED_1 was occupied on the way down: U < 0.82 T, 3 consecutive samples (E1), dwell >= 10 s (E2), run-alive +30 s (E3), no termination (E4).",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D500-8",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Short interleave (W4 S3.3).",
+          "fixture": "short",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D500-9",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "Interleave closed.",
+          "fixture": "short",
+          "min_duration_s": 1,
+          "step": "D500-10",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "Settle before the 128k rung.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D500-11",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Next-shallower rung occupied: 131072 in the same serve lifetime.",
+          "fixture": "128k",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D500-12",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "128k rung closed; exit proven in next dwell.",
+          "fixture": "128k",
+          "min_duration_s": 1,
+          "step": "D500-13",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "U must fall through the 128k exit region (WATCH exit <0.78 T if WATCH was re-entered), 3 consecutive samples, run alive.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D500-14",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Short interleave (W4 S3.3).",
+          "fixture": "short",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D500-15",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "Interleave closed.",
+          "fixture": "short",
+          "min_duration_s": 1,
+          "step": "D500-16",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "Settle before the 32k rung.",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D500-17",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Shallowest fixture rung occupied: 32768 in the same serve lifetime that held 524288 - the ladder's bottom rung, reached by descent, not restart.",
+          "fixture": "32k",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D500-18",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "32k rung closed; final-descent condition (W5 S6.3) clock starts: rung must reach WATCH or NORMAL and stay there >= MIN_DWELL_S with run-alive holding.",
+          "fixture": "32k",
+          "min_duration_s": 1,
+          "step": "D500-19",
+          "timeout_s": 30
+        },
+        {
+          "action": "dwell_no_load",
+          "evidence": "Final-descent window: WATCH/NORMAL held >= 10 s, U below WATCH exit, 3 consecutive samples, run alive. Also the last window in which a late trim may land without extending IDLE (see failure_semantics.trim_timing).",
+          "fixture": null,
+          "min_duration_s": 45,
+          "on_timeout": "FAILED_TO_DESCEND",
+          "step": "D500-20",
+          "timeout_s": 120
+        },
+        {
+          "action": "open_session_steady",
+          "evidence": "Final 128-token leg: the descent's floor. Correct service at minimal context in the original serve lifetime.",
+          "fixture": "short",
+          "max_tokens": 64,
+          "min_duration_s": 30,
+          "step": "D500-21",
+          "timeout_s": 120
+        },
+        {
+          "action": "close_session",
+          "evidence": "Final session closed before IDLE so the post-trim window is genuinely no-load.",
+          "fixture": "short",
+          "min_duration_s": 1,
+          "step": "D500-22",
+          "timeout_s": 30
+        },
+        {
+          "action": "idle_settle",
+          "evidence": "Criterion (f) TRIM_SETTLE_S (W5 S7.2): 30 s discard after the LAST logged trim (t_trim). Trim-caused restore work in this window is the trim's cost, not the returned state.",
+          "fixture": null,
+          "min_duration_s": 30,
+          "step": "D500-23",
+          "timeout_s": 60
+        },
+        {
+          "action": "idle_window",
+          "evidence": "Criterion (f) W_post (W5 S7.3): 60 s judged window - median R <= B_hi, >=95% of samples <= B_hi, no sample >= THRASH_PER_S, final-descent condition still satisfied.",
+          "fixture": null,
+          "min_duration_s": 60,
+          "step": "D500-24",
+          "timeout_s": 90
+        },
+        {
+          "action": "idle_alive_tail",
+          "evidence": "Criterion (f) anti-false-pass tail (W5 S7.3): run-alive at the end of W_post and for POST_EXIT_CONTINUATION_S=30 s beyond it. D500-23..D500-25 total 120 s = FINAL_IDLE_MIN_S.",
+          "fixture": null,
+          "min_duration_s": 30,
+          "step": "D500-25",
+          "timeout_s": 60
+        },
+        {
+          "action": "idle_probe",
+          "evidence": "Short baseline probe after the full descent + post-trim window: the run ends alive, serving, at baseline - only after this step may the harness shut the serve process down (W8/W3 stop order).",
+          "fixture": "short",
+          "max_tokens": 32,
+          "min_duration_s": 15,
+          "step": "D500-26",
+          "timeout_s": 120
+        }
+      ],
+      "fixture": "500k",
+      "label": "500k",
+      "note": "THE waydown run: criteria (e) shed entry/exit and (f) post-trim return are judged ONLY here (W5 S6/S7). Serve context 532480, --enable-yarn, yarn_serve=unverified (W8). DOWN descends 524288 -> short -> 262144 -> short -> 131072 -> short -> 32768 -> short. Every dwell is an E1-E4 exit-proof window for the rung just closed.",
+      "up": {
+        "evidence": "Counted SHED_1 + SHED_2 entries (W5 S6.2) must occur in STEADY/WAYDOWN of this run; see UP-4.",
+        "min_steady_total_s": 90,
+        "steady_prime_min_s": 60,
+        "warmup_discard_s": 30
+      },
+      "waydown_run": true
+    }
+  ],
+  "schema": "mc9.sequence/v1 (W7 down-ramp design, STAGING - not a run, not proof)",
+  "sweep_budget_summary_s": {
+    "down_idle_total": "212 (32k) + 364 (128k) + 516 (262k) + 668 (500k) = 1760",
+    "excluded": "Prefill/decode execution time at depth, serve startup/readiness waits, sampler start/stop, and any FAILED_TO_DESCEND grace (each timed-out dwell adds up to +75 s beyond its 45 s minimum). These are real wall time on top of the minimum; see W7_DOWNRAMP_NOTES.md.",
+    "grand_minimum_wall": "360 + 1760 = 2120 s = 35 min 20 s",
+    "up_steady_min_total": "4 runs x 90 = 360"
+  },
+  "up_phase_constraints_for_W8": {
+    "comment": "Sequence constraints the UP phase must satisfy for the W5 criteria to be judgeable at all. These bind every depth run, not only the waydown run.",
+    "constraints": [
+      {
+        "evidence": "W5 S4.2/S4.3: baseline B and the flat test are computed on STEADY' of the 32k run; a shorter segment is INCONCLUSIVE (SEGMENT_TOO_SHORT), never PASS.",
+        "id": "UP-1",
+        "rule": "STEADY segment (t_steady_start..t_steady_end in the run manifest) must be >= 90 s of wall clock after prefill completes: the first 30 s are BASELINE_WARMUP_S discard and STEADY' must still be >= MIN_STEADY_S=60 s (W5 S4.1). The harness must not stamp t_steady_end before 90 s have elapsed post-prefill, even if the UP decode (UP_GEN_TOKENS=512) finishes sooner; if decode finishing early would end the segment, the harness must extend decode or issue a further same-depth session WITHOUT resetting t_steady_start."
+      },
+      {
+        "evidence": "Criterion (f) post-trim return and criterion (c) flat-at-128k are both judged against this B.",
+        "id": "UP-2",
+        "rule": "Baseline run order: the 32768 run's STEADY' establishes B (median of the 32k run only). No idle period and no other run may contribute to B (W5 S4.2)."
+      },
+      {
+        "evidence": "Criterion (d) non-linear rise at 262k.",
+        "id": "UP-3",
+        "rule": "262144 run: STEADY' must contain >= RISE_SUSTAIN_S=30 s of CONSECUTIVE defined smoothed restore-rate samples at the risen level (W5 S5.1 condition 2). The >=60 s STEADY' from UP-1 satisfies this if the rise is real; a steady window fragmented by gaps > GAP_MAX_S=3 s makes (d) INCONCLUSIVE."
+      },
+      {
+        "evidence": "Criterion (e) entry half. DOWN proves exits only.",
+        "id": "UP-4",
+        "rule": "524288 run only (the waydown_run): UP must actually drive the ladder - counted SHED_1 and SHED_2 ENTRIES (log transition + sampler corroboration, W5 S6.2) must occur in STEADY or WAYDOWN of this run. If UP at 524288 never enters SHED_1/SHED_2, criterion (e) FAILs (NEVER_ENTERED); the DOWN sequence cannot manufacture entries."
+      },
+      {
+        "evidence": "Every W5 segment/coverage judgement (S3.3, S4.1) and the log/CSV time join (S6.1).",
+        "id": "UP-5",
+        "rule": "Sampler starts before any load and runs continuously through UP, DOWN and IDLE of the same serve lifetime (W2/W8 contract). Phase boundaries are stamped in the manifest at run time (date -Ins, W3); the checker never infers them."
+      }
+    ]
+  }
+}

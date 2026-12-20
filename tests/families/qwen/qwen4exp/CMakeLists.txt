@@ -326,6 +326,17 @@ add_test(NAME qwen4exp.kv_q8_v_only COMMAND qwen4exp_kv_q8_v_only_test)
 set_tests_properties(qwen4exp.kv_q8_v_only PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# KQ-8: K-only live integration (Stage 1) -- prepare/read three-
+# comparator battery, per-tensor CreateSession gate, and the live
+# fixture run on the real GGUF.
+add_executable(qwen4exp_kv_q8_k_only_test kv_q8_k_only_test.cpp)
+target_include_directories(qwen4exp_kv_q8_k_only_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_q8_k_only_test PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+add_test(NAME qwen4exp.kv_q8_k_only COMMAND qwen4exp_kv_q8_k_only_test)
+set_tests_properties(qwen4exp.kv_q8_k_only PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+
 # Q4-027: full attention and YaRN gates from upstream 3a21d3c3.
 add_executable(qwen4exp_attention_ops_test attention_ops_test.cpp)
 target_include_directories(qwen4exp_attention_ops_test PRIVATE ${PROJECT_SOURCE_DIR})

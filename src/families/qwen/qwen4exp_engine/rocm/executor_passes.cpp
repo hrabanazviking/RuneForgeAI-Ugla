@@ -2408,11 +2408,11 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
                            0, heads.attn_kv, heads.attn_dim, c.rotary_dim,
                            &session.control_->mtp_position, c.rope_theta,
                            c.rms_eps, stream_, attn.rope, false, yarn_)
-          : mtp_k_q8 ? PrepareAttentionQ8(
+          : mtp_k_q8 ? PrepareAttentionKq8(
                            s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(),
                            nullptr, nullptr,
                            reinterpret_cast<std::uint8_t*>(attn.k_cache),
-                           reinterpret_cast<std::uint8_t*>(attn.v_cache), n,
+                           attn.v_cache, n,
                            0, heads.attn_kv, heads.attn_dim, c.rotary_dim,
                            &session.control_->mtp_position, c.rope_theta,
                            c.rms_eps, stream_, attn.rope, false, yarn_)

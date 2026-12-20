@@ -410,6 +410,7 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
         // KQ-6: the MTP cache store follows the session's dtype stamp,
         // exactly like the trunk store in DefaultAttention.
         // KQ-7: per-tensor -- a V-only stamp takes PrepareAttentionVq8.
+        // KQ-8: a K-only stamp takes PrepareAttentionKq8.
         const bool mtp_prepared =
             session.v_dtype() == gufo::mem::KvDtype::kQ8_0 &&
                     session.kv_dtype() != gufo::mem::KvDtype::kQ8_0
@@ -422,12 +423,23 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
                       &session.control_->mtp_position, c.rope_theta,
                       c.rms_eps, stream_, session.vision_input_.rope(), false,
                       yarn_)
-            : session.kv_dtype() == gufo::mem::KvDtype::kQ8_0
+            : session.kv_dtype() == gufo::mem::KvDtype::kQ8_0 &&
+                      session.v_dtype() == gufo::mem::KvDtype::kQ8_0
                 ? PrepareAttentionQ8(
                       base.qg + std::size_t{offsets[i]} * kv.rows, kv.rows,
                       nullptr, l.attn_k_norm.f32(), nullptr, nullptr,
                       reinterpret_cast<std::uint8_t*>(session.mtp_.k_cache),
                       reinterpret_cast<std::uint8_t*>(session.mtp_.v_cache), n,
+                      0, heads.attn_kv, heads.attn_dim, c.rotary_dim,
+                      &session.control_->mtp_position, c.rope_theta,
+                      c.rms_eps, stream_, session.vision_input_.rope(), false,
+                      yarn_)
+            : session.kv_dtype() == gufo::mem::KvDtype::kQ8_0
+                ? PrepareAttentionKq8(
+                      base.qg + std::size_t{offsets[i]} * kv.rows, kv.rows,
+                      nullptr, l.attn_k_norm.f32(), nullptr, nullptr,
+                      reinterpret_cast<std::uint8_t*>(session.mtp_.k_cache),
+                      session.mtp_.v_cache, n,
                       0, heads.attn_kv, heads.attn_dim, c.rotary_dim,
                       &session.control_->mtp_position, c.rope_theta,
                       c.rms_eps, stream_, session.vision_input_.rope(), false,

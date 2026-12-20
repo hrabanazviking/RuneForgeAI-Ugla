@@ -1269,6 +1269,13 @@ bool Executor::DefaultAttention(
   // dispatch independently; the V-only shape (fp16 K, q8_0 V) also
   // routes its READ through the scalar AttentionVq8 below -- the
   // WMMA prefill reader stays fp16-V (its q8_0 read is KQ-9).
+  // KQ-8: the K-only shape (q8_0 K, fp16 V) is isolated the same
+  // way: its store is PrepareAttentionKq8 (before KQ-8 the k_q8-only
+  // branch fell into PrepareAttentionQ8 and quantized V too) and
+  // its READ bypasses the WMMA/checkpoint branches below exactly
+  // like v_q8 and lands on the scalar AttentionKq8. The both-q8
+  // shape keeps KQ-7's routing (PrepareAttentionQ8 store,
+  // AttentionVq8 read) until its own read lands.
   const bool k_q8 = s.kv_dtype == gufo::mem::KvDtype::kQ8_0;
   const bool v_q8 = s.v_dtype == gufo::mem::KvDtype::kQ8_0;
   const bool kv_q8 = k_q8 && v_q8;
@@ -1317,11 +1324,11 @@ bool Executor::DefaultAttention(
                               heads.attn_dim, c.rotary_dim, pos,
                               c.rope_theta, c.rms_eps, stream_, s.rope,
                               prefill_phase, yarn_)
-                 : k_q8 ? PrepareAttentionQ8(
+                 : k_q8 ? PrepareAttentionKq8(
                               s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(),
                               l.attn_k_norm.f32(), s_.q, s_.attn_gate,
                               reinterpret_cast<std::uint8_t*>(s.k_cache),
-                              reinterpret_cast<std::uint8_t*>(s.v_cache),
+                              s.v_cache,
                               n_tokens, heads.attn, heads.attn_kv,
                               heads.attn_dim, c.rotary_dim, pos,
                               c.rope_theta, c.rms_eps, stream_, s.rope,
@@ -1542,7 +1549,8 @@ bool Executor::DefaultAttention(
     if (t < n_tokens && t > sparse_first && (t - sparse_first) % 4 != 0)
       aligned_checkpoints = false;
   }
-  if (!v_q8 && checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens &&
+  if (!v_q8 && !k_q8 && checkpoints.count != 0 &&
+      checkpoints.tokens[0] < n_tokens &&
       !(aligned_checkpoints && MatrixRows(n_tokens))) {
     // Sparse tiles compact the union of their queries' selected keys.
     // Keep each checkpoint's query grouping identical to a pass ending
@@ -1564,7 +1572,7 @@ bool Executor::DefaultAttention(
   // Checkpoint rows need their attention too.
   const bool checkpointed =
       checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens;
-  if (!v_q8 && MatrixRows(n_tokens) &&
+  if (!v_q8 && !k_q8 && MatrixRows(n_tokens) &&
       attend(0, n_tokens, last_only && !checkpointed)) {
     return !project_output ||
            Dense(l.attn_out, s_.ctx, out, n_tokens, error_msg);
@@ -1578,6 +1586,10 @@ bool Executor::DefaultAttention(
   // passes keep the fp16 grouping road; the V-only reader's sparse
   // grouping parity is KQ-9/KQ-12 evidence, recorded in the slice
   // record -- decode and dense passes are unaffected.
+  // KQ-8: a K-only session lands here the same way and reads K
+  // through the scalar fused reader (V stays on the fp16 PV path).
+  // The both-q8 shape still takes the v_q8 branch above, as KQ-7
+  // left it; its fused both-q8 read is a later slice.
   if (v_q8) {
     rocm::AttentionVq8(s_.q, s.k_cache,
                        reinterpret_cast<const std::uint8_t*>(s.v_cache), mask,
@@ -1590,6 +1602,15 @@ bool Executor::DefaultAttention(
                        c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio
                                             : 0,
                        c.indexer_top_k);
+  } else if (k_q8) {
+    rocm::AttentionKq8(
+        s_.q, reinterpret_cast<const std::uint8_t*>(s.k_cache), s.v_cache,
+        mask, mask_words_, s_.ctx, split ? s_.attn_partials : nullptr,
+        kAttnSplits, n_tokens, pos, heads.attn, heads.attn_kv,
+        heads.attn_dim, c.compress_ratio, stream_,
+        split ? s_.attn_lists : nullptr, split ? s_.attn_counts : nullptr,
+        c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio : 0,
+        c.indexer_top_k);
   } else {
     rocm::Attention(s_.q, s.k_cache, s.v_cache, mask, mask_words_, s_.ctx,
                     split ? s_.attn_partials : nullptr, kAttnSplits, n_tokens,

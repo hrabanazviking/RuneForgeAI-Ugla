@@ -651,6 +651,24 @@ bool PrepareAttentionVq8(const float* packed, std::uint32_t stride,
                         const qwen::vision::DeviceRope* rope = nullptr,
                         bool prefill = false, const YarnRope& yarn = {});
 
+/// KQ-8: PrepareAttention for K-only q8_0 sessions -- same
+/// norm/rotation arithmetic, K written as split-plane v2 q8_0 byte
+/// rows quantize-on-write POST-RoPE (KQ-4 ordering), V written fp16
+/// exactly as PrepareAttention writes it. Returns false for a head
+/// width not divisible by 32 (the caller falls back to Rope +
+/// StoreKvQ8 for K and StoreKv for V). Exercised through
+/// tests/fixtures only until KQ-15 light-up.
+bool PrepareAttentionKq8(const float* packed, std::uint32_t stride,
+                        const float* q_gamma, const float* k_gamma,
+                        float* q, float* gate, std::uint8_t* k_cache,
+                        __half* v_cache, std::uint32_t n_tokens,
+                        std::uint32_t heads, std::uint32_t kv_heads,
+                        std::uint32_t d, std::uint32_t rotary_dim,
+                        const std::uint32_t* start_pos, float theta,
+                        float eps, hipStream_t stream,
+                        const qwen::vision::DeviceRope* rope = nullptr,
+                        bool prefill = false, const YarnRope& yarn = {});
+
 /// NEOX partial rotary on x [t][heads][d] at positions start_pos + t.
 /// Positions are read from device memory (`start_pos` points at the
 /// session's control block) so a captured decode graph replays at any
@@ -753,6 +771,21 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
 /// Same contract as Attention in every other respect.
 void AttentionVq8(const float* q, const __half* k_cache,
                const std::uint8_t* v_cache,
+               const std::uint32_t* mask, std::uint32_t mask_words, float* out,
+               float* partials, std::uint32_t splits, std::uint32_t n_tokens,
+               const std::uint32_t* start_pos, std::uint32_t heads,
+               std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
+               hipStream_t stream, std::uint32_t* lists = nullptr,
+               std::uint32_t* counts = nullptr, std::uint32_t list_capacity = 0,
+               std::uint32_t dense_extent = 0);
+
+/// KQ-8: Attention with K read from split-plane v2 q8_0 byte rows
+/// (fused score: block-local dot over the int8 codes with the block
+/// scale factored out, applied once per lane partial), V fp16 --
+/// the Stage-1 K-only live read. Same contract as Attention in
+/// every other respect.
+void AttentionKq8(const float* q, const std::uint8_t* k_cache,
+               const __half* v_cache,
                const std::uint32_t* mask, std::uint32_t mask_words, float* out,
                float* partials, std::uint32_t splits, std::uint32_t n_tokens,
                const std::uint32_t* start_pos, std::uint32_t heads,

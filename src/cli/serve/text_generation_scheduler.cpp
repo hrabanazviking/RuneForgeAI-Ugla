@@ -1635,7 +1635,7 @@ struct TextGenerationScheduler::Impl {
         // Parked by the pressure admission hold only (no shared state to
         // reserve): stays parked while the hold stands; when it lifts,
         // the waiter is simply released back to the admission loop.
-        if (PressureAdmissionHold()) {
+        if (PressureAdmissionHold() || AdmissionLeaseStaleForNewWork()) {
           if (past_bound) {
             expire_waiter();
             continue;
@@ -1671,6 +1671,20 @@ struct TextGenerationScheduler::Impl {
   }
   [[nodiscard]] bool PressureAdmissionHold() const noexcept {
     return pressure_governor && pressure_output_.admission_hold;
+  }
+  // D1 admission lease freshness interlock (src/mem/admission_lease.hpp):
+  // a NEW session admission is high-cost class work, so it needs a
+  // governor snapshot inside the lease window. A frozen NORMAL rung
+  // whose refresh source has died therefore stops admitting new work
+  // once the lease lapses, while already-admitted work and low-cost
+  // paths are untouched. No governor configured => no lease to lapse
+  // => today's behaviour, bit-for-bit.
+  [[nodiscard]] bool AdmissionLeaseStaleForNewWork() const {
+    if (!pressure_governor)
+      return false;
+    const mem::AdmissionLeaseRequest request{.forecast_bytes = 0,
+                                             .new_session_or_model_load = true};
+    return !pressure_governor->CheckAdmission(request, Clock::now()).admitted();
   }
   // Called ONCE per turn at the Run loop head, before Admit and before
   // work-unit choice (W14 section 2a). RefreshIfDue is throttled inside
@@ -2016,11 +2030,18 @@ struct TextGenerationScheduler::Impl {
         const auto admit_rung = CurrentPressureRung();
         (void)admit_rung;
         const bool pressure_hold = PressureAdmissionHold();
-        if ((shared_state || pressure_hold) && !request->state_ticket) {
+        // D1 lease: a lapsed lease parks a NEW admission exactly as the
+        // pressure hold parks it (memory_waiting, FIFO, bounded by the
+        // same max_state_wait machinery); freshness recovery releases
+        // it through UpdateMemoryWaiters with no restart.
+        const bool lease_stale = AdmissionLeaseStaleForNewWork();
+        if ((shared_state || pressure_hold || lease_stale) &&
+            !request->state_ticket) {
           const bool behind = std::ranges::any_of(
               waiting,
               [](const auto& waiter) { return waiter->memory_waiting; });
-          if (behind || pressure_hold || !ReserveState(request)) {
+          if (behind || pressure_hold || lease_stale ||
+              !ReserveState(request)) {
             request->memory_waiting = true;
             request->memory_wait_start = Clock::now();
             state_waits.fetch_add(1, std::memory_order_relaxed);

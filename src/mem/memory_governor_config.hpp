@@ -64,6 +64,16 @@ struct MemoryGovernorConfig {
   std::uint32_t evict_fault_window_ms = 10000;
   std::uint32_t thrash_max_gap_ms = 500;  // governor tripwire gap (B1 field, converged here)
   std::uint32_t max_state_wait_ms = 30000;  // MC4 pause-wait bound
+  // ---- D1 admission lease freshness interlock (Strix study) --------------
+  // Lease window for NEW high-cost admissions (src/mem/admission_lease.hpp):
+  // a governor snapshot older than this grants no new high-cost work,
+  // whatever rung it froze at. Must exceed the refresh interval so a
+  // healthy governor never lets the lease lapse between refreshes.
+  std::uint32_t admission_lease_freshness_ms = 5000;
+  // High-cost size test: a forecast strictly greater than this fraction
+  // of the snapshot target T is high-cost (class-flagged work -- new
+  // session / model load / large KV growth -- is high-cost regardless).
+  double admission_high_cost_fraction = 0.05;  // of T
   std::uint32_t baseline_pass_width = 1024;   // MC5 ladder cap baselines (B1 fields, converged here)
   std::uint32_t baseline_micro_batch = 8;
   std::uint64_t promise_cap_quantum_bytes = std::uint64_t{64} << 20;  // cap re-issue grid (wiring fields, converged here)
@@ -198,6 +208,21 @@ struct DerivedMemoryBudget {
     return fail("memory config invalid: max_state_wait_ms=0 is invalid "
                 "(bounded means bounded); remedy: set "
                 "--memory-max-state-wait-ms above 0");
+  if (cfg.admission_lease_freshness_ms == 0 ||
+      cfg.admission_lease_freshness_ms <= cfg.governor_refresh_interval_ms)
+    return fail("memory config invalid: admission_lease_freshness_ms=" +
+                u64(cfg.admission_lease_freshness_ms) +
+                " must be > governor_refresh_interval_ms=" +
+                u64(cfg.governor_refresh_interval_ms) +
+                " (a lease window at or below the refresh interval lapses "
+                "between healthy refreshes); remedy: raise "
+                "--memory-admission-lease-freshness-ms");
+  if (!(cfg.admission_high_cost_fraction > 0.0 &&
+        cfg.admission_high_cost_fraction <= 1.0))
+    return fail("memory config invalid: admission_high_cost_fraction=" +
+                num(cfg.admission_high_cost_fraction) +
+                " must be in (0, 1]; remedy: set "
+                "--memory-admission-high-cost-fraction in that range");
   if (cfg.pass_width_floor == 0 || cfg.micro_batch_floor == 0)
     return fail("memory config invalid: pass_width_floor=" +
                 u64(cfg.pass_width_floor) + " and micro_batch_floor=" +

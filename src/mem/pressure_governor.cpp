@@ -119,6 +119,11 @@ LadderOutput PressureGovernor::LatestOutput() const noexcept {
   return out;
 }
 
+AdmissionLeaseDecision PressureGovernor::CheckAdmission(
+    const AdmissionLeaseRequest& request, Clock::time_point now) const {
+  return CheckAdmissionLease(latest_, request, config_, now);
+}
+
 PressureRung PressureGovernor::Evaluate(const HeadroomSnapshot& snapshot_in, Clock::time_point now) {
   DrainTripwires(now);
   // Stale / replayed snapshots are ignored by the ladder (W8 sections 3, 8).

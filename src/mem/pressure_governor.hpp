@@ -51,6 +51,7 @@
 #include <optional>
 #include <string>
 
+#include "src/mem/admission_lease.hpp"
 #include "src/mem/memory_governor_config.hpp"
 #include "src/mem/pressure_contract.hpp"
 #include "src/mem/pressure_ladder.hpp"
@@ -117,6 +118,12 @@ class PressureGovernor {
   /// Level-triggered admission hold: true iff the rung is SHED_2.
   [[nodiscard]] bool AdmissionHold() const noexcept { return rung_ == PressureRung::kShed2; }
   [[nodiscard]] const HeadroomSnapshot& Latest() const noexcept { return latest_; }
+  /// D1 admission lease freshness interlock (src/mem/admission_lease.hpp):
+  /// decides one NEW admission against Latest() at `now`. Pure read of
+  /// the published snapshot -- no refresh is forced, no rung is
+  /// re-evaluated, and already-admitted work is never consulted.
+  [[nodiscard]] AdmissionLeaseDecision CheckAdmission(
+      const AdmissionLeaseRequest& request, Clock::time_point now) const;
   [[nodiscard]] const RungPublication& Publication() const noexcept { return publication_; }
   /// The last ladder output as the serve path consumes it (caps and
   /// sample_rate_request come from the LadderEvaluator, W8 section 4).

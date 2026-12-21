@@ -124,6 +124,37 @@ AdmissionLeaseDecision PressureGovernor::CheckAdmission(
   return CheckAdmissionLease(latest_, request, config_, now);
 }
 
+PhaseAdmissionDecision PressureGovernor::CheckPhaseAdmission(
+    const PhaseForecastInputs& inputs, bool high_cost_class,
+    Clock::time_point now) const {
+  const PhaseForecast forecast = ComputePhaseForecast(inputs);
+  PhaseAdmissionDecision out;
+  out.old_generation_charged_bytes = forecast.old_generation_charged_bytes;
+  out.headroom_bytes = PhaseHeadroomBytes(latest_);
+  if (!forecast.ok()) {
+    // A forecast that cannot be computed is refused whatever the
+    // snapshot says: an overflowed sum must never wrap into a small,
+    // admittable number.
+    out.status = PhaseAdmissionStatus::kRefusedForecastOverflow;
+    return out;
+  }
+  out.forecast_bytes = forecast.peak_bytes;
+  // D1 lease second, with the computed peak as its byte forecast: a
+  // stale snapshot refuses high-cost work with D1 own reasons before
+  // any byte is compared against headroom.
+  const AdmissionLeaseRequest lease_request{
+      .forecast_bytes = forecast.peak_bytes,
+      .new_session_or_model_load = high_cost_class};
+  const AdmissionLeaseDecision lease = CheckAdmission(lease_request, now);
+  if (!lease.admitted()) {
+    out.status = lease.status == AdmissionLeaseStatus::kRefusedNoSnapshot
+                     ? PhaseAdmissionStatus::kRefusedNoSnapshot
+                     : PhaseAdmissionStatus::kRefusedLeaseStale;
+    return out;
+  }
+  return CheckPhaseForecastAgainstHeadroom(latest_, inputs);
+}
+
 PressureRung PressureGovernor::Evaluate(const HeadroomSnapshot& snapshot_in, Clock::time_point now) {
   DrainTripwires(now);
   // Stale / replayed snapshots are ignored by the ladder (W8 sections 3, 8).

@@ -52,6 +52,7 @@
 #include <string>
 
 #include "src/mem/admission_lease.hpp"
+#include "src/mem/phase_forecast.hpp"
 #include "src/mem/memory_governor_config.hpp"
 #include "src/mem/pressure_contract.hpp"
 #include "src/mem/pressure_ladder.hpp"
@@ -124,6 +125,16 @@ class PressureGovernor {
   /// re-evaluated, and already-admitted work is never consulted.
   [[nodiscard]] AdmissionLeaseDecision CheckAdmission(
       const AdmissionLeaseRequest& request, Clock::time_point now) const;
+  /// D2 phase forecast admission (src/mem/phase_forecast.hpp):
+  /// composes, in order, (1) forecast validity -- an overflowing
+  /// forecast is refused outright; (2) the D1 freshness lease over
+  /// the computed peak (high_cost_class is the caller class flag: new
+  /// session / model load); (3) the headroom test, forecast peak vs
+  /// T minus the snapshot governing usage. Pure read of Latest();
+  /// no refresh is forced and no rung is re-evaluated.
+  [[nodiscard]] PhaseAdmissionDecision CheckPhaseAdmission(
+      const PhaseForecastInputs& inputs, bool high_cost_class,
+      Clock::time_point now) const;
   [[nodiscard]] const RungPublication& Publication() const noexcept { return publication_; }
   /// The last ladder output as the serve path consumes it (caps and
   /// sample_rate_request come from the LadderEvaluator, W8 section 4).

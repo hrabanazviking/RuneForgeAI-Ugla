@@ -1635,7 +1635,8 @@ struct TextGenerationScheduler::Impl {
         // Parked by the pressure admission hold only (no shared state to
         // reserve): stays parked while the hold stands; when it lifts,
         // the waiter is simply released back to the admission loop.
-        if (PressureAdmissionHold() || AdmissionLeaseStaleForNewWork()) {
+        if (PressureAdmissionHold() || AdmissionLeaseStaleForNewWork() ||
+            PhaseForecastParksNewWork(*request)) {
           if (past_bound) {
             expire_waiter();
             continue;
@@ -1646,6 +1647,13 @@ struct TextGenerationScheduler::Impl {
         continue;
       }
       try {
+        if (PhaseForecastParksNewWork(*request)) {
+          if (past_bound) {
+            expire_waiter();
+            continue;
+          }
+          return;
+        }
         if (ReserveState(request)) {
           release_waiter();
           continue;
@@ -1685,6 +1693,44 @@ struct TextGenerationScheduler::Impl {
     const mem::AdmissionLeaseRequest request{.forecast_bytes = 0,
                                              .new_session_or_model_load = true};
     return !pressure_governor->CheckAdmission(request, Clock::now()).admitted();
+  }
+  // D2 phase forecast (src/mem/phase_forecast.hpp): a NEW session
+  // worst-case peak -- its prompt KV reservation (prompt_state_bytes,
+  // stamped at Submit from the runner claim) plus the next-block
+  // commitment for its full decode growth (token_limit x the claim
+  // per-token state bytes) -- must fit the governor current headroom,
+  // on top of D1 freshness lease (composed inside
+  // CheckPhaseAdmission). Components this seam cannot see (weights,
+  // scratch, staging) belong to the already-loaded model and are
+  // charged in the snapshot usage, not incremental here. When the
+  // runner claim carries no per-token byte figure there is no real
+  // forecast at this seam and D1 class behaviour stands alone. A
+  // refusal parks exactly like the D1 lease (memory_waiting, FIFO,
+  // bounded by the same machinery); headroom recovery releases it
+  // through UpdateMemoryWaiters.
+  [[nodiscard]] bool PhaseForecastParksNewWork(
+      const ScheduledRequest& request) const {
+    if (!pressure_governor)
+      return false;
+    const auto& claim = runner_pool->resource_claim();
+    if (!claim.prompt_state_bytes_per_token.has_value() ||
+        *claim.prompt_state_bytes_per_token == 0 ||
+        request.prompt_state_bytes == 0)
+      return false;
+    const std::uint64_t per_token =
+        static_cast<std::uint64_t>(*claim.prompt_state_bytes_per_token);
+    mem::PhaseForecastInputs inputs;
+    inputs.kv_reservation_bytes =
+        static_cast<std::uint64_t>(request.prompt_state_bytes);
+    if (static_cast<std::uint64_t>(request.token_limit) >
+        std::numeric_limits<std::uint64_t>::max() / per_token)
+      return true;  // uncomputable forecast refused, never waved in
+    inputs.kv_next_block_commitment_bytes =
+        static_cast<std::uint64_t>(request.token_limit) * per_token;
+    return !pressure_governor
+                ->CheckPhaseAdmission(inputs, /*high_cost_class=*/true,
+                                      Clock::now())
+                .admitted();
   }
   // Called ONCE per turn at the Run loop head, before Admit and before
   // work-unit choice (W14 section 2a). RefreshIfDue is throttled inside
@@ -2035,12 +2081,15 @@ struct TextGenerationScheduler::Impl {
         // same max_state_wait machinery); freshness recovery releases
         // it through UpdateMemoryWaiters with no restart.
         const bool lease_stale = AdmissionLeaseStaleForNewWork();
-        if ((shared_state || pressure_hold || lease_stale) &&
+        // D2 forecast: a NEW session whose worst-case peak exceeds
+        // the governor current headroom parks the same way.
+        const bool forecast_parks = PhaseForecastParksNewWork(*request);
+        if ((shared_state || pressure_hold || lease_stale || forecast_parks) &&
             !request->state_ticket) {
           const bool behind = std::ranges::any_of(
               waiting,
               [](const auto& waiter) { return waiter->memory_waiting; });
-          if (behind || pressure_hold || lease_stale ||
+          if (behind || pressure_hold || lease_stale || forecast_parks ||
               !ReserveState(request)) {
             request->memory_waiting = true;
             request->memory_wait_start = Clock::now();

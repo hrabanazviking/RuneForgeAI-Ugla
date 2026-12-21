@@ -55,7 +55,11 @@ std::size_t BudgetHardStopBytes(std::size_t cap_bytes) noexcept {
 }
 
 PressureGovernor::PressureGovernor(MemoryGovernorConfig config)
-    : config_(config), evaluator_(config_), tripwires_(config_) {}
+    : config_(config),
+      op_budget_(config_),
+      circuit_(config_),
+      evaluator_(config_),
+      tripwires_(config_) {}
 
 // ---- Tripwire posts (any thread; atomics only, W19-B5) ---------------------
 
@@ -216,6 +220,19 @@ PressureGovernor::ByteClassPhaseDecision PressureGovernor::CheckPhaseAdmissionWi
   req.system_available_bytes = latest_.mem_available_bytes.value_or(0);
   out.dual = CheckDualConstraint(req);
   out.dual_evaluated = true;
+  return out;
+}
+
+PressureGovernor::CircuitPhaseDecision
+PressureGovernor::CheckPhaseAdmissionWithCircuit(
+    const PhaseForecastInputs& inputs, bool high_cost_class,
+    Clock::time_point now) {
+  CircuitPhaseDecision out;
+  out.phase = CheckPhaseAdmission(inputs, high_cost_class, now);
+  if (!out.phase.admitted())
+    return out;  // memory refusal stands unchanged
+  out.circuit = circuit_.CheckAdmission();
+  out.circuit_evaluated = true;
   return out;
 }
 

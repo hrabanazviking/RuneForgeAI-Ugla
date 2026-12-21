@@ -74,6 +74,24 @@ struct MemoryGovernorConfig {
   // of the snapshot target T is high-cost (class-flagged work -- new
   // session / model load / large KV growth -- is high-cost regardless).
   double admission_high_cost_fraction = 0.05;  // of T
+  // ---- D5 pressure behaviour / op-rate budget / GPU circuit (Strix) ------
+  // Operation-rate budget (src/mem/op_rate_budget.hpp): per-class token
+  // bucket capacity (burst size, ops) and refill rate (ops/s) for the
+  // three governed memory-op classes. All six must be positive: a zero
+  // capacity refuses every burst and a zero refill never refills, both
+  // of which would be silent policy, not configuration.
+  std::uint32_t op_rate_migration_capacity = 64;
+  std::uint32_t op_rate_migration_refill_per_s = 32;
+  std::uint32_t op_rate_registration_capacity = 128;
+  std::uint32_t op_rate_registration_refill_per_s = 64;
+  std::uint32_t op_rate_map_unmap_capacity = 256;
+  std::uint32_t op_rate_map_unmap_refill_per_s = 128;
+  // GPU admission circuit (src/mem/gpu_admission_circuit.hpp): a fence
+  // frozen with work outstanding for this long is a VERIFIED wedge
+  // (below it, only suspected); after progress resumes, it must hold
+  // for the close dwell before the circuit closes.
+  std::uint32_t gpu_wedge_stall_bound_ms = 10000;
+  std::uint32_t gpu_circuit_close_dwell_ms = 5000;
   std::uint32_t baseline_pass_width = 1024;   // MC5 ladder cap baselines (B1 fields, converged here)
   std::uint32_t baseline_micro_batch = 8;
   std::uint64_t promise_cap_quantum_bytes = std::uint64_t{64} << 20;  // cap re-issue grid (wiring fields, converged here)
@@ -223,6 +241,24 @@ struct DerivedMemoryBudget {
                 num(cfg.admission_high_cost_fraction) +
                 " must be in (0, 1]; remedy: set "
                 "--memory-admission-high-cost-fraction in that range");
+  if (cfg.op_rate_migration_capacity == 0 ||
+      cfg.op_rate_migration_refill_per_s == 0 ||
+      cfg.op_rate_registration_capacity == 0 ||
+      cfg.op_rate_registration_refill_per_s == 0 ||
+      cfg.op_rate_map_unmap_capacity == 0 ||
+      cfg.op_rate_map_unmap_refill_per_s == 0)
+    return fail(
+        "memory config invalid: op_rate_* capacity/refill fields "
+        "must all be positive (a zero capacity refuses every burst "
+        "and a zero refill never refills); remedy: restore positive "
+        "operation-rate budget values");
+  if (cfg.gpu_wedge_stall_bound_ms == 0 || cfg.gpu_circuit_close_dwell_ms == 0)
+    return fail("memory config invalid: gpu_wedge_stall_bound_ms=" +
+                u64(cfg.gpu_wedge_stall_bound_ms) +
+                " and gpu_circuit_close_dwell_ms=" +
+                u64(cfg.gpu_circuit_close_dwell_ms) +
+                " must be positive; remedy: restore positive GPU circuit "
+                "timings");
   if (cfg.pass_width_floor == 0 || cfg.micro_batch_floor == 0)
     return fail("memory config invalid: pass_width_floor=" +
                 u64(cfg.pass_width_floor) + " and micro_batch_floor=" +

@@ -53,11 +53,14 @@
 
 #include "src/mem/admission_lease.hpp"
 #include "src/mem/byte_classes.hpp"
-#include "src/mem/phase_forecast.hpp"
-#include "src/mem/retirement_ack.hpp"
+#include "src/mem/gpu_admission_circuit.hpp"
 #include "src/mem/memory_governor_config.hpp"
+#include "src/mem/op_rate_budget.hpp"
+#include "src/mem/phase_forecast.hpp"
+#include "src/mem/pressure_behaviour.hpp"
 #include "src/mem/pressure_contract.hpp"
 #include "src/mem/pressure_ladder.hpp"
+#include "src/mem/retirement_ack.hpp"
 
 namespace gufo::mem {
 
@@ -173,6 +176,65 @@ class PressureGovernor {
     [[nodiscard]] bool admitted() const noexcept { return phase.admitted() && (!dual_evaluated || dual.admitted); }
   };
   [[nodiscard]] ByteClassPhaseDecision CheckPhaseAdmissionWithByteClasses(const PhaseForecastInputs& inputs, bool high_cost_class, Clock::time_point now, std::uint64_t driver_demand_bytes, std::uint64_t host_demand_bytes, std::uint64_t driver_budget_bytes, const std::string& device_guid) const;
+  // D5 pressure behaviour order (pressure_behaviour.hpp): drives the
+  // staged response state machine to the stage the governor's
+  // PUBLISHED rung implies. The rung is consumed, never re-evaluated;
+  // stage 3 (shed persistent) is reachable only through stages 1-2.
+  BehaviourTransition ApplyPressureBehaviour(PressureRung rung) {
+    return behaviour_order_.Engage(TargetStageForRung(rung));
+  }
+  BehaviourTransition ApplyCurrentRungBehaviour() {
+    return ApplyPressureBehaviour(rung_);
+  }
+  [[nodiscard]] const PressureBehaviourOrder& BehaviourOrder() const noexcept {
+    return behaviour_order_;
+  }
+  // D5 operation-rate budget (op_rate_budget.hpp): the governor owns
+  // the per-class token buckets; bursts beyond budget are deferred
+  // with reason op_rate_budget_exceeded.
+  OpRateDecision TryConsumeOp(OpClass cls, std::uint32_t count,
+                              Clock::time_point now) {
+    return op_budget_.TryConsume(cls, count, now);
+  }
+  [[nodiscard]] const OpRateBudget& OpBudget() const noexcept {
+    return op_budget_;
+  }
+  // D5 GPU admission circuit (gpu_admission_circuit.hpp): the governor
+  // owns the circuit. Fence samples are fed explicitly; the circuit
+  // opens only on a verified wedge and closes only on observed
+  // progress resuming (+ dwell) -- never on memory freeing up.
+  void ObserveFenceProgress(const FenceProgressSample& sample,
+                            Clock::time_point now) {
+    circuit_.Observe(sample, now);
+  }
+  GpuAdmissionDecision CheckGpuAdmission() { return circuit_.CheckAdmission(); }
+  [[nodiscard]] const GpuAdmissionCircuit& Circuit() const noexcept {
+    return circuit_;
+  }
+  // D5 composed admission: runs D2's CheckPhaseAdmission FIRST (its
+  // refusal -- e.g. phase_forecast_exceeds_headroom -- is returned
+  // unchanged with the circuit leg unevaluated), then the circuit leg:
+  // an open circuit refuses with gpu_admission_circuit_open however
+  // much headroom exists. The two refusal families stay
+  // distinguishable by reason; the guard remains the last word.
+  struct CircuitPhaseDecision {
+    PhaseAdmissionDecision phase;
+    GpuAdmissionDecision circuit;
+    bool circuit_evaluated = false;  // false when the phase leg refused
+    [[nodiscard]] bool admitted() const noexcept {
+      return phase.admitted() && (!circuit_evaluated || circuit.admitted);
+    }
+    [[nodiscard]] std::string_view reason() const noexcept {
+      if (!phase.admitted())
+        return phase.reason();
+      if (circuit_evaluated && !circuit.admitted)
+        return circuit.reason;
+      return phase.reason();
+    }
+  };
+  [[nodiscard]] CircuitPhaseDecision CheckPhaseAdmissionWithCircuit(
+      const PhaseForecastInputs& inputs, bool high_cost_class,
+      Clock::time_point now);
   [[nodiscard]] const RungPublication& Publication() const noexcept { return publication_; }
   /// The last ladder output as the serve path consumes it (caps and
   /// sample_rate_request come from the LadderEvaluator, W8 section 4).
@@ -188,6 +250,11 @@ class PressureGovernor {
   ByteClassLedger byte_class_ledger_;
   RetirementAckLedger retirement_ledger_;
   MemoryGovernorConfig config_;
+  // D5 surfaces, constructed from config_ (declared after it so the
+  // constructor initialises them from the installed config).
+  PressureBehaviourOrder behaviour_order_;
+  OpRateBudget op_budget_;
+  GpuAdmissionCircuit circuit_;
   SnapshotSource source_;
   BudgetProvider provider_;
   LogSink sink_;

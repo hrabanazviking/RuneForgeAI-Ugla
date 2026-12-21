@@ -200,4 +200,23 @@ void PressureGovernor::RefreshIfDue(Clock::time_point now) noexcept {
   }
 }
 
+PressureGovernor::ByteClassPhaseDecision PressureGovernor::CheckPhaseAdmissionWithByteClasses(
+    const PhaseForecastInputs& inputs, bool high_cost_class, Clock::time_point now,
+    std::uint64_t driver_demand_bytes, std::uint64_t host_demand_bytes,
+    std::uint64_t driver_budget_bytes, const std::string& device_guid) const {
+  ByteClassPhaseDecision out;
+  out.phase = CheckPhaseAdmission(inputs, high_cost_class, now);
+  if (!out.phase.admitted()) return out;  // D2/D1 refusal stands unchanged
+  DualConstraintRequest req;
+  req.driver_demand_bytes = driver_demand_bytes;
+  req.driver_used_bytes = byte_class_ledger_.TotalForViewDevice(ByteView::kDriverBudget, device_guid);
+  req.driver_budget_bytes = driver_budget_bytes;
+  req.host_demand_bytes = host_demand_bytes;
+  req.host_pressure_bytes = latest_.usage_bytes;
+  req.system_available_bytes = latest_.mem_available_bytes.value_or(0);
+  out.dual = CheckDualConstraint(req);
+  out.dual_evaluated = true;
+  return out;
+}
+
 }  // namespace gufo::mem

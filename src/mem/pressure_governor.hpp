@@ -52,6 +52,7 @@
 #include <string>
 
 #include "src/mem/admission_lease.hpp"
+#include "src/mem/byte_classes.hpp"
 #include "src/mem/phase_forecast.hpp"
 #include "src/mem/retirement_ack.hpp"
 #include "src/mem/memory_governor_config.hpp"
@@ -149,6 +150,29 @@ class PressureGovernor {
   // D2 forecast driven by the REAL ack state for `generation`: the
   // caller flag is overridden by the ledger (unconfirmed = charged).
   [[nodiscard]] PhaseAdmissionDecision CheckPhaseAdmissionForGeneration(const PhaseForecastInputs& inputs, std::uint64_t generation, bool high_cost_class, Clock::time_point now) const { PhaseForecastInputs driven = inputs; driven.old_generation_retirement_confirmed = OldGenerationRetirementConfirmed(generation); return CheckPhaseAdmission(driven, high_cost_class, now); }
+  // D4 byte-class surface (byte_classes.hpp): the governor owns the
+  // ledger. Charges are per (class, backend, view, device GUID);
+  // views are never summed (no cross-view accessor exists).
+  [[nodiscard]] ByteClassOpStatus ChargeBytes(const ByteClassKey& key, std::uint64_t bytes) noexcept { return byte_class_ledger_.Charge(key, bytes); }
+  [[nodiscard]] ByteClassOpStatus RefundBytes(const ByteClassKey& key, std::uint64_t bytes) noexcept { return byte_class_ledger_.Refund(key, bytes); }
+  [[nodiscard]] const ByteClassLedger& ByteClasses() const noexcept { return byte_class_ledger_; }
+  // D4 composable dual-constraint leg for phase admission: runs D2's
+  // CheckPhaseAdmission FIRST (its refusal is returned unchanged),
+  // then the two separate inequalities of byte_classes.hpp -- driver
+  // budget (driver_used = this ledger's driver-budget view total for
+  // the device) and system-available (available = Latest()
+  // mem_available_bytes when present, pressure = Latest() governing
+  // usage, so spare GTT never admits under high host pressure). The
+  // allocation guard remains the last word; this leg is refusal-only
+  // and re-evaluates no rung. driver_budget_bytes==0 leaves the
+  // driver leg inert (unknown budget is never guessed).
+  struct ByteClassPhaseDecision {
+    PhaseAdmissionDecision phase;
+    DualConstraintDecision dual;
+    bool dual_evaluated = false;  // false when the phase leg refused
+    [[nodiscard]] bool admitted() const noexcept { return phase.admitted() && (!dual_evaluated || dual.admitted); }
+  };
+  [[nodiscard]] ByteClassPhaseDecision CheckPhaseAdmissionWithByteClasses(const PhaseForecastInputs& inputs, bool high_cost_class, Clock::time_point now, std::uint64_t driver_demand_bytes, std::uint64_t host_demand_bytes, std::uint64_t driver_budget_bytes, const std::string& device_guid) const;
   [[nodiscard]] const RungPublication& Publication() const noexcept { return publication_; }
   /// The last ladder output as the serve path consumes it (caps and
   /// sample_rate_request come from the LadderEvaluator, W8 section 4).
@@ -161,6 +185,7 @@ class PressureGovernor {
   void DrainTripwires(Clock::time_point now);
   void ApplyRung(PressureRung next, const HeadroomSnapshot& snapshot, Clock::time_point now);
 
+  ByteClassLedger byte_class_ledger_;
   RetirementAckLedger retirement_ledger_;
   MemoryGovernorConfig config_;
   SnapshotSource source_;

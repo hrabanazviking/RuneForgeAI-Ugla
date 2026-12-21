@@ -53,6 +53,7 @@
 
 #include "src/mem/admission_lease.hpp"
 #include "src/mem/phase_forecast.hpp"
+#include "src/mem/retirement_ack.hpp"
 #include "src/mem/memory_governor_config.hpp"
 #include "src/mem/pressure_contract.hpp"
 #include "src/mem/pressure_ladder.hpp"
@@ -135,6 +136,19 @@ class PressureGovernor {
   [[nodiscard]] PhaseAdmissionDecision CheckPhaseAdmission(
       const PhaseForecastInputs& inputs, bool high_cost_class,
       Clock::time_point now) const;
+  // D3 retirement acknowledgement surface (retirement_ack.hpp): the
+  // governor owns the ledger. BeginRetirement charges pending (bytes
+  // stay charged); AcknowledgeRetirement credits ONLY on a real
+  // free/fence success presented with the exact token. Callers whose
+  // free lives outside src/mem (KvShedder/ReclaimState) invoke the
+  // ack hook on success -- see retirement_ack.hpp contract.
+  [[nodiscard]] RetirementToken BeginRetirement(std::uint64_t bytes, std::uint64_t generation) noexcept { return retirement_ledger_.BeginRetirement(bytes, generation); }
+  RetirementAckResult AcknowledgeRetirement(const RetirementToken& token, RetirementAckSource source) noexcept { return retirement_ledger_.Acknowledge(token, source); }
+  [[nodiscard]] RetirementCounters RetirementAccounting() const noexcept { return retirement_ledger_.Counters(); }
+  [[nodiscard]] bool OldGenerationRetirementConfirmed(std::uint64_t generation) const noexcept { return retirement_ledger_.GenerationRetirementConfirmed(generation); }
+  // D2 forecast driven by the REAL ack state for `generation`: the
+  // caller flag is overridden by the ledger (unconfirmed = charged).
+  [[nodiscard]] PhaseAdmissionDecision CheckPhaseAdmissionForGeneration(const PhaseForecastInputs& inputs, std::uint64_t generation, bool high_cost_class, Clock::time_point now) const { PhaseForecastInputs driven = inputs; driven.old_generation_retirement_confirmed = OldGenerationRetirementConfirmed(generation); return CheckPhaseAdmission(driven, high_cost_class, now); }
   [[nodiscard]] const RungPublication& Publication() const noexcept { return publication_; }
   /// The last ladder output as the serve path consumes it (caps and
   /// sample_rate_request come from the LadderEvaluator, W8 section 4).
@@ -147,6 +161,7 @@ class PressureGovernor {
   void DrainTripwires(Clock::time_point now);
   void ApplyRung(PressureRung next, const HeadroomSnapshot& snapshot, Clock::time_point now);
 
+  RetirementAckLedger retirement_ledger_;
   MemoryGovernorConfig config_;
   SnapshotSource source_;
   BudgetProvider provider_;

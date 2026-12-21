@@ -107,6 +107,15 @@ add_test(NAME qwen4exp.engine_session COMMAND qwen4exp_engine_session_test)
 set_tests_properties(qwen4exp.engine_session PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 
+# MC3 M3 staged proof (Worker A2, 2026-12-21): bounded budget-guard proof
+# consumer for the on-box mc3-m3-proof RUNBOOK. Registered EXCLUDE_FROM_ALL:
+# it is built only on demand and fired only by that runbook's harness,
+# never by ctest (no add_test).
+add_executable(qwen4exp_budget_guard_proof EXCLUDE_FROM_ALL budget_guard_proof.cpp)
+target_include_directories(qwen4exp_budget_guard_proof PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_budget_guard_proof PRIVATE
+  gufo_qwen_qwen4exp_engine gufo_qwen4_35b_a3b qwen4exp_test_ops hip::host)
+
 # Q4-047 gate: the serving runner (TextModelRunner) end-to-end on the
 # real Heretic model: single session, prompt-lookup default (Q4-044),
 # chat path via the Q4-005 template, greedy output byte-identical to

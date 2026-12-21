@@ -19,6 +19,18 @@
 // TrimTo(max(need_tokens, observed_written_tokens)), ReclaimState
 // phase 1 verbatim. Zero state loss; busy and idle sessions eligible.
 // Tier B (KV-06): whole idle frontiers, added to the same walk.
+// F6b (Survey C section 3, 2026-12-21): a step also carries a wall-time
+// gate on its own eval_ms. W08's remedy for the scheduler-stall concern
+// (a step's device-wide unmap wait can stall the scheduler thread) was
+// to log the duration and set no bound; this slice sets the bound. The
+// design records name NO number for it: the threshold is 5000 ms,
+// chosen because W08 section 2.4's contract is that a shed step lands
+// within one 5 s re-evaluation window -- a step whose own evaluation
+// exceeds 5000 ms has consumed more than a full window. Over the gate
+// the step still completes (no policy change); exactly one extra Warn
+// line, event=kv_shed_eval_slow, is emitted after the step line. The
+// existing event=kv_shed line is unchanged.
+//
 // Tier C does not exist in v1: every step line carries
 // tiers=...,c=unavailable and tier_c=unavailable (Gate 0 ruling 8).
 // Within-session oldest-first and in-place suffix preservation are NOT
@@ -97,6 +109,7 @@ struct ShedStepResult {
   std::size_t victims_touched = 0;
   std::uint64_t first_victim_id = 0;
   bool overshot_quantum = false;
+  bool eval_over_gate = false;  // F6b: eval_ms exceeded the wall-time gate
   std::size_t tier_a_bytes = 0;
   std::size_t tier_b_bytes = 0;
   std::size_t refused_floor = 0;
@@ -106,9 +119,15 @@ struct ShedStepResult {
   bool order_coldrank_fallback = false;
 };
 
+// F6b default wall-time gate for one shed step's evaluation, in ms.
+// NOT a MemoryGovernorConfig knob: no governor config surface exists
+// for it and this slice adds none (see the header note for its source).
+inline constexpr double kShedEvalMsGateDefaultMs = 5000.0;
+
 struct ShedConfig {
   std::size_t quantum_bytes = 0;  // from MemoryGovernorConfig, never a literal
   std::chrono::milliseconds reeval_interval{0};
+  double eval_ms_gate_ms = kShedEvalMsGateDefaultMs;  // F6b
 };
 
 [[nodiscard]] inline ShedConfig ShedConfigFrom(
@@ -126,6 +145,12 @@ class KvShedder {
     return next_evaluation_;
   }
   [[nodiscard]] bool disabled() const noexcept { return disabled_; }
+  // F6b gate predicate: strictly over the threshold escalates; a step
+  // landing exactly on the threshold does not.
+  [[nodiscard]] static bool EvalMsExceedsGate(double eval_ms,
+                                              double gate_ms) noexcept {
+    return eval_ms > gate_ms;
+  }
   // Test/inspection surface: the exact lines this shedder emitted.
   [[nodiscard]] const std::vector<std::string>& log_lines() const noexcept {
     return log_lines_;
@@ -277,6 +302,7 @@ class KvShedder {
         std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - step_start)
             .count();
+    result.eval_over_gate = EvalMsExceedsGate(eval_ms, config_.eval_ms_gate_ms);
     EmitLogLine(eval, result, ledger.ChargeableBytes(), eval_ms);
     return result;
   }
@@ -324,6 +350,19 @@ class KvShedder {
       Logger::Warn("memory", line);
     else
       Logger::Info("memory", line);
+    // F6b: ONE threshold check, one Warn escalation line, emitted after
+    // the (unchanged) step line when the step's own evaluation exceeded
+    // the wall-time gate. The step is never aborted or retried.
+    if (r.eval_over_gate) {
+      const std::string slow_line =
+          "event=kv_shed_eval_slow rung=" +
+          std::string(RungName(eval.rung)) +
+          " eval_ms=" + std::to_string(eval_ms) +
+          " eval_ms_gate_ms=" + std::to_string(config_.eval_ms_gate_ms) +
+          " step_bytes=" + std::to_string(r.released_bytes);
+      log_lines_.push_back(slow_line);
+      Logger::Warn("memory", slow_line);
+    }
   }
 
   ShedConfig config_;

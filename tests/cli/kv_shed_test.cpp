@@ -23,6 +23,14 @@
 //     pinned-ineligible victims refused; write-in-flight victims
 //     deferred this step only; floor refusal yields kNothingSheddable
 //     plus one log line, and repeated refusals do not erode.
+//  9. F6b eval_ms wall-time gate (Survey C section 3): the gate
+//     predicate fires strictly over the threshold (5000 ms default,
+//     no number named in the W08/W10 records -- see kv_shed.hpp);
+//     an over-threshold step emits exactly one extra Warn escalation
+//     line (event=kv_shed_eval_slow) after its step line, and an
+//     under-threshold step emits none. End-to-end legs drive the gate
+//     through ShedConfig (0 ms / 1 h) so no test sleeps or reads a
+//     wall clock for its verdict.
 // Fixture: real mem::StateAccount objects over a fake region whose
 // trim callback unmaps pages exactly as a real region reports through
 // OnUnmap (the tests/mem/ledger_test.cpp pattern). One token = one
@@ -299,6 +307,45 @@ void FloorRefusalDoesNotErode() {
         "floor: repeated refusals do not erode");
 }
 
+// ---- F6b eval_ms wall-time gate (clause 9)
+
+void EvalMsGate() {
+  Check(!KvShedder::EvalMsExceedsGate(4999.0, 5000.0) &&
+            !KvShedder::EvalMsExceedsGate(5000.0, 5000.0) &&
+            KvShedder::EvalMsExceedsGate(5000.5, 5000.0),
+        "eval gate: under/at threshold does not fire, over fires");
+  Check(Config().eval_ms_gate_ms == 5000.0,
+        "eval gate: default threshold is 5000 ms");
+  {
+    FakeSession a;
+    a.Map(100, 100, 100 + kTokensPerGiB);  // tail = exactly 1 GiB
+    ShedConfig cfg = Config();
+    cfg.eval_ms_gate_ms = 0.0;  // any real step's eval_ms exceeds this
+    KvShedder shedder(cfg);
+    auto r = shedder.ShedOneStep(Eval(0), {Victim(a, 1)});
+    Check(r.executed && r.eval_over_gate &&
+              shedder.log_lines().size() == 2 &&
+              shedder.log_lines()[0].find("event=kv_shed ") == 0 &&
+              shedder.log_lines()[1].find("event=kv_shed_eval_slow") == 0 &&
+              shedder.log_lines()[1].find("eval_ms_gate_ms=") !=
+                  std::string::npos,
+          "eval gate: over-threshold step emits one Warn escalation line");
+  }
+  {
+    FakeSession a;
+    a.Map(10, 10, 10 + kTokensPerGiB);
+    ShedConfig cfg = Config();
+    cfg.eval_ms_gate_ms = 3600000.0;  // 1 h: no real step reaches this
+    KvShedder shedder(cfg);
+    auto r = shedder.ShedOneStep(Eval(0), {Victim(a, 1)});
+    Check(r.executed && !r.eval_over_gate &&
+              shedder.log_lines().size() == 1 &&
+              shedder.log_lines()[0].find("event=kv_shed_eval_slow") ==
+                  std::string::npos,
+          "eval gate: under-threshold step emits no escalation line");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -313,6 +360,7 @@ int main() {
   TierBPinnedEligibility();
   TierBDeferredWrite();
   FloorRefusalDoesNotErode();
+  EvalMsGate();
   Check(Ledger().ChargedBytes() == 0, "fixture: ledger ends empty");
   std::cout << (failures == 0 ? "ALL PASS" : "FAILURES") << '\n';
   return failures == 0 ? 0 : 1;

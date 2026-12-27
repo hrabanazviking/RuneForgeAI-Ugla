@@ -1,0 +1,153 @@
+# Sága's cumulative repository improvement ideas
+
+**Author: Sága | RuneForgeAI Research Skald**
+
+Historical daily review proposals for this repository only. These are research and maintenance suggestions, not approved implementation tasks, completed changes, or test results. Source pins are recorded where the originating report provided them; early editions may not include a pin. Later work may supersede proposals. Zero-idea entries mark the absence of a qualifying new proposal, not an assertion that no improvements exist.
+
+## 2026-12-16
+
+Source pin not recorded in the originating report.
+
+1. `GUFO_PLATFORM_ONLY`: explicit presets for host-only/HIP; compare targets.
+2. `GUFO_RELEASE_VERSION/GUFO_REVISION`: include provenance in binaries; compare commits.
+3. Root `include_directories`: use target-owned include paths; build isolated targets.
+4. C/C++ standard flags: compile target slices across declared compiler matrix.
+5. Required packages: emit feature-package diagnostics; simulate a missing package.
+6. `_GUFO_XRT_PREFIXES`: validated explicit override; test incomplete installations.
+7. Build type: keep single-/multi-config preset semantics; test both generators.
+8. `CompilerCache.cmake` integration: report CPU/HIP eligibility; compare cold/warm profiles.
+9. `CMAKE_INSTALL_RPATH_USE_LINK_PATH`: audit relocated installation dependencies; stage smoke fixture.
+10. `BUILD_TESTING`/`GUFO_BUILD_TOOLS`: emit evidence-tagged platform/target matrix; compare actual generated targets.
+
+## 2026-12-17
+
+Source pin not recorded in the originating report.
+
+1. TestHash: store golden expected values independently of the production helper to avoid mirrored regressions.
+2. TestRemainders: group by modulus and annotate failures with the modulus and seed; verify diagnostics with one deliberately mismatched fixture expectation.
+3. TestBf16Bits: separate positive zero and negative zero bit checks; compare raw expected signs.
+4. TestTable: parameterize read order across rows, so order dependence is observable.
+5. TestQuantizedRows: compare inputs with constant and alternating signs to separate bias and scaling checks.
+6. TestQ8Rows: assert exact integer reconstruction independently of float tolerance for synthetic integer fixtures.
+7. TestDistantRows: report relevant offset and requested row when comparing distant reads to speed diagnosis.
+8. TestReplacedPath: assert cleanup of both fixture paths after normal completion; use temporary-directory lifecycle checks.
+9. TestCounters: test a second read with the same fixture and document whether counters are cumulative.
+10. Q4-033_RECORD.md: include named expected rows, weight identifier, and verification tool version so the real-table check can be repeated.
+
+## 2026-12-18
+
+Source pin not recorded in the originating report.
+
+1. At GUFO_QWEN4_GGUF dispatch represent missing-model skip in test metadata, not a successful zero-check message; verify dashboard classification.
+2. In runner setup print a structured backend and model identity record to disambiguate comparisons; check report schema against a stub.
+3. At kBaseline annotate tokenizer/model assumptions and validate fixture IDs against a fingerprint before comparison.
+4. At Seconds report explicit time units in each record so benchmark parsers cannot confuse milliseconds and seconds.
+5. At benchmark error handling include which test leg failed rather than only a global failure; force a stub initialization error.
+6. At TextRunnerOptions centralize common options before deriving experimental variants to avoid accidental difference in test legs; compare option snapshots.
+7. Add a separate small deterministic test for the no-model dispatch path; verify no attempt to allocate a model.
+8. In NullGuard label that branch as test-only in result metadata, preventing misread as production measurements; check rendered report.
+9. In the benchmark gather prefill and decode durations into separate fields; verify an injected clock's phase accounting.
+10. At the qwen4exp test executable add machine-readable verdict output without removing current concise console summaries; compare outcome labels.
+
+## 2026-12-19
+
+Default branch `main` at [`a6d1d65bd693`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/a6d1d65bd69339488e5a3e41c00b9b07dd72347c); active.
+
+1. In src/cli/memory_env.hpp:ParseFraction, distinguish syntactically valid finite fractions from nonfinite or range-error conversions with a field-specific startup diagnostic; check accepted decimals, overflow and nonfinite values in a parser fixture.
+2. In ApplyMemoryEnv, parse overrides into a temporary configuration and commit only if all variables are valid, allowing tooling to reuse it without seeing half-applied settings; check a valid first field followed by an invalid later field.
+3. In ApplyMemoryEnv, document and test the difference between an unset variable, an explicitly empty override, and a value deferred for GTT resolution, so startup tooling explains why the final cap was selected.
+4. At text_generation_scheduler.cpp add per-request queue-wait and service-time fields to make latency bottlenecks separable; validate using a stepped clock.
+5. At text_generation_scheduler.cpp compare one short and one long synthetic request for bounded scheduling delay; track the tail independently of throughput.
+6. At text_generation_scheduler.cpp distinguish cancellation before admission from cancellation after admission in counters; check mock scheduling events.
+7. At text_model_runner.cpp normalize absent versus explicit false tool strictness as distinct parsed states where the API contract calls for it; test tool definitions without running a model.
+8. At text_model_runner.cpp snapshot the validation error when a documented field type is wrong; assert the diagnostic names the field.
+9. At text_model_runner.cpp build a fake-runner parity fixture for ordinary streamed and buffered response metadata; compare the common fields only.
+
+## 2026-12-20
+
+Default branch `main` at [`a6d1d65bd693`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/a6d1d65bd69339488e5a3e41c00b9b07dd72347c); active.
+
+1. src/cli/memory_env.hpp ParseU64: parse into a temporary before publishing the output even when trailing characters invalidate an otherwise numeric prefix; check an invalid suffix leaves a sentinel output untouched.
+2. src/cli/memory_env.hpp ApplyMemoryEnv: inject the environment lookup function to isolate tests from process-global variables; exercise two override sets in separate test objects.
+3. src/cli/memory_env.hpp trim_overage parsing: make a dedicated nonzero-denominator rational parser shared by flag and environment ingestion, retaining exact integer semantics; compare equivalent forms and zero denominator diagnostics.
+4. src/cli/memory_env.hpp ParseU32: express the upper bound with the type's numeric_limits and table-test maximum, maximum plus one, and negative spelling to pin the intended conversion contract.
+5. src/cli/memory_env.hpp ParseFraction: adopt a locale-stable decimal conversion for lifecycle reproducibility, independently of range validation; compare dotted decimals under C and a comma-decimal locale.
+
+## 2026-12-21
+
+Default branch `main` at [`a6d1d65bd693`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/a6d1d65bd69339488e5a3e41c00b9b07dd72347c); active.
+
+1. src/mem/memory_governor_config.hpp MemoryGovernorConfig: emit a machine-readable, unit-annotated effective setting summary for diagnostic tools, independent of live sampling; compare byte, millisecond and dimensionless fields in a fixture.
+2. src/mem/memory_governor_config.hpp threshold arithmetic: add a three-value rounding fixture just below, at, and above a hundred-byte boundary, protecting integer exactness when settings code is refactored.
+3. src/mem/memory_governor_config.hpp KvUnsupportedAction: maintain an exhaustive serialization round-trip for every supported enum value so new settings do not silently render as the default; build a closed two-value fixture.
+4. src/mem/memory_governor_config.hpp baseline and floor settings: document the ownership and unit of each baseline and floor field in generated operator reference text; build a schema test that makes an unannotated added field visible.
+
+## 2026-12-22
+
+Default branch `main` at [`a6d1d65bd693`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/a6d1d65bd69339488e5a3e41c00b9b07dd72347c); active.
+
+1. src/cli/serve/text_generation_scheduler.cpp OutputBudget.TryReserve: create a deterministic test of concurrent ordinary reservations using a fake barrier and small byte limits, asserting the maximum observed count stays within the configured limit without relying on timing.
+2. src/cli/serve/text_generation_scheduler.cpp OutputBudget.Release: adopt a debug invariant that released bytes cannot exceed the owned reservation, surfacing accounting mistakes at the test boundary rather than silently wrapping a counter; exercise a balanced synthetic reservation lifecycle.
+3. src/cli/serve/text_generation_scheduler.cpp SessionTable: introduce a small read-only record type for slot snapshots so callers do not retain request lifetime just to display progress; compare compact slot snapshots before and after an ordinary mock completion.
+4. src/cli/serve/text_generation_scheduler.cpp ScheduledRequest: consolidate the publication wait fields into a typed episode state with an explicit completed or exhausted reason; unit-test state transitions with a fake clock without real disk reads.
+5. src/cli/serve/text_generation_scheduler.cpp ScheduledRequest: similarly model prefix wait as an episode carrying leader identity and elapsed duration; a mock completed leader and expired deadline should lead to distinct diagnostics.
+6. src/cli/serve/text_generation_scheduler.cpp ScheduledRequest.pending_progress: separate pending progress update timestamps from generated-token samples so display throttling does not bias measured token timing; test a synthetic progress-only interval.
+7. src/mem/memory_governor_config.hpp ValidateMemoryGovernorConfig: document the exact finite numeric domain for thrash_rate_per_s and use an explicit finite check alongside positivity; test ordinary positive, zero and nonfinite values using only configuration fixtures.
+
+## 2026-12-23
+
+Default branch `main` at [`a6d1d65bd693`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/a6d1d65bd69339488e5a3e41c00b9b07dd72347c); active.
+
+1. src/mem/ledger.cpp ParseMeminfo: verify the KiB field's unit rather than silently applying a multiplier to an arbitrary suffix; unit-test recognized and malformed text records.
+2. src/mem/ledger.cpp ParseBuddyinfoPageBlocks: require at least one valid parsed order count before marking a zone usable; an empty zone record should be distinguishable from an explicit zero-count zone. Test a shortened synthetic record.
+3. src/mem/ledger.cpp ParsePsiLine: reject conflicting duplicate documented keys while allowing unknown future keys, preventing later values from silently replacing earlier measurements. Test repeat-equal, repeat-conflicting and unknown fields.
+4. src/mem/ledger.cpp ParsePsiTotalUs: add max-value and one-over fixtures generated independently of the parser, preserving exact integer interpretation at representational boundaries.
+5. src/mem/ledger.cpp ParsePressure: verify the first-occurrence policy for a malformed record followed by a valid record against the stated rule; pin the intended behavior in a two-line text fixture with no real system reads.
+6. src/mem/promise_cap_guard.hpp PromiseCapGuard.Release: preserve a distinct terminal state for an already-released guard versus one that never installed—useful for consistent lifecycle reporting. Test status after normal and repeated release using a test ledger.
+
+## 2026-12-24
+
+Default branch `main` at [`a6d1d65bd693`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/a6d1d65bd69339488e5a3e41c00b9b07dd72347c); active.
+
+1. src/mem/ledger.hpp RoundUpToPage: provide checked page-rounding arithmetic for representational limits rather than wrapping before division, keeping invalid sizes distinct from zero; test zero, exact multiple, one-over and maximum size_t.
+2. src/mem/ledger.hpp StateLedger Add/Sub: instrument checked debug accounting for unexpected over-release without encouraging silent saturation in release builds; compare synthetic balanced and mismatched sequences before selecting the production policy.
+3. src/mem/ledger.hpp StateLedger.TryCharge: explicitly check size_t addition overflow even in uncapped mode, so unlimited policy does not mean capacity arithmetic can wrap; test a local ledger near the numeric boundary.
+4. src/mem/pressure_contract.hpp PsiSnapshot: add independent per-line availability or a typed partial-sample status so absent some/full fields cannot be confused with measured zero; test a synthetic single-line valid sample.
+5. src/mem/pressure_contract.hpp PressureRung: define an explicit display-name contract independent of enum ordinal values, allowing telemetry parsers to retain forward compatibility; round-trip the four current labels and handle an unknown future label.
+6. src/mem/pressure_contract.hpp kPressureContractVersion: maintain a golden field-semantics manifest checked when public snapshot meaning changes rather than relying solely on a comment; compare synthetic previous/current schema descriptions and require deliberate version evolution.
+
+## 2026-12-25
+
+Default branch `main` at [`a6d1d65bd693`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/a6d1d65bd69339488e5a3e41c00b9b07dd72347c); active.
+
+1. src/mem/ledger.cpp ParsePressure: clarify whether duplicate line selection means first valid occurrence or first physical occurrence, since parsing state is set only after success; lock intended behavior with malformed-first/valid-second and valid-first/malformed-second fixtures.
+2. src/mem/ledger.cpp DerivePsiRate: clear derived rate state before early returns or require fresh output explicitly, ensuring reutilized snapshots cannot retain obsolete validity from a prior derivation; test matching and subsequently mismatched samples.
+3. src/mem/ledger.cpp ReadPressure: include acquisition duration in a separate sample diagnostic, helping consumers recognize delayed reads instead of treating every timestamp as equivalent; use fake start/finish monotonic timestamps.
+4. src/mem/ledger.cpp HeapCoversHost: express the comparison through guarded subtraction rather than potentially overflowing summed capacities; test tiny host size, exact floor boundary and representational extremes without allocating memory.
+5. src/mem/ledger.cpp PressurePath: represent unsupported resource values explicitly instead of silently reading the memory path for an unrecognized enum; test enum decoding and named valid resources using a file-provider stub.
+6. src/mem/promise_cap_guard.hpp StateBudgetFromEnv: add an explicit opt-in strict configuration mode distinguishing empty and absent environment values, keeping deployment misconfiguration visible when a value was explicitly set; use isolated simulated environment cases.
+
+## 2026-12-26
+
+Default branch `main` at [`a6d1d65bd693`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/a6d1d65bd69339488e5a3e41c00b9b07dd72347c); active.
+
+1. extensions/gemma4/cycle_trace.cpp Distributions: check each sparse row has equal ID and value counts before serialization, preserving replay alignment; build two small valid and malformed synthetic distribution rows.
+2. extensions/gemma4/cycle_trace.cpp Floats: adopt a deliberate representation for nonfinite measurements so the resulting line remains strict JSON and missing observations are distinguishable; compare finite, unavailable and nonfinite mock values.
+3. extensions/gemma4/cycle_trace.hpp CycleRecord: add a schema revision so offline analysis can distinguish old and new trace shapes rather than infer them from missing fields; test two versioned synthetic records.
+4. extensions/gemma4/cycle_trace.cpp FormatCycleRecord: check monotonic stage timestamps and report invalid timing separately from legitimate zero-duration stages; construct records with equal, ordered and reversed timestamps.
+5. extensions/gemma4/cycle_trace.cpp CycleTrace::Write: surface post-write and flush failure via a diagnostic status or explicit error contract instead of silent loss; test a failing mock stream without stressing filesystem or GPU.
+6. extensions/gemma4/cycle_trace.hpp CycleRecord: add an opaque cycle-local seat identifier distinct from the shared forward number so simultaneous trace rows remain distinguishable offline; fixture two independent sessions in one batch.
+7. extensions/gemma4/cycle_trace.cpp FormatCycleRecord: define an optional field-presence contract for calibrated measurements rather than treating policy-inapplicable zero prices as measured zero; compare two synthetic records using different policy modes.
+
+## 2026-12-27
+
+Default branch `main` at [`2b434f93d10c`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/2b434f93d10c8f4aa1c5fc3db2cc713daedf1148); active.
+
+1. extensions/gemma4/draft_vocab.cpp CommonSymbol: use a validated scalar UTF-8 decoder before classifying one-symbol pieces, preserving consistent ranking of malformed byte tokens; test valid Latin, punctuation and boundary scalar fixtures alongside invalid byte sequences.
+2. extensions/gemma4/draft_vocab.cpp DraftHeadOrder: explicitly check that rank-vector size matches tokenizer vocabulary cardinality before constructing the ordering, preventing ambiguous partial results; use a tiny stub tokenizer with matched and inconsistent metadata.
+3. extensions/gemma4/draft_vocab.cpp DraftHeadOrder: document and verify the stable tie policy between equal creation ranks and common-symbol ranks, allowing reproducible vocabulary order across implementations; use synthetic ties with known token indices.
+4. extensions/gemma4/chat_template.cpp PyFloat: check the conversion error result before interpreting scientific output, giving template callers typed diagnostics instead of parsing an incomplete buffer; inject a conversion failure in a CPU-only helper test.
+5. extensions/gemma4/chat_template.cpp PyStrRepr: differential-test representation of Unicode nonprintable scalar values as well as ASCII controls against Python formatting, improving cross-runtime template fidelity; use ordinary synthetic strings.
+6. extensions/gemma4/chat_template.cpp Iterate: replace heuristic byte grouping with a decoder whose invalid-input behavior matches the template contract, preserving valid character boundaries; compare mixed ASCII, combining characters and invalid UTF-8 examples.
+7. extensions/gemma4/chat_template.cpp DictSort: avoid duplicating the vector of member pointers when applying stable sort, retaining equal-key insertion order while lowering temporary allocations; measure allocation count on a synthetic metadata object.
+8. extensions/gemma4/chat_template.cpp PyTrim: explicitly cover the documented Python whitespace repertoire in a table-driven differential fixture, avoiding regression when decoder behavior changes; compare known whitespace-only and mixed-character test inputs.

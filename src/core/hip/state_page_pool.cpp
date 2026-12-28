@@ -181,6 +181,8 @@ bool PagePool::CreatePage(hipMemGenericAllocationHandle_t* handle) {
 
 bool PagePool::Acquire(hipMemGenericAllocationHandle_t* handle,
                        bool* recycled) {
+  if (!MappingHealthy())
+    return false;
   {
     std::lock_guard lock(mutex_);
     auto& list = recycled_.empty() ? free_ : recycled_;
@@ -513,6 +515,10 @@ void PagePool::CountFixups() {
 }
 
 bool PagePool::SettleRemaps() {
+  if (!MappingHealthy()) {
+    RemapBarrier::Release();
+    return false;
+  }
   // Work another thread's call runs counts as unfinished: it may be this
   // thread's, so this call waits for it below. So does a done alias (its
   // copy dropped, or given back): a barrier another caller runs directly
@@ -528,6 +534,10 @@ bool PagePool::SettleRemaps() {
   // Another model's thread may be settling: its barrier does not cover what
   // this thread remapped after it began.
   const std::lock_guard settle_lock(settle_mutex_);
+  if (!MappingHealthy()) {
+    RemapBarrier::Release();
+    return false;
+  }
   bool any = false;
   // The aliases this call unmaps: those done now, and those its copies read
   // once they ran. An alias handed out and not queued yet stays mapped: a
@@ -604,7 +614,7 @@ bool PagePool::SettleRemaps() {
     CountFixups();
   }
   RemapBarrier::Release();
-  return ok;
+  return ok && MappingHealthy();
 }
 
 void PagePool::UnmapAliases(std::byte* scratch,

@@ -39,6 +39,26 @@ target_compile_options(mem_remap_barrier_test PRIVATE -UNDEBUG)
 add_test(NAME mem_remap_barrier_test COMMAND mem_remap_barrier_test)
 set_tests_properties(mem_remap_barrier_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)
 
+# The fake HIP boundary selects only the Region and SharedPage code paths
+# used by this regression, with no HIP toolkit or physical GPU.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_executable(mem_region_mapping_fault_test region_mapping_fault_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/hip/state_region.cpp
+    ${PROJECT_SOURCE_DIR}/src/core/hip/state_shared_page.cpp)
+  target_include_directories(mem_region_mapping_fault_test BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fake_region_hip)
+  target_compile_options(mem_region_mapping_fault_test PRIVATE
+    -UNDEBUG -ffunction-sections -fdata-sections)
+  target_link_options(mem_region_mapping_fault_test PRIVATE -Wl,--gc-sections)
+  target_link_libraries(mem_region_mapping_fault_test PRIVATE gufo_mem Threads::Threads)
+  foreach(scenario unmap access clear destroy replace restore restore-drop pressure normal)
+    add_test(NAME mem_region_mapping_fault_${scenario}
+      COMMAND mem_region_mapping_fault_test ${scenario})
+    set_tests_properties(mem_region_mapping_fault_${scenario} PROPERTIES
+      LABELS "cpu;mem" TIMEOUT 30)
+  endforeach()
+endif()
+
 if (ENGINE_ENABLE_HIP)
   add_executable(mem_region_test region_test.cpp)
   set_source_files_properties(region_test.cpp PROPERTIES LANGUAGE HIP)

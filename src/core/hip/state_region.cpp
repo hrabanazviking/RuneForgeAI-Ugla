@@ -16,6 +16,9 @@ namespace {
 constexpr const char* kNotSettled =
     "state pages not settled: the remap barrier or a page copy failed";
 
+constexpr const char* kMappingFault =
+    "state mapping transition failed: device state pool is unavailable";
+
 void SetError(std::string* error, const char* message) {
   if (error)
     *error = message;
@@ -125,6 +128,10 @@ std::shared_ptr<Region> Region::Create(
     return nullptr;
   }
   if (auto pool = PagePool::ForDevice(device)) {
+    if (!pool->MappingHealthy()) {
+      SetError(error, kMappingFault);
+      return nullptr;
+    }
     const std::size_t reserved = RoundUpToPage(region->bytes_);
     void* base = nullptr;
     if (hipMemAddressReserve(&base, reserved, kPageBytes, nullptr, 0) ==
@@ -211,7 +218,18 @@ Region::~Region() {
   }
   // Unmapping waits for all in-flight GPU work on the device; regions end
   // with their sessions, at shutdown or between requests, never mid-pass.
-  UnmapMarked(mapped_, false);
+  if (!UnmapMarked(mapped_, false)) {
+    // These mappings may still exist. Keep their owners, charge and VA
+    // until process exit rather than recycling an uncertain physical page.
+    // Raw private handles remain in the pool's in-use count.
+    struct QuarantinedOwners {
+      std::shared_ptr<PagePool> pool;
+      std::shared_ptr<StateAccount> account;
+      std::vector<std::shared_ptr<SharedPage>> shared;
+    };
+    (void)new QuarantinedOwners{pool_, account_, std::move(shared_)};
+    return;
+  }
   (void)hipGetLastError();
   freed_at.store(RemapBarrier::Stamp(), std::memory_order_release);
   StateLedger::Process().RemoveReserved(
@@ -227,6 +245,8 @@ std::size_t Region::CoveredRows(std::size_t pages_end_bytes,
 
 bool Region::EnsureAhead(std::size_t rows) {
   std::lock_guard lock(mutex_);
+  if (pool_ && !pool_->MappingHealthy())
+    return false;
   rows = AheadLimit(rows);
   if (backed_rows() >= rows)
     return true;
@@ -234,10 +254,18 @@ bool Region::EnsureAhead(std::size_t rows) {
 }
 
 bool Region::Ensure(std::size_t rows, std::string* error) {
+  if (pool_ && !pool_->MappingHealthy()) {
+    SetError(error, kMappingFault);
+    return false;
+  }
   rows = std::min(rows, shape_.rows);
   if (backed_rows() >= rows)
     return true;
   std::lock_guard lock(mutex_);
+  if (pool_ && !pool_->MappingHealthy()) {
+    SetError(error, kMappingFault);
+    return false;
+  }
   if (backed_rows() >= rows)
     return true;
   return MapPages(rows, error, false);
@@ -258,7 +286,13 @@ void Region::ReleasePage(std::size_t p) {
     account_->OnUnmap(kPageBytes);
 }
 
-void Region::UnmapRun(std::size_t first, std::size_t end, bool held) {
+void Region::MappingFault() noexcept {
+  pool_->MarkMappingFault();
+  backed_rows_.store(0, std::memory_order_release);
+  requested_rows_ = 0;
+}
+
+bool Region::UnmapRun(std::size_t first, std::size_t end, bool held) {
   // Copies or clears still queued for these pages would land in whatever
   // the addresses map next.
   const auto* const begin = reinterpret_cast<const std::byte*>(base_);
@@ -267,7 +301,12 @@ void Region::UnmapRun(std::size_t first, std::size_t end, bool held) {
     // It waited for another thread's barrier, which ended the hold.
     RemapBarrier::Hold();
   // One call for the run: each call waits for in-flight GPU work.
-  (void)hipMemUnmap(base_ + first * kPageBytes, (end - first) * kPageBytes);
+  if (hipMemUnmap(base_ + first * kPageBytes, (end - first) * kPageBytes) !=
+      hipSuccess) {
+    (void)hipGetLastError();
+    MappingFault();
+    return false;
+  }
   // The device may go on reaching the old pages through these addresses
   // until a barrier flushed its translations (RemapBarrier).
   const auto stamp = RemapBarrier::Stamp();
@@ -275,9 +314,10 @@ void Region::UnmapRun(std::size_t first, std::size_t end, bool held) {
     unmapped_at_[p] = stamp;
     ReleasePage(p);
   }
+  return true;
 }
 
-void Region::UnmapMarked(const std::vector<bool>& drop, bool held) {
+bool Region::UnmapMarked(const std::vector<bool>& drop, bool held) {
   for (std::size_t p = 0; p < pages_.size();) {
     if (!drop[p] || !mapped_[p]) {
       ++p;
@@ -286,9 +326,11 @@ void Region::UnmapMarked(const std::vector<bool>& drop, bool held) {
     std::size_t end = p + 1;
     while (end < pages_.size() && drop[end] && mapped_[end])
       ++end;
-    UnmapRun(p, end, held);
+    if (!UnmapRun(p, end, held))
+      return false;
     p = end;
   }
+  return true;
 }
 
 bool Region::SharedWithOthers(std::size_t p) const noexcept {
@@ -362,7 +404,7 @@ std::shared_ptr<SharedPage> Region::Share(std::size_t page,
   if (!pool_ || !shareable_ || !StateLedger::Process().LendingEnabled())
     return nullptr;
   const std::lock_guard lock(mutex_);
-  if (page >= pages_.size() || !mapped_[page] ||
+  if (!pool_->MappingHealthy() || page >= pages_.size() || !mapped_[page] ||
       end_byte > (page + 1) * kPageBytes)
     return nullptr;
   if (!shared_[page])
@@ -426,7 +468,18 @@ bool Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
   // Until the caller's SettleRemaps(): an unmap waits for device work in
   // flight, other threads' included.
   RemapBarrier::Hold();
-  (void)hipMemUnmap(base_ + first * kPageBytes, count * kPageBytes);
+  if (hipMemUnmap(base_ + first * kPageBytes, count * kPageBytes) !=
+      hipSuccess) {
+    (void)hipGetLastError();
+    MappingFault();
+    // Keep alias sources owned while their mappings remain uncertain.
+    for (std::size_t k = 0; copy && k < count; ++k)
+      pool_->ReturnAlias(aliases[k], shared_[first + k]);
+    give_back();
+    RemapBarrier::Release();
+    SetError(error, kMappingFault);
+    return false;
+  }
   const auto stamp = RemapBarrier::Stamp();
   bool ok = true;
   for (std::size_t k = 0; k < count; ++k) {
@@ -472,12 +525,19 @@ bool Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
                              &access, 1) == hipSuccess;
   if (!ok) {
     (void)hipGetLastError();
-    SetError(error, "state page map failed");
+    MappingFault();
+    RemapBarrier::Release();
+    SetError(error, kMappingFault);
   }
   return ok;
 }
 
 bool Region::SettleRemaps(std::string* error) {
+  if (pool_ && !pool_->MappingHealthy()) {
+    RemapBarrier::Release();
+    SetError(error, kMappingFault);
+    return false;
+  }
   if (!pool_ || pool_->SettleRemaps())
     return true;
   SetError(error, kNotSettled);
@@ -486,12 +546,20 @@ bool Region::SettleRemaps(std::string* error) {
 
 bool Region::PrepareWrite(std::size_t first_row, std::size_t end_row,
                           std::size_t kept_rows, std::string* error) {
+  if (pool_ && !pool_->MappingHealthy()) {
+    SetError(error, kMappingFault);
+    return false;
+  }
   if (!pool_ || first_row >= end_row)
     return true;
   const std::size_t first_byte = first_row * shape_.row_bytes;
   if (first_byte >= shared_end_.load(std::memory_order_acquire))
     return true;
   const std::lock_guard lock(mutex_);
+  if (!pool_->MappingHealthy()) {
+    SetError(error, kMappingFault);
+    return false;
+  }
   end_row = std::min(end_row, shape_.rows);
   const std::size_t kept_bytes = kept_rows * shape_.row_bytes;
   const std::size_t end_byte = end_row * shape_.row_bytes;
@@ -531,6 +599,8 @@ std::vector<bool> Region::Restore(
   if (!pool_)
     return adopted;
   const std::lock_guard lock(mutex_);
+  if (!pool_->MappingHealthy())
+    return adopted;
   rows = std::min(rows, shape_.rows);
   // Whether page `p` holds any of rows [0, rows) of its segment. A region
   // that shares no page has none to release or map.
@@ -552,7 +622,10 @@ std::vector<bool> Region::Restore(
   if (dropped) {
     // As in ReplaceRun(): held until the caller's SettleRemaps().
     RemapBarrier::Hold();
-    UnmapMarked(drop, true);
+    if (!UnmapMarked(drop, true)) {
+      RemapBarrier::Release();
+      return std::vector<bool>(plan.size(), false);
+    }
   }
   const auto& access = pool_->access();
   // Dropped addresses get pages again as the restore's loads arrive: the
@@ -561,10 +634,17 @@ std::vector<bool> Region::Restore(
   bool remapped = dropped;
   std::size_t run_begin = 0, run_end = 0;
   const auto flush = [&] {
-    if (run_end != run_begin)
-      (void)hipMemSetAccess(base_ + run_begin * kPageBytes,
-                            (run_end - run_begin) * kPageBytes, &access, 1);
+    const bool ok = run_end == run_begin ||
+                    hipMemSetAccess(base_ + run_begin * kPageBytes,
+                                    (run_end - run_begin) * kPageBytes, &access,
+                                    1) == hipSuccess;
     run_begin = run_end = 0;
+    if (!ok) {
+      (void)hipGetLastError();
+      MappingFault();
+      RemapBarrier::Release();
+    }
+    return ok;
   };
   for (std::size_t p = 0; p < std::min(plan.size(), pages_.size()); ++p) {
     if (!plan[p] || mapped_[p] || !written(p))
@@ -588,13 +668,14 @@ std::vector<bool> Region::Restore(
     mapped_[p] = true;
     mapped_bytes_.fetch_add(kPageBytes, std::memory_order_relaxed);
     adopted[p] = true;
-    if (run_end != p)
-      flush();
+    if (run_end != p && !flush())
+      return std::vector<bool>(plan.size(), false);
     if (run_end == run_begin)
       run_begin = p;
     run_end = p + 1;
   }
-  flush();
+  if (!flush())
+    return std::vector<bool>(plan.size(), false);
   (void)hipGetLastError();
   if (remapped)
     RemapBarrier::NoteRemap();
@@ -624,8 +705,10 @@ void Region::TrimTo(std::size_t rows) {
   if (!released)
     return;
   RemapBarrier::Hold();
-  UnmapMarked(drop, true);
+  const bool unmapped = UnmapMarked(drop, true);
   RemapBarrier::Release();
+  if (!unmapped)
+    return;
   (void)hipGetLastError();
   requested_rows_ = std::min(requested_rows_, rows);
   backed_rows_.store(std::min(backed_rows(), rows), std::memory_order_release);
@@ -654,6 +737,17 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
   std::vector<bool> unsettled;
   std::size_t backed = shape_.rows;
   bool remapped = false;
+  const auto abandon_unsettled = [&] {
+    if (!flush()) {
+      MappingFault();
+      return;
+    }
+    if (!unsettled.empty()) {
+      RemapBarrier::Hold();
+      (void)UnmapMarked(unsettled, true);
+      RemapBarrier::Release();
+    }
+  };
   for (std::size_t s = 0; s < shape_.segments; ++s) {
     const std::size_t start = s * stride_;
     const std::size_t first =
@@ -677,8 +771,9 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
       }
       // A session under a capped budget maps only what it may charge.
       if (account_ && !account_->OnMap(kPageBytes)) {
-        (void)flush();
-        SetError(error, "state memory exhausted");
+        abandon_unsettled();
+        SetError(error, pool_->MappingHealthy() ? "state memory exhausted"
+                                                : kMappingFault);
         return false;
       }
       hipMemGenericAllocationHandle_t handle{};
@@ -686,8 +781,9 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
       if (!pool_->Acquire(&handle, &reused)) {
         if (account_)
           account_->OnUnmap(kPageBytes);
-        (void)flush();
-        SetError(error, "state memory exhausted");
+        abandon_unsettled();
+        SetError(error, pool_->MappingHealthy() ? "state memory exhausted"
+                                                : kMappingFault);
         return false;
       }
       if (hipMemMap(base_ + p * kPageBytes, kPageBytes, 0, handle, 0) !=
@@ -696,8 +792,9 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
         pool_->Release(handle);
         if (account_)
           account_->OnUnmap(kPageBytes);
-        (void)flush();
-        SetError(error, "state page map failed");
+        abandon_unsettled();
+        SetError(error, pool_->MappingHealthy() ? "state page map failed"
+                                                : kMappingFault);
         return false;
       }
       pages_[p] = handle;
@@ -714,7 +811,8 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
       mapped_bytes_.fetch_add(kPageBytes, std::memory_order_relaxed);
       if (run_end != p && !flush()) {
         (void)hipGetLastError();
-        SetError(error, "state page access failed");
+        MappingFault();
+        SetError(error, kMappingFault);
         return false;
       }
       if (run_end == run_begin)
@@ -726,7 +824,8 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
   }
   if (!flush()) {
     (void)hipGetLastError();
-    SetError(error, "state page access failed");
+    MappingFault();
+    SetError(error, kMappingFault);
     return false;
   }
   if (remapped) {
@@ -738,7 +837,7 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
       if (!unsettled.empty()) {
         // As in TrimTo(): an unmap waits for other threads' work in flight.
         RemapBarrier::Hold();
-        UnmapMarked(unsettled, true);
+        (void)UnmapMarked(unsettled, true);
         RemapBarrier::Release();
       }
       SetError(error, kNotSettled);
@@ -758,7 +857,8 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
                                         stream) == hipSuccess;
     if (!zeroed || hipStreamSynchronize(stream) != hipSuccess) {
       (void)hipGetLastError();
-      SetError(error, "state page clear failed");
+      MappingFault();
+      SetError(error, kMappingFault);
       return false;
     }
   }
@@ -779,7 +879,7 @@ std::size_t Region::AheadLimit(std::size_t rows) const {
 
 void Region::MapAhead(std::size_t rows) {
   rows = AheadLimit(rows);
-  if (pool_ && rows > backed_rows())
+  if (pool_ && pool_->MappingHealthy() && rows > backed_rows())
     pool_->MapAhead(shared_from_this(), rows);
 }
 

@@ -155,9 +155,12 @@ private:
   [[nodiscard]] bool MapPages(std::size_t rows, std::string* error, bool ahead);
   /// Unmaps pages [first, end), all mapped, in one call; requires mutex_.
   /// `held`: within this thread's RemapBarrier::Hold().
-  void UnmapRun(std::size_t first, std::size_t end, bool held);
+  [[nodiscard]] bool UnmapRun(std::size_t first, std::size_t end, bool held);
   /// Unmaps every page marked in `drop`, one call per run; requires mutex_.
-  void UnmapMarked(const std::vector<bool>& drop, bool held);
+  [[nodiscard]] bool UnmapMarked(const std::vector<bool>& drop, bool held);
+  /// Invalidates this region's publication and the device pool on a
+  /// failed HIP transition. Ownership is retained for confirmed cleanup.
+  void MappingFault() noexcept;
   /// Gives up page `p` after its address was unmapped; requires mutex_.
   void ReleasePage(std::size_t p);
   [[nodiscard]] bool SharedWithOthers(std::size_t p) const noexcept;

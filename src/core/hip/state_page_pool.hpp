@@ -146,6 +146,16 @@ public:
   }
   [[nodiscard]] PagePoolStats Stats() const;
 
+  /// A HIP mapping transition failed and ownership or access may be
+  /// uncertain. The device's state mappings cannot be used again until
+  /// the backend is recreated; never clear this latch on a retry.
+  void MarkMappingFault() noexcept {
+    mapping_fault_.store(true, std::memory_order_release);
+  }
+  [[nodiscard]] bool MappingHealthy() const noexcept {
+    return !mapping_fault_.load(std::memory_order_acquire);
+  }
+
   /// Gives up to `bytes` of free pages back to the driver, and so to the
   /// host, and returns the bytes released; the pool makes pages again as
   /// regions need them. Releasing waits for the device: call it only while
@@ -251,6 +261,7 @@ private:
   void FreeAliases(const std::bitset<kScratchPages>& unmapped,
                    std::vector<std::shared_ptr<void>>& sources);
 
+  std::atomic<bool> mapping_fault_{false};
   int device_;
   std::function<bool(std::uint64_t)> may_create_;
   std::function<std::uint64_t()> host_available_;

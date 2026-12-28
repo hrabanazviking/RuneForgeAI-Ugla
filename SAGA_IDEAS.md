@@ -151,3 +151,17 @@ Default branch `main` at [`2b434f93d10c`](https://github.com/hrabanazviking/Rune
 6. extensions/gemma4/chat_template.cpp Iterate: replace heuristic byte grouping with a decoder whose invalid-input behavior matches the template contract, preserving valid character boundaries; compare mixed ASCII, combining characters and invalid UTF-8 examples.
 7. extensions/gemma4/chat_template.cpp DictSort: avoid duplicating the vector of member pointers when applying stable sort, retaining equal-key insertion order while lowering temporary allocations; measure allocation count on a synthetic metadata object.
 8. extensions/gemma4/chat_template.cpp PyTrim: explicitly cover the documented Python whitespace repertoire in a table-driven differential fixture, avoiding regression when decoder behavior changes; compare known whitespace-only and mixed-character test inputs.
+
+## 2026-12-28
+
+Default branch `main` at [`67fdaf65ded9`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/67fdaf65ded93937d5bf24e37cae4a3ffc308f1f); active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: Offline tooling only: model format and benchmark artifact modules; today's memory and speed campaign excluded..
+
+1. tools/gufo/safetensors.py read_header: validate declared header size against the known file length and a configurable metadata budget before allocating the read; synthetic 8-byte oversized header, truncated valid-size header and valid tiny tensor.
+2. tools/gufo/safetensors.py validate_file: reject bool values where JSON shape dimensions and data offsets must be integers; fixture true/false versus integer 0/1 with identical payload lengths.
+3. tools/gufo/safetensors.py read_tensor: validate offset within tensor extent and exact requested read length, distinguishing a truncated file from a completed lazy read; test negative offset, past-end, short payload and ordinary read.
+4. tools/gufo/model_bench/artifacts.py merge_rows: disallow retention of prior rows when source/model/table/fingerprint provenance differs, or give each row explicit provenance rather than relabeling under new metadata; compare tiny synthetic artifacts with matching and different fingerprints.
+5. tools/gufo/model_bench/artifacts.py load_artifact: validate artifactType, schemaVersion and rows container before merging; preserve a clear incompatible-artifact diagnostic, with synthetic wrong version, scalar rows and valid artifact.
+
+Limitations: Proposal only; no tests executed or code changes. No padding; historical overlap checks applied.

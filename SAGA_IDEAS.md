@@ -165,3 +165,19 @@ Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: Offline tooli
 5. tools/gufo/model_bench/artifacts.py load_artifact: validate artifactType, schemaVersion and rows container before merging; preserve a clear incompatible-artifact diagnostic, with synthetic wrong version, scalar rows and valid artifact.
 
 Limitations: Proposal only; no tests executed or code changes. No padding; historical overlap checks applied.
+
+## 2026-12-29
+
+Default branch `main` at [`6451d1af15d8`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/6451d1af15d875af71d476a7a99aa9cbdf522353); active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: tools/gufo/safetensors.py and tools/gufo/model_bench/artifacts.py; offline only.
+
+1. tools/gufo/safetensors.py validate_file: make zero-element tensor policy explicit instead of rejecting every equal-offset range without distinguishing empty tensors from malformed nonempty payloads; compare zero-dimensional, zero-extent and ordinary tiny tensor fixtures against the supported format contract.
+2. tools/gufo/safetensors.py sha256_file: validate chunk as a positive bounded integer so a zero-size read cannot report an empty-file digest for a nonempty source; test a tiny file with zero, valid and excessive read size.
+3. tools/gufo/safetensors.py inspect_snapshot: clarify and enforce whether shard paths must be flat names or support nested directories, because the discovered shard set currently uses root glob names; test synthetic nested and flat layouts.
+4. tools/gufo/safetensors.py load_json_bytes: distinguish nonstandard JSON NaN/Infinity constants from a syntactically valid header by rejecting them during parse even in optional metadata; tiny metadata fixtures with finite and nonfinite values.
+5. tools/gufo/model_bench/artifacts.py new_artifact: copy source, fingerprint and notes into a snapshot rather than keeping mutable caller references, so delayed writes don't relabel measurement provenance; mutate synthetic nested inputs after creation and compare saved record.
+6. tools/gufo/model_bench/artifacts.py public_command: provide platform-independent basename treatment for Windows-style paths in addition to slash-delimited ones, leaving ordinary flags untouched; fixture Linux, Windows and harmless nonpath arguments.
+7. tools/gufo/model_bench/artifacts.py save_artifact: distinguish successful atomic content publication from a later chmod failure in the result so retries won't mistakenly discard already recorded measurements; mock chmod refusal after writing a temp fixture.
+
+Limitations: Static proposal-only; no execution or changes. Limited to inspected source and compared cumulative ledger; no padding.

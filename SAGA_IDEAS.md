@@ -181,3 +181,42 @@ Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: tools/gufo/sa
 7. tools/gufo/model_bench/artifacts.py save_artifact: distinguish successful atomic content publication from a later chmod failure in the result so retries won't mistakenly discard already recorded measurements; mock chmod refusal after writing a temp fixture.
 
 Limitations: Static proposal-only; no execution or changes. Limited to inspected source and compared cumulative ledger; no padding.
+
+
+## 2026-12-30
+
+Default branch `main` at [`3dbde23a4e12`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/3dbde23a4e12758b0b78ff120cb3510cefc5271e); public, active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: Static source sampling at verified default commit: tools/gufo/model_bench/artifacts.py, tools/gufo/model_bench/config.py, tools/ci/check-docs.py, tools/bench/coherence_scorer.py. Cumulative SAGA_IDEAS.md read and compared, including prior dated sections. No execution or exhaustive audit.
+
+1. **tools/gufo/model_bench/config.py BenchConfig.tables** — Detect table ID collisions when variant suffixes overlap explicit table names
+   - Payoff: Prevent unrelated benchmark rows sharing artifact files
+   - Check: Two synthetic table definitions with same generated ID
+2. **tools/gufo/model_bench/config.py BenchConfig.require_files** — Collect all missing role arguments in one preflight diagnostic
+   - Payoff: Avoid repeatedly launching preflight for one missing input
+   - Check: Two required roles absent
+3. **tools/gufo/model_bench/config.py parse_file_args** — Reject unknown variant names and duplicate conflicting role/variant inputs
+   - Payoff: Catch mistaken command-line configuration
+   - Check: Two paths for one role and unknown variant
+4. **tools/gufo/model_bench/config.py load_config** — Validate expected model, reference, tables and variants structures before runtime code uses them
+   - Payoff: Give targeted configuration errors
+   - Check: Malformed nested schema fixture
+5. **tools/ci/check-docs.py check_public_pages** — Keep original source line offsets through prose filtering
+   - Payoff: Accurate diagnostic line numbers after fenced blocks
+   - Check: Filler after fenced example at known source line
+6. **tools/ci/check-docs.py check_figures** — Parse SVG attributes using a constrained XML parser rather than only double-quote regular expressions
+   - Payoff: Recognize equivalent valid figure markup and enforce same policy
+   - Check: Single quotes and multiline attribute fixture
+7. **tools/bench/coherence_scorer.py clean** — Strip only identified leading/trailing harness framing not generated lines with the same prefix
+   - Payoff: Do not discard legitimate prose
+   - Check: Synthetic story containing Generated mid-text
+8. **tools/bench/coherence_scorer.py lexical** — Make dictionary availability explicit in returned scoring metadata and skip or flag unavailable lexical gate
+   - Payoff: Avoid false failures on machines without system wordlist
+   - Check: Absent dictionary fixture versus populated one
+9. **tools/bench/coherence_scorer.py score** — Report very short or empty output separately from measured four-gram ratio
+   - Payoff: Distinguish insufficient measurement from real repetition
+   - Check: 0 through 5 tokens
+10. **tools/bench/coherence_scorer.py score** — Record raw threshold decision before display rounding and include rule identifier
+   - Payoff: Reproducible benchmark grading near thresholds
+   - Check: Synthetic exact boundary and just-over cases
+

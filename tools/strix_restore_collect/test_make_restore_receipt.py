@@ -130,5 +130,17 @@ class TestReceipt(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(json.loads(out.read_text())["admission_id"], "test-admission")
 
+    def test_schema2_pinned1(self):
+        with tempfile.TemporaryDirectory() as td:
+            m,p,s = make_inputs(td)
+            m.update(schema=2,factor="pinned1",pinned_env="1",env_before_hip_init=True,env_semantics_text=SEMANTICS)
+            r=M.build_receipt(m,p,s,str(Path(td)/"sem.txt"))
+            self.assertEqual(r["schema"],2)
+            self.assertEqual(r["factor"],"pinned1")
+            self.assertEqual(r["pinned_env"],"1")
+            for changes in ({"schema":1},{"pinned_env":"65536"},{"env_before_hip_init":False},{"env_semantics_text":None}):
+                with self.assertRaises(M.ReceiptError):
+                    M.build_receipt(dict(m,**changes),p,s,str(Path(td)/"sem.txt"))
+
 if __name__ == "__main__":
     unittest.main()

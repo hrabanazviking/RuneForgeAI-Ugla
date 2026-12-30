@@ -42,7 +42,7 @@ def run(cmd):
 
 @unittest.skipUnless(ANALYZER.exists(), "Saga's analyzer not present in this tree")
 class TestOfflineProof(unittest.TestCase):
-    def build_pair(self, td):
+    def build_pair(self, td, schema=1, variant_factor="pinned65536"):
         td = Path(td)
         inputs = {}
         for k in ("workload", "model", "runner", "environment_except_factor",
@@ -60,7 +60,7 @@ class TestOfflineProof(unittest.TestCase):
         arms = {}
         for label, admission, factor, events in (
                 ("baseline", "proof-base", "baseline", BASE_EVENTS),
-                ("variant", "proof-variant", "pinned65536", VARIANT_EVENTS)):
+                ("variant", "proof-variant", variant_factor, VARIANT_EVENTS)):
             trace_text = make_trace(events)
             trace_path = td / (label + ".trace")
             trace_path.write_text(trace_text)
@@ -72,8 +72,8 @@ class TestOfflineProof(unittest.TestCase):
             stats_path = td / (label + ".stats.json")
             stats_path.write_text(json.dumps(stats))
             manifest = {
-                "admission_id": admission, "factor": factor,
-                "pinned_env": "65536" if factor == "pinned65536" else None,
+                "admission_id": admission, "factor": factor, "schema": schema,
+                "pinned_env": {"pinned65536":"65536","pinned1":"1"}.get(factor),
                 "granularity_log2_pages": 9, "kernel_build": "synthetic-kernel",
                 "gtt_bytes": 80 * G, "fence_bytes": 40 * G,
                 "fence_cgroup": str(td / "cg"), "hash_inputs": inputs,
@@ -82,7 +82,7 @@ class TestOfflineProof(unittest.TestCase):
                                  "fence_verified": True, "telemetry_complete": True,
                                  "collector_confirmed": True, "all_cpus": True,
                                  "driver_symptoms": False, "pressure_stop": False}}
-            if factor == "pinned65536":
+            if factor in ("pinned65536","pinned1"):
                 manifest["env_before_hip_init"] = True
             manifest_path = td / (label + ".manifest.json")
             manifest_path.write_text(json.dumps(manifest))
@@ -106,6 +106,11 @@ class TestOfflineProof(unittest.TestCase):
             self.assertIsNone(r["baseline"]["load"]["entries_per_token"])
             self.assertEqual(r["env_semantics"], "runtime-source-confirmed")
             self.assertEqual(r["factor"], "pinned65536")
+    def test_schema2_pinned1_pair(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=self.analyze(self.build_pair(td,2,"pinned1"))
+            self.assertEqual(p.returncode,0,p.stderr)
+            self.assertEqual(json.loads(p.stdout)["factor"],"pinned1")
     def test_loss_counter_rejected(self):
         with tempfile.TemporaryDirectory() as td:
             arms = self.build_pair(td)

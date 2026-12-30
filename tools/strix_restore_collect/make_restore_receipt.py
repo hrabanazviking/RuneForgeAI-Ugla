@@ -86,7 +86,18 @@ def build_receipt(manifest, phases_doc, stats, semantics_out=None):
     if complete and not (0 < fence <= 40 * GIB and peak <= fence):
         raise ReceiptError("fence/peak outside the admitted envelope for a completed run")
     factor = manifest["factor"]
-    r = {"schema": 1, "scope": "host-wide-workqueue-entry", "clock": "boot",
+    schema = manifest.get("schema", 1)
+    if type(schema) is not int or schema not in (1, 2):
+        raise ReceiptError("unknown receipt schema")
+    allowed = ("baseline", "pinned65536", "coarser") if schema == 1 else ("baseline", "pinned65536", "pinned1", "coarser")
+    if factor not in allowed:
+        raise ReceiptError("unknown factor for receipt schema")
+    expected_env = {"pinned65536": "65536", "pinned1": "1"}.get(factor)
+    if manifest.get("pinned_env") != expected_env:
+        raise ReceiptError("wrong pinned_env for factor")
+    if schema == 2 and not (isinstance(manifest.get("env_semantics_text"), str) and manifest["env_semantics_text"].strip()):
+        raise ReceiptError("schema 2 requires runtime semantics statement")
+    r = {"schema": schema, "scope": "host-wide-workqueue-entry", "clock": "boot",
          "admission_id": manifest["admission_id"],
          "owner_not_using": bool(att["owner_not_using"]),
          "one_battery": bool(att["one_battery"]), "complete": complete,
@@ -110,10 +121,10 @@ def build_receipt(manifest, phases_doc, stats, semantics_out=None):
          "timestamp_resolution_ns": int(stats["timestamp_resolution_ns"]),
          "phases": phases}
     r.update(hashes)
-    if factor == "pinned65536":
-        if manifest.get("pinned_env") != "65536" or "env_before_hip_init" not in manifest:
-            raise ReceiptError("pinned65536 requires pinned_env=65536 and env_before_hip_init")
-        r["env_before_hip_init"] = bool(manifest["env_before_hip_init"])
+    if expected_env is not None:
+        if manifest.get("env_before_hip_init") is not True:
+            raise ReceiptError("pinned variant requires confirmed pre-HIP environment")
+        r["env_before_hip_init"] = True
     if factor == "coarser":
         if not manifest.get("granularity_receipt"):
             raise ReceiptError("coarser requires a granularity_receipt file to hash")

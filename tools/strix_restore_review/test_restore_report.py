@@ -67,4 +67,37 @@ class Test(unittest.TestCase):
         def no_proof(a,b): set_k3(a,b);b.update(granularity_scope="unchanged")
         p=self.invoke(no_proof);self.assertEqual(p.returncode,2,p.stderr)
 
+    def test_mixed_modules_zero_control(self):
+        mixed = TRACE.replace("svm_range_restore_work [amdgpu]", "gpu_sched_run [gpu_sched]",1).replace("svm_range_restore_work [amdgpu]", "mt792x_worker [mt792x_lib]",1).replace("svm_range_restore_work [amdgpu]", "btrfs_work [btrfs]",1).replace("function other", "function unrelated [other_module]")
+        p=self.invoke(trace=mixed,baseline=mixed)
+        self.assertEqual(p.returncode,0,p.stderr)
+        result=json.loads(p.stdout)
+        self.assertTrue(all(x["entries"]==0 for x in result["baseline"].values()))
+        self.assertTrue(all(x["entries"]==0 for x in result["variant"].values()))
+    def test_mixed_modules_restore_preserved(self):
+        mixed=TRACE.replace("function other","function other [gpu_sched]")
+        p=self.invoke(trace=mixed,baseline=mixed)
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertEqual(json.loads(p.stdout)["variant"]["decode"]["entries"],1)
+    def test_module_bad_or_restore_ambiguous(self):
+        for t in (TRACE.replace("[amdgpu]","[not_amdgpu]",1),
+                  TRACE.replace("function other","function other [gpu scheduler]"),
+                  TRACE.replace("function other","function other [gpu_sched] extra"),
+                  TRACE.replace("svm_range_restore_work","svm_range_restore_work.isra.0",1)):
+            p=self.invoke(trace=t); self.assertEqual(p.returncode,2,p.stderr)
+    def test_schema2_pinned1(self):
+        def set2(a,b):
+            for r in (a,b):
+                r.update(schema=2,effective_env_semantics="runtime-source-confirmed",runtime_semantics_receipt_sha256="c"*64)
+            b.update(factor="pinned1",pinned_env="1")
+        p=self.invoke(set2)
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertEqual(json.loads(p.stdout)["factor"],"pinned1")
+        for mutate in (lambda a,b:b.update(schema=1),lambda a,b:a.update(schema=1),
+                       lambda a,b:b.update(pinned_env="65536"),lambda a,b:b.update(env_before_hip_init=False),
+                       lambda a,b:a.update(effective_env_semantics="unknown"),
+                       lambda a,b:b.update(runtime_semantics_receipt_sha256="d"*64)):
+            def fail(a,b): set2(a,b);mutate(a,b)
+            p=self.invoke(fail);self.assertEqual(p.returncode,2,p.stderr)
+
 if __name__=="__main__":unittest.main()

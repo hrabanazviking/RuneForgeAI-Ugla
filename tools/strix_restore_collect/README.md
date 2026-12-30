@@ -88,3 +88,6 @@ analyzer tests must also pass in this tree:
 ```
 cd ../strix_restore_review && python3 -m unittest -v test_restore_report
 ```
+
+### Receipt schema 2 (review-only extension)
+Set manifest schema to 2 for both arms of a newly admitted comparison. The optional pinned1 factor must carry pinned_env as the literal string 1 and env_before_hip_init as true; baseline has no variable. Both require the same nonempty installed-runtime semantics statement, hashed by the receipt builder and compared offline. Use exact matching loaded runtime and workload evidence. Schema 1 remains the default for historical baseline/pinned65536/coarser receipts; never regenerate or relabel a completed run to change its factor. No collection changes or new workload authorization are part of this extension.

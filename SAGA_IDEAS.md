@@ -220,3 +220,34 @@ Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: Static source
    - Payoff: Reproducible benchmark grading near thresholds
    - Check: Synthetic exact boundary and just-over cases
 
+
+
+## 2026-12-31
+
+Default branch `main` at [`4964787e02c5`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/4964787e02c50b127bfa0c0be2c1dfc3dc0b05a9); public, active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: bounded pinned-source sample and cumulative idea-ledger comparison. No execution.
+
+1. **tools/gufo/model_bench/config.py BenchConfig.substitute** — Offer a dry-run placeholder manifest listing the roles resolved for each table and their variant source (specific or wildcard).
+   - Payoff: Makes bench configuration auditable before loading models.
+   - Check: Use fixture role arguments and assert reported resolution matches the command list.
+2. **tools/gufo/model_bench/config.py TableSpec.workload_tables** — Require stable ordering of workload-table IDs across equivalent config objects with varying insertion order, or document ordering as intentional.
+   - Payoff: Keeps benchmark reports reproducible.
+   - Check: Compare two synthetic config maps in opposite insertion orders under explicitly chosen policy.
+3. **tools/gufo/model_bench/config.py parse_file_args** — Distinguish a directory from a readable model file in the offline preflight.
+   - Payoff: Produces targeted diagnostic prior to expensive startup.
+   - Check: Pass a temporary directory and zero-byte fixture under known role; test file-type validation independently.
+4. **tools/gufo/model_bench/config.py BenchConfig.reference_speculative** — Validate reference argument array as strings before copying.
+   - Payoff: Avoids treating a malformed string as individual command characters.
+   - Check: Test string, integer list, valid string list, and missing optional config.
+5. **tools/bench/coherence_scorer.py score** — Report an explicit insufficient-4gram-evidence state for fewer than four generated words.
+   - Payoff: Avoids interpreting short valid replies as degenerate from zero denominator.
+   - Check: Compare empty, one-word, three-word, and four-word fixture outputs.
+6. **tools/bench/coherence_scorer.py loop_coverage** — Report complete repeated-span length separately from matched suffix proportion, clarifying the period prefix not counted by current metric.
+   - Payoff: Improves interpretation of repetition reports without changing historic metric.
+   - Check: Compare periodic synthetic streams of known repeated-span and suffix lengths.
+7. **tools/bench/coherence_scorer.py lexical** — Record dictionary source identity in result metadata without including its content.
+   - Payoff: Distinguishes scorer drift due to dictionary data rather than inference changes.
+   - Check: Use two inert lexicons with same text input and compare provenance field.
+
+Coverage note: 7 qualifying public proposals; bounded sample, no code changes or tests executed.

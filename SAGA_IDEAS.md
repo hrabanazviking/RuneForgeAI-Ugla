@@ -251,3 +251,43 @@ Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: bounded pinne
    - Check: Use two inert lexicons with same text input and compare provenance field.
 
 Coverage note: 7 qualifying public proposals; bounded sample, no code changes or tests executed.
+
+
+## 2027-01-01
+
+Default branch `main` at [`d6e3aaa10a23`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/d6e3aaa10a2315819918b44134af20f76bff3bc9); public, active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: bounded pinned-source sample and cumulative idea-ledger comparison. No execution.
+
+1. **tools/gufo/model_bench/config.py BenchConfig.tables** — Detect unknown workload fields: Validate common and workload-level configuration keys with explicit extension policy.
+   - Payoff: Avoid typos silently changing comparison workload.
+   - Check: Synthetic misspelled key and extension field..
+2. **tools/gufo/model_bench/config.py BenchConfig.table** — List available identifiers on lookup failure: Include a bounded valid-ID list in offline diagnostics.
+   - Payoff: Simpler benchmark setup.
+   - Check: Unknown identifier among three configured tables..
+3. **tools/gufo/model_bench/config.py BenchConfig.substitute** — Validate unresolved role token syntax: Distinguish malformed placeholder token from ordinary literal flags during offline configuration validation.
+   - Payoff: Prevent confusing benchmark setup failures.
+   - Check: Fake valid role, incomplete braces, literal argument..
+4. **tools/gufo/model_bench/artifacts.py merge_rows** — Add per-row measurement date: Retain dates on each row across multiple incremental updates instead of one document-wide note.
+   - Payoff: Identify precise ages of stale rows.
+   - Check: Three offline incremental artifacts on different dates..
+5. **tools/gufo/model_bench/artifacts.py new_artifact** — Inject date for deterministic offline test: Accept a clock/date parameter defaulting to UTC today.
+   - Payoff: Reproducible artifact snapshots.
+   - Check: Fixed midnight UTC and two successive synthetic artifacts..
+6. **tools/ci/check-docs.py main** — Machine-readable diagnostic summary: Optionally serialize individual checks and counts to JSON while retaining exit status and existing words.
+   - Payoff: Easier docs CI automation.
+   - Check: Synthetic broken relative link, parse result and compare exit..
+7. **tools/ci/check-docs.py check_figures** — Detect duplicate local identifiers: Validate identifier uniqueness inside each SVG independently of prefix matching.
+   - Payoff: Avoid ambiguous local reference resolution.
+   - Check: Toy SVG two identical prefixed IDs and a unique control..
+8. **tools/bench/coherence_scorer.py first_repeated_4gram** — Distinguish overlap repeats: Report whether earliest repeated ngram overlaps its predecessor or occurs in disjoint ranges.
+   - Payoff: More useful diagnostic for repetition behavior.
+   - Check: Toy repeated words with overlap and separated repetition..
+9. **tools/bench/coherence_scorer.py score** — Tag metric implementation revision: Include explicit scorer schema/calibration version alongside metrics.
+   - Payoff: Avoid mixing historical results after threshold/algorithm changes.
+   - Check: Two synthetic result versions with same metrics..
+10. **tools/bench/coherence_scorer.py garbage** — Separate invalid-text observation from lexical counts: Document nonprint character count separately from token anomaly count in receipt.
+   - Payoff: Explains malformed output without conflating denominators.
+   - Check: Toy Unicode replacement and escaped-control cases..
+
+Coverage note: 10 qualifying public proposals; bounded sample, no code changes or tests executed.

@@ -291,3 +291,43 @@ Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: bounded pinne
    - Check: Toy Unicode replacement and escaped-control cases..
 
 Coverage note: 10 qualifying public proposals; bounded sample, no code changes or tests executed.
+
+
+## 2027-01-02
+
+Default branch `main` at [`99e481617c14`](https://github.com/hrabanazviking/RuneForgeAI-Ugla/tree/99e481617c14dcae98d4383295bf118d34641056); public, active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: bounded pinned-source sample and cumulative idea-ledger comparison. No execution.
+
+1. **tools/gufo/model_bench/artifacts.py merge_rows** — Compatibility gate for retained evidence: Compare prior and fresh fingerprints, table and mode before retaining older rows; mark mismatched rows incomparable
+   - Payoff: Avoid implying mixed runtime measurements form one coherent benchmark
+   - Check: Two synthetic mismatched fingerprints and equal control
+2. **tools/gufo/model_bench/artifacts.py load_artifact** — Artifact version validation: Validate artifactType and schemaVersion and classify unsupported version separately from missing file
+   - Payoff: Better offline analysis
+   - Check: Mock legacy unsupported and valid artifact
+3. **tools/gufo/model_bench/artifacts.py new_artifact** — Measured source digest: Record explicit input model content fingerprint when available, separate from model display ID
+   - Payoff: Comparable benchmark receipts
+   - Check: Invented same label and two different digests
+4. **tools/gufo/model_bench/config.py TableSpec.speculative** — Strict option type: Require explicit boolean instead of truthiness for workload speculative setting
+   - Payoff: Prevent misleading experimental labels
+   - Check: String false and valid false fixtures
+5. **tools/gufo/model_bench/config.py BenchConfig.file** — Resolved source reason: Distinguish explicit variant file versus wildcard-resolved file in non-sensitive receipt
+   - Payoff: Clarifies configuration provenance
+   - Check: Two fictional roles and default override
+6. **tools/bench/coherence_scorer.py ngrams** — Window-boundary fixtures: Test exact n, n−1 and n+1 words for correct window count
+   - Payoff: Reliable scoring denominator
+   - Check: Generated trivial token sequences
+7. **tools/bench/coherence_scorer.py score** — Per-trigger verdict report: Record which metric thresholds reached degraded/degenerate, separately from final combined verdict
+   - Payoff: Easier offline diagnosis
+   - Check: Synthetic scores each crossing different rule
+8. **tools/bench/coherence_scorer.py score** — Half-boundary repeat policy: Document and test ngrams spanning the midpoint versus fully contained windows
+   - Payoff: Comparable late-repeat metric
+   - Check: Short fictional repeated paragraph
+9. **tools/bench/coherence_scorer.py loop_coverage** — Loop period tie rule: Specify which period reported when multiple periods explain equal coverage
+   - Payoff: Stable benchmark diagnosis
+   - Check: Synthetic repeated word sequence with nested periods
+10. **tools/bench/coherence_scorer.py lexical** — Mixed-script sample metric: Track eligible lexical sample size distinctly when CJK or Latin words mixed
+   - Payoff: Interpret lexical threshold on multilingual text
+   - Check: Tiny bilingual fixture
+
+Coverage note: 10 qualifying public proposals; bounded sample, no code changes or tests executed.

@@ -11,7 +11,7 @@ from pathlib import Path
 GIB = 1024 ** 3
 MAX_BYTES = 64 * 1024 ** 2
 F = "svm_range_restore_work"
-LINE = re.compile(r"^.+?\s+\[(\d+)\]\s+\S+\s+(\d+\.\d+):\s+workqueue_execute_start:\s+work struct \S+: function (\S+)(?:\s+\[amdgpu\])?\s*$")
+LINE = re.compile(r"^.+?\s+\[(\d+)\]\s+\S+\s+(\d+\.\d+):\s+workqueue_execute_start:\s+work struct \S+: function ([^\s\[\]]+)(?:\s+\[([A-Za-z0-9_.-]+)\])?\s*$")
 HEADER = re.compile(r"entries-in-buffer/entries-written:\s*(\d+)/(\d+)")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -68,6 +68,7 @@ def parse_trace(raw, receipt):
         cpulast[cpu] = t
         n += 1
         if m[3] == F:
+            require(m[4] in (None, "amdgpu"), "restore symbol has unexpected module")
             times.append(t)
         elif m[3].startswith(F):
             raise ValueError("unexpected restore symbol variant; prove equivalent source before adapting")
@@ -80,7 +81,7 @@ def parse_trace(raw, receipt):
 
 def arm(p, trace):
     r = load_obj(p)
-    require(r["schema"] == 1 and r["scope"] == "host-wide-workqueue-entry" and
+    require(type(r["schema"]) is int and r["schema"] in (1, 2) and r["scope"] == "host-wide-workqueue-entry" and
             r["clock"] == "boot", "unknown scope/clock/schema")
     require(r["admission_id"] and r["owner_not_using"] is True and
             r["one_battery"] is True and r["complete"] is True and
@@ -98,20 +99,22 @@ def arm(p, trace):
               "runtime_sha256", "scope_settings_sha256"):
         digest(r[k])
     require(isinstance(r["kernel_build"], str) and r["kernel_build"], "missing exact kernel build")
-    require(r["factor"] in ("baseline", "pinned65536", "coarser"), "unknown factor")
+    require(r["factor"] in (("baseline", "pinned65536", "coarser") if r["schema"] == 1 else ("baseline", "pinned65536", "pinned1", "coarser")), "unknown factor")
     require(r["granularity_scope"] in ("unchanged", "process-local-proven"), "global granularity change forbidden")
     if r["factor"] == "coarser":
         require(r["granularity_scope"] == "process-local-proven", "hold coarser until process-local proof")
         digest(r["granularity_receipt_sha256"])
     else:
         require(r["granularity_scope"] == "unchanged", "unexpected granularity change")
-    require(r["pinned_env"] in (None, "65536"), "unknown env")
-    require((r["factor"] == "pinned65536") == (r["pinned_env"] == "65536"), "wrong env for factor")
-    if r["factor"] == "pinned65536":
+    expected_env = {"pinned65536": "65536", "pinned1": "1"}.get(r["factor"])
+    require(r["pinned_env"] == expected_env, "wrong env for factor")
+    if expected_env is not None:
         require(r["env_before_hip_init"] is True, "environment not established before HIP initialization")
     require(r["effective_env_semantics"] in ("unknown", "runtime-source-confirmed"), "unknown evidence class")
     if r["effective_env_semantics"] == "runtime-source-confirmed":
         digest(r["runtime_semantics_receipt_sha256"])
+    if r["schema"] == 2:
+        require(r["effective_env_semantics"] == "runtime-source-confirmed", "schema 2 requires runtime semantics receipt")
     gran = integer(r["granularity_log2_pages"], "granularity")
     require(gran <= 63, "invalid granularity")
     start, end = [integer(r[k], k) for k in ("start_ns", "end_ns")]
@@ -143,10 +146,13 @@ def arm(p, trace):
 def compare(a, b):
     ar, av = a
     br, bv = b
-    require(ar["factor"] == "baseline" and br["factor"] in ("pinned65536", "coarser"), "need baseline and one variant")
+    require(ar["factor"] == "baseline" and br["factor"] in ("pinned65536", "pinned1", "coarser"), "need baseline and one variant")
     for k in ("workload_sha256", "model_sha256", "runner_sha256", "environment_except_factor_sha256",
               "runtime_sha256", "scope_settings_sha256", "kernel_build", "gtt_bytes", "fence_bytes", "scope"):
         require(ar[k] == br[k], "unmatched " + k)
+    require(ar["schema"] == br["schema"], "unmatched receipt schema")
+    if ar["schema"] == 2:
+        require(ar["runtime_semantics_receipt_sha256"] == br["runtime_semantics_receipt_sha256"], "unmatched runtime semantics receipt")
     require(ar["admission_id"] != br["admission_id"], "duplicate admission")
     if br["factor"] == "coarser":
         require(br["granularity_log2_pages"] > ar["granularity_log2_pages"], "not coarser")
